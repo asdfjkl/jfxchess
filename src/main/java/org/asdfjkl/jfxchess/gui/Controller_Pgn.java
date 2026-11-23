@@ -120,6 +120,131 @@ public class Controller_Pgn {
         };
     }
 
+    public ActionListener importGames() {
+        return e -> {
+            ChessDatabase targetDatabase = getCurrentDatabase();
+            if (targetDatabase == null || !targetDatabase.isOpen()) {
+                return;
+            }
+            openAndScanForImport(targetDatabase);
+        };
+    }
+
+    private void openAndScanForImport(ChessDatabase targetDatabase) {
+        if (targetDatabase == null || targetDatabase.isReadOnly()) {
+            JOptionPane.showMessageDialog(model.mainFrameRef,
+                    "Cannot import games into a read-only database.",
+                    "Read-Only Database",
+                    JOptionPane.ERROR_MESSAGE);
+            return;
+        }
+        File lastDir = model.getLastOpenedDirPath();
+        JFileChooser chooser;
+        if (lastDir != null && lastDir.exists() && lastDir.isDirectory()) {
+            chooser = new JFileChooser(lastDir);
+        } else {
+            chooser = new JFileChooser();
+        }
+        FileNameExtensionFilter allDbsFilter = new FileNameExtensionFilter(
+                "Chess Databases (*.pgn, *.si5)", "pgn", "si5");
+        FileNameExtensionFilter pgnFilter = new FileNameExtensionFilter("PGN Files (*.pgn)", "pgn");
+        FileNameExtensionFilter scidFilter = new FileNameExtensionFilter("SCID5 Databases (*.si5)", "si5");
+        chooser.addChoosableFileFilter(allDbsFilter);
+        chooser.addChoosableFileFilter(pgnFilter);
+        chooser.addChoosableFileFilter(scidFilter);
+        chooser.setFileFilter(allDbsFilter);
+        chooser.setAcceptAllFileFilterUsed(true);
+
+        try {
+            model.setShortcutsEnabled(false);
+            int result = chooser.showOpenDialog(model.mainFrameRef);
+            model.setShortcutsEnabled(true);
+            if (result == JFileChooser.APPROVE_OPTION) {
+                File selectedFile = chooser.getSelectedFile();
+                model.setLastOpenedDirPath(chooser.getCurrentDirectory());
+                if (selectedFile != null && selectedFile.exists() && selectedFile.canRead()) {
+                    String filename = selectedFile.getAbsolutePath();
+                    String lower = filename.toLowerCase();
+                    if (!isSupportedDatabaseExtension(lower)) {
+                        JOptionPane.showMessageDialog(model.mainFrameRef,
+                                "Unsupported database format. Please select a .pgn or .si5 file.",
+                                "Error",
+                                JOptionPane.ERROR_MESSAGE);
+                        return;
+                    }
+                    ChessDatabase sourceDatabase = ChessDatabase.openDatabase(filename);
+                    if (sourceDatabase.getPath() != null && sourceDatabase.getPath().equals(targetDatabase.getPath())) {
+                        sourceDatabase.close();
+                        JOptionPane.showMessageDialog(model.mainFrameRef,
+                                "Cannot import a database into itself.",
+                                "Error",
+                                JOptionPane.ERROR_MESSAGE);
+                        return;
+                    }
+                    ChessScanWorker worker = new ChessScanWorker(sourceDatabase,
+                            entriesFromWorker -> onScanImportSourceCompletion(sourceDatabase, targetDatabase)
+                    );
+                    DialogProgress dlgProgress = new DialogProgress(model.mainFrameRef, worker, "Scanning Database");
+                    model.setShortcutsEnabled(false);
+                    worker.execute();
+                    dlgProgress.setVisible(true);
+                    model.setShortcutsEnabled(true);
+                    if (worker.isCancelled()) {
+                        try {
+                            sourceDatabase.close();
+                        } catch (IOException ignored) {
+                        }
+                    }
+                } else {
+                    JOptionPane.showMessageDialog(model.mainFrameRef,
+                            "Error reading file.",
+                            "Error",
+                            JOptionPane.ERROR_MESSAGE);
+                }
+            }
+        } catch (Exception e) {
+            model.setShortcutsEnabled(true);
+            e.printStackTrace();
+            JOptionPane.showMessageDialog(model.mainFrameRef,
+                    "Error opening source database: " + e.getMessage(),
+                    "Error",
+                    JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    private void onScanImportSourceCompletion(ChessDatabase sourceDatabase, ChessDatabase targetDatabase) {
+        model.setShortcutsEnabled(false);
+        DialogImportGames dlgImport = new DialogImportGames(model.mainFrameRef, sourceDatabase, targetDatabase);
+        dlgImport.setVisible(true);
+        model.setShortcutsEnabled(true);
+
+        if (dlgImport.isConfirmed()) {
+            ArrayList<GameInfo> selectedGames = dlgImport.getSelectedGames();
+            ChessImportGamesWorker importWorker = new ChessImportGamesWorker(
+                    sourceDatabase,
+                    targetDatabase,
+                    selectedGames
+            );
+            DialogProgress dlgProgress = new DialogProgress(model.mainFrameRef, importWorker, "Importing Games");
+            model.setShortcutsEnabled(false);
+            importWorker.execute();
+            dlgProgress.setVisible(true);
+            model.setShortcutsEnabled(true);
+        } else {
+            try {
+                sourceDatabase.close();
+            } catch (IOException ignored) {
+            }
+        }
+    }
+
+    private static boolean isSupportedDatabaseExtension(String lowerFilename) {
+        return lowerFilename.endsWith(".pgn")
+                || lowerFilename.endsWith(".si5")
+                || lowerFilename.endsWith(".sn5")
+                || lowerFilename.endsWith(".sg5");
+    }
+
     private void openAndScanPgn() {
         File lastDir = model.getLastOpenedDirPath();
         JFileChooser chooser;
@@ -128,7 +253,8 @@ public class Controller_Pgn {
         } else {
             chooser = new JFileChooser();
         }
-        FileNameExtensionFilter allDbsFilter = new FileNameExtensionFilter("Chess Databases (*.pgn, *.si5)", "pgn", "si5");
+        FileNameExtensionFilter allDbsFilter = new FileNameExtensionFilter(
+                "Chess Databases (*.pgn, *.si5)", "pgn", "si5");
         FileNameExtensionFilter pgnFilter = new FileNameExtensionFilter("PGN Files (*.pgn)", "pgn");
         FileNameExtensionFilter scidFilter = new FileNameExtensionFilter("SCID5 Databases (*.si5)", "si5");
         chooser.addChoosableFileFilter(allDbsFilter);
@@ -137,14 +263,16 @@ public class Controller_Pgn {
         chooser.setFileFilter(allDbsFilter);
         chooser.setAcceptAllFileFilterUsed(true);
         try {
+            model.setShortcutsEnabled(false);
             int result = chooser.showOpenDialog(model.mainFrameRef);
+            model.setShortcutsEnabled(true);
             if (result == JFileChooser.APPROVE_OPTION) {
                 File selectedFile = chooser.getSelectedFile();
                 model.setLastOpenedDirPath(chooser.getCurrentDirectory());
                 if (selectedFile != null && selectedFile.exists() && selectedFile.canRead()) {
                     String filename = selectedFile.getAbsolutePath();
                     String lower = filename.toLowerCase();
-                    if (!lower.endsWith(".pgn") && !lower.endsWith(".si5") && !lower.endsWith(".sn5") && !lower.endsWith(".sg5")) {
+                    if (!isSupportedDatabaseExtension(lower)) {
                         JOptionPane.showMessageDialog(model.mainFrameRef,
                                 "Unsupported database format. Please select a .pgn or .si5 file.",
                                 "Error",
@@ -156,8 +284,10 @@ public class Controller_Pgn {
                             entriesFromWorker -> onScanPgnCompletion(database)
                     );
                     DialogProgress dlgProgress = new DialogProgress(model.mainFrameRef, worker, "Scanning Database");
+                    model.setShortcutsEnabled(false);
                     worker.execute();
                     dlgProgress.setVisible(true);
+                    model.setShortcutsEnabled(true);
                 } else {
                     JOptionPane.showMessageDialog(model.mainFrameRef,
                             "Error reading file.",
@@ -166,6 +296,7 @@ public class Controller_Pgn {
                 }
             }
         } catch (Exception e) {
+            model.setShortcutsEnabled(true);
             e.printStackTrace();
             JOptionPane.showMessageDialog(model.mainFrameRef,
                     "Error opening database: " + e.getMessage(),
@@ -208,10 +339,11 @@ public class Controller_Pgn {
     private void saveGame(GameSession gameSession) {
         ChessDatabase database = getCurrentDatabase();
         boolean isDbOpen = (database != null && database.isOpen());
+        boolean isReadOnly = (isDbOpen && database.isReadOnly());
         PgnSourceReference source = gameSession.getPgnSourceReference();
         GameInfo currentGameInfo = null;
 
-        if (isDbOpen && source != null && source.getDocumentPath().equals(database.getPath())) {
+        if (isDbOpen && !isReadOnly && source != null && source.getDocumentPath().equals(database.getPath())) {
             for (GameInfo info : database.getIndex()) {
                 if (info.getId().equals(source.getGameId().getValue())) {
                     currentGameInfo = info;
@@ -220,14 +352,18 @@ public class Controller_Pgn {
             }
         }
 
-        boolean replaceAllowed = (isDbOpen && currentGameInfo != null);
+        boolean appendAllowed = !isReadOnly;
+        boolean replaceAllowed = (isDbOpen && !isReadOnly && currentGameInfo != null);
 
         // show dialog
         model.setShortcutsEnabled(false);
-        DialogSave dlgSave = new DialogSave(model.mainFrameRef, replaceAllowed);
+        DialogSave dlgSave = new DialogSave(model.mainFrameRef, appendAllowed, replaceAllowed);
         dlgSave.setVisible(true);
         model.setShortcutsEnabled(true);
         int res = dlgSave.getResult();
+        if (isReadOnly) {
+            return;
+        }
         if (res == DialogSave.SAVE_REPLACE && currentGameInfo != null) {
             replaceCurrentPgn(gameSession, database, currentGameInfo);
         } else if (res == DialogSave.SAVE_NEW_APPEND) {
@@ -314,6 +450,13 @@ public class Controller_Pgn {
                     JOptionPane.ERROR_MESSAGE);
             return;
         }
+        if (database.isReadOnly()) {
+            JOptionPane.showMessageDialog(model.mainFrameRef,
+                    "Cannot save to a read-only database.",
+                    "Read-Only Database",
+                    JOptionPane.ERROR_MESSAGE);
+            return;
+        }
         ChessSaveGameWorker worker = new ChessSaveGameWorker(database, g, (savedInfo, error) -> {
             if (error != null) {
                 JOptionPane.showMessageDialog(model.mainFrameRef,
@@ -336,6 +479,13 @@ public class Controller_Pgn {
     private void replaceCurrentPgn(GameSession gameSession,
                                    ChessDatabase database,
                                    GameInfo currentGameInfo) {
+        if (database == null || database.isReadOnly()) {
+            JOptionPane.showMessageDialog(model.mainFrameRef,
+                    "Cannot save to a read-only database.",
+                    "Read-Only Database",
+                    JOptionPane.ERROR_MESSAGE);
+            return;
+        }
         ChessReplaceGameWorker worker = new ChessReplaceGameWorker(database, gameSession.getGame(), currentGameInfo,
                 resultString -> onReplaceCurrentPgnFinished(
                         gameSession, database, currentGameInfo, resultString));
@@ -406,8 +556,8 @@ public class Controller_Pgn {
             model.setShortcutsEnabled(false);
             GameInfo currentInfo = getCurrentSessionGameInfo(database);
             DialogDatabase dlgDatabase = new DialogDatabase(model.mainFrameRef, database, this, currentInfo);
-            model.setShortcutsEnabled(true);
             dlgDatabase.setVisible(true);
+            model.setShortcutsEnabled(true);
             if (dlgDatabase.isConfirmed()) {
                 GameInfo gameInfo = dlgDatabase.getSelectedGame();
                 try {
@@ -423,6 +573,9 @@ public class Controller_Pgn {
         ChessDatabase database = getCurrentDatabase();
         if (database == null) {
             throw new IllegalStateException("No chess database is open");
+        }
+        if (database.isReadOnly()) {
+            throw new UnsupportedOperationException("Cannot delete games from a read-only database");
         }
         try {
             database.deleteGame(gameInfo);

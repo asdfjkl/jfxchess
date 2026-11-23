@@ -21,6 +21,7 @@ package org.asdfjkl.jfxchess.lib;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 
 public interface ChessDatabase {
@@ -61,6 +62,8 @@ public interface ChessDatabase {
 
     GameInfo appendGame(Game game) throws IOException;
 
+    void importGames(ChessDatabase sourceDatabase, List<GameInfo> gamesToImport, ProgressListener listener) throws IOException;
+
     void replaceGame(Game newGame, GameInfo currentGameInfo, ProgressListener listener) throws IOException;
 
     void replaceGame(Game newGame, GameInfo currentGameInfo) throws IOException;
@@ -82,6 +85,10 @@ public interface ChessDatabase {
     }
 
     long getRevision();
+
+    default boolean isReadOnly() {
+        return false;
+    }
 
     static ChessDatabase openDatabase(String filename) throws IOException {
         Objects.requireNonNull(filename, "filename");
