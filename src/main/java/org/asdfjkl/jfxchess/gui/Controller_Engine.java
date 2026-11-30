@@ -543,6 +543,7 @@ public class Controller_Engine implements PropertyChangeListener {
         session.setFlipBoard(false);
         session.setHumanPlayerColor(CONSTANTS.WHITE);
         session.setMode(Model_JFXChess.MODE_PLAY_WHITE);
+        model.setDbSidebarState(SidebarState.COLLAPSED);
     }
 
     public void activatePlayBlackMode() {
@@ -568,6 +569,7 @@ public class Controller_Engine implements PropertyChangeListener {
         session.setHumanPlayerColor(CONSTANTS.BLACK);
         session.setMode(Model_JFXChess.MODE_PLAY_BLACK);
         session.setBlockGui(true);
+        model.setDbSidebarState(SidebarState.COLLAPSED);
         handleNewBoardPositionModePlay(session);
     }
 
@@ -590,6 +592,7 @@ public class Controller_Engine implements PropertyChangeListener {
         restartEngine(session, activeEngine);
         session.setFlipBoard(false);
         session.setMode(Model_JFXChess.MODE_PLAYOUT_POSITION);
+        model.setDbSidebarState(SidebarState.COLLAPSED);
         handleNewBoardPositionModePlayout(session);
     }
 
