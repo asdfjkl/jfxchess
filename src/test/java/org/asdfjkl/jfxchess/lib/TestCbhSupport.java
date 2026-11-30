@@ -18,7 +18,7 @@
 
 package org.asdfjkl.jfxchess.lib;
 
-import org.asdfjkl.jfxchess.gui.DialogDatabase;
+import org.asdfjkl.jfxchess.gui.View_Database;
 import org.asdfjkl.jfxchess.gui.DialogSave;
 import org.asdfjkl.jfxchess.gui.GameSession;
 import org.asdfjkl.jfxchess.gui.PgnSourceReference;
@@ -396,7 +396,7 @@ public final class TestCbhSupport {
     }
 
     public static void readOnlyGuiGuardsAndWorkspaceTest() {
-        System.out.println("Testing DialogSave, DialogDatabase, and Workspace integration...");
+        System.out.println("Testing DialogSave, View_Database, and Workspace integration...");
         Path tempDir = null;
         try {
             tempDir = Files.createTempDirectory("jfxchess_ro_gui_test_");
@@ -428,14 +428,13 @@ public final class TestCbhSupport {
             assertButtonEnabled(dlgReadOnly, "Save as New (Append)", false);
             dlgReadOnly.dispose();
 
-            // 2. DialogDatabase title + Delete enabled for writable CBH DB
-            DialogDatabase dlgWritableDb = new DialogDatabase(null, viaCbh, null, null);
-            assertTrue(!dlgWritableDb.getTitle().endsWith("[Read-Only]"),
-                    "Writable CBH DialogDatabase title must not show [Read-Only]: " + dlgWritableDb.getTitle());
-            assertButtonEnabled(dlgWritableDb, "Delete Game", true);
-            dlgWritableDb.dispose();
+            // 2. View_Database title + Delete enabled for writable CBH DB
+            View_Database viewWritableDb = new View_Database(viaCbh, null);
+            assertTrue(!viewWritableDb.getHeaderTitle().endsWith("[Read-Only]"),
+                    "Writable CBH View_Database title must not show [Read-Only]: " + viewWritableDb.getHeaderTitle());
+            assertButtonEnabled(viewWritableDb, "Delete Game", true);
 
-            // 3. DialogDatabase read-only guard verified with a read-only ChessDatabase stub
+            // 3. View_Database read-only guard verified with a read-only ChessDatabase stub
             ChessDatabase roStub = new CbhChessDatabase() {
                 @Override
                 public boolean isReadOnly() {
@@ -452,11 +451,10 @@ public final class TestCbhSupport {
                     return viaCbh.getIndex();
                 }
             };
-            DialogDatabase dlgRoDb = new DialogDatabase(null, roStub, null, null);
-            assertTrue(dlgRoDb.getTitle().endsWith("[Read-Only]"),
-                    "Read-only DialogDatabase title must show [Read-Only]: " + dlgRoDb.getTitle());
-            assertButtonEnabled(dlgRoDb, "Delete Game", false);
-            dlgRoDb.dispose();
+            View_Database viewRoDb = new View_Database(roStub, null);
+            assertTrue(viewRoDb.getHeaderTitle().endsWith("[Read-Only]"),
+                    "Read-only View_Database title must show [Read-Only]: " + viewRoDb.getHeaderTitle());
+            assertButtonEnabled(viewRoDb, "Delete Game", false);
 
             viaCbh.close();
             System.out.println("  readOnlyGuiGuardsAndWorkspaceTest PASSED.");

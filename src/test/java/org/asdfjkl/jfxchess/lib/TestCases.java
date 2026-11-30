@@ -24,24 +24,32 @@ import com.formdev.flatlaf.util.UIScale;
 import org.asdfjkl.jfxchess.gui.BrowserTabBar;
 import org.asdfjkl.jfxchess.gui.BrowserTabItem;
 import org.asdfjkl.jfxchess.gui.Controller_Board;
+import org.asdfjkl.jfxchess.gui.Controller_Engine;
 import org.asdfjkl.jfxchess.gui.Controller_Pgn;
 import org.asdfjkl.jfxchess.gui.DialogSave;
+import org.asdfjkl.jfxchess.gui.Engine;
+import org.asdfjkl.jfxchess.gui.ExpandableRightSidebarHost;
 import org.asdfjkl.jfxchess.gui.ExtPolyglotTableModel;
 import org.asdfjkl.jfxchess.gui.GameSession;
 import org.asdfjkl.jfxchess.gui.HighDPIHelper;
 import org.asdfjkl.jfxchess.gui.Model_JFXChess;
 import org.asdfjkl.jfxchess.gui.PgnSourceReference;
+import org.asdfjkl.jfxchess.gui.SidebarState;
 import org.asdfjkl.jfxchess.gui.TabIconButton;
 import org.asdfjkl.jfxchess.gui.View_Book;
+import org.asdfjkl.jfxchess.gui.View_Database;
 import org.asdfjkl.jfxchess.gui.View_MainFrame;
 import org.asdfjkl.jfxchess.gui.WinDrawLossRenderer;
 import org.asdfjkl.jfxchess.gui.Workspace;
 
 import javax.imageio.ImageIO;
+import javax.swing.AbstractButton;
 import javax.swing.Icon;
 import javax.swing.JButton;
 import javax.swing.JLabel;
 import javax.swing.JTable;
+import javax.swing.JToggleButton;
+import javax.swing.JToolBar;
 import javax.swing.LookAndFeel;
 import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
@@ -3974,6 +3982,261 @@ public class TestCases {
                     + ", all packaging targets aligned ... pass");
         } catch (IOException e) {
             throw new RuntimeException("splashAssetPackagingTest failed", e);
+        }
+    }
+
+    public void databaseSidebarBehaviorTest() {
+        System.out.println("TEST: database sidebar behavior, toolbar order, and selection sync");
+        Path tempPath = null;
+        View_MainFrame frame = null;
+        Workspace workspace = null;
+        try {
+            tempPath = Files.createTempFile("jfxchess_sidebar_test_", ".pgn");
+            String pgnContent =
+                    "[Event \"T1\"]\n[Site \"S\"]\n[Date \"2026.01.01\"]\n[Round \"1\"]\n" +
+                    "[White \"Alpha\"]\n[Black \"Beta\"]\n[Result \"1-0\"]\n\n1. e4 e5 1-0\n\n" +
+                    "[Event \"T2\"]\n[Site \"S\"]\n[Date \"2026.01.02\"]\n[Round \"2\"]\n" +
+                    "[White \"Gamma\"]\n[Black \"Delta\"]\n[Result \"0-1\"]\n\n1. d4 d5 0-1\n\n" +
+                    "[Event \"T3\"]\n[Site \"S\"]\n[Date \"2026.01.03\"]\n[Round \"3\"]\n" +
+                    "[White \"Epsilon\"]\n[Black \"Zeta\"]\n[Result \"1/2-1/2\"]\n\n1. c4 c5 1/2-1/2\n";
+            Files.writeString(tempPath, pgnContent, StandardCharsets.UTF_8);
+
+            Model_JFXChess model = new Model_JFXChess();
+            workspace = new Workspace();
+            model.setWorkspace(workspace);
+            GameSession unrelatedSession = model.openGameInNewSession(model.getGame());
+
+            if (model.getDbSidebarState() != SidebarState.COLLAPSED) {
+                throw new AssertionError("Sidebar should start COLLAPSED");
+            }
+
+            // Reject expanding when no database is open.
+            model.setDbSidebarState(SidebarState.EXPANDED);
+            if (model.getDbSidebarState() != SidebarState.COLLAPSED) {
+                throw new AssertionError("Sidebar must stay COLLAPSED when no DB is open");
+            }
+
+            boolean hasGui = !java.awt.GraphicsEnvironment.isHeadless();
+            if (hasGui) {
+                View_MainFrame[] holder = new View_MainFrame[1];
+                SwingUtilities.invokeAndWait(() -> holder[0] = new View_MainFrame(model));
+                frame = holder[0];
+                frame.setSize(1100, 720);
+
+                // Verify far-right toolbar order: Previous Game, Next Game, Browse Database (toggle).
+                JToolBar tb = frame.getMainToolBar();
+                List<AbstractButton> buttons = new ArrayList<>();
+                for (int i = 0; i < tb.getComponentCount(); i++) {
+                    if (tb.getComponent(i) instanceof AbstractButton btn) {
+                        buttons.add(btn);
+                    }
+                }
+                int n = buttons.size();
+                if (n < 3) {
+                    throw new AssertionError("Expected at least 3 toolbar buttons");
+                }
+                if (!"Previous Game".equals(buttons.get(n - 3).getToolTipText())
+                        || !"Next Game".equals(buttons.get(n - 2).getToolTipText())
+                        || !"Browse Database".equals(buttons.get(n - 1).getToolTipText())
+                        || !(buttons.get(n - 1) instanceof JToggleButton)) {
+                    throw new AssertionError("Far-right toolbar order must be [Previous Game, Next Game, Browse Database(toggle)]");
+                }
+
+                ExpandableRightSidebarHost host = frame.getSidebarHost();
+                if (host.isRailEnabled() || host.isOuterSplitAttached()) {
+                    throw new AssertionError("Rail must be disabled and split detached before DB open");
+                }
+            }
+
+            // Open database -> sidebar auto-expands, rows populated, unrelated tab clears selection.
+            ChessDatabase db = workspace.getOrCreateDatabase(tempPath);
+            db.scanGames();
+            Controller_Pgn controllerPgn = (frame != null) ? frame.getControllerPgn() : new Controller_Pgn(model);
+            Controller_Engine controllerEngine = (frame != null) ? frame.getControllerEngine() : new Controller_Engine(model);
+
+            Runnable runEdt = () -> model.setActiveDatabase(db);
+            if (frame != null) {
+                SwingUtilities.invokeAndWait(runEdt);
+            } else {
+                runEdt.run();
+            }
+
+            if (model.getDbSidebarState() != SidebarState.EXPANDED) {
+                throw new AssertionError("Opening DB must expand sidebar");
+            }
+
+            if (frame != null) {
+                ExpandableRightSidebarHost host = frame.getSidebarHost();
+                View_Database dbView = frame.getDatabaseView();
+                if (host.getState() != SidebarState.EXPANDED || !host.isOuterSplitAttached() || !host.isRailEnabled()) {
+                    throw new AssertionError("Sidebar host must be expanded, attached, and rail enabled when DB open");
+                }
+                if (dbView.getRowCount() != 3) {
+                    throw new AssertionError("Expected 3 rows in View_Database, got " + dbView.getRowCount());
+                }
+                if (dbView.getSelectedRow() != -1) {
+                    throw new AssertionError("Unrelated active tab must have no selected DB row");
+                }
+            }
+
+            // Open Game 2 -> creates new tab and selects row 1.
+            Runnable openGame2 = () -> controllerPgn.openGame(db.getIndex().get(1));
+            if (frame != null) {
+                SwingUtilities.invokeAndWait(openGame2);
+            } else {
+                openGame2.run();
+            }
+            if (workspace.getSessions().size() != 2) {
+                throw new AssertionError("Expected 2 sessions after opening Game 2");
+            }
+            GameSession game2Session = workspace.getActiveSession();
+
+            if (frame != null) {
+                if (frame.getDatabaseView().getSelectedRow() != 1) {
+                    throw new AssertionError("Expected row 1 selected for Game 2, got "
+                            + frame.getDatabaseView().getSelectedRow());
+                }
+            }
+
+            // Re-opening Game 2 while already open must focus existing tab, not open a duplicate.
+            Workspace wsRef = workspace;
+            Runnable selectUnrelated = () -> wsRef.setActiveSession(unrelatedSession);
+            if (frame != null) {
+                SwingUtilities.invokeAndWait(selectUnrelated);
+                if (frame.getDatabaseView().getSelectedRow() != -1) {
+                    throw new AssertionError("Switching to unrelated tab must clear table selection");
+                }
+            } else {
+                selectUnrelated.run();
+            }
+
+            if (frame != null) {
+                SwingUtilities.invokeAndWait(openGame2);
+            } else {
+                openGame2.run();
+            }
+            if (workspace.getSessions().size() != 2 || workspace.getActiveSession() != game2Session) {
+                throw new AssertionError("Opening an already-open DB game must focus its existing tab");
+            }
+            if (frame != null) {
+                if (frame.getDatabaseView().getSelectedRow() != 1) {
+                    throw new AssertionError("Focusing existing DB tab must re-select row 1");
+                }
+            }
+
+            // Sequential next/previous navigation updates selection.
+            Runnable nextGame = () -> controllerPgn.goToNextGameInDatabase().actionPerformed(null);
+            Runnable prevGame = () -> controllerPgn.goToPrevGameInDatabase().actionPerformed(null);
+            if (frame != null) {
+                SwingUtilities.invokeAndWait(nextGame);
+                if (frame.getDatabaseView().getSelectedRow() != 2) {
+                    throw new AssertionError("Next Game must advance DB table selection to row 2");
+                }
+                SwingUtilities.invokeAndWait(prevGame);
+                if (frame.getDatabaseView().getSelectedRow() != 1) {
+                    throw new AssertionError("Prev Game must move DB table selection back to row 1");
+                }
+            } else {
+                nextGame.run();
+                prevGame.run();
+            }
+
+            // Append & delete update table rows live.
+            Game extraGame = new PgnReader().readGame("[White \"NewW\"]\n[Black \"NewB\"]\n[Result \"*\"]\n\n1. Nf3 *\n");
+            GameInfo appended = db.appendGame(extraGame);
+            if (frame != null) {
+                SwingUtilities.invokeAndWait(() -> {});
+                if (frame.getDatabaseView().getRowCount() != 4) {
+                    throw new AssertionError("Appending game must refresh View_Database to 4 rows");
+                }
+            }
+
+            db.deleteGame(appended);
+            if (frame != null) {
+                SwingUtilities.invokeAndWait(() -> {});
+                if (frame.getDatabaseView().getRowCount() != 3) {
+                    throw new AssertionError("Deleting game must refresh View_Database to 3 rows");
+                }
+            }
+
+            // Starting a bot/engine play mode hides the sidebar while DB stays open.
+            Engine dummyEngine = new Engine();
+            dummyEngine.setName("Dummy");
+            dummyEngine.setPath("");
+            Runnable startPlay = () -> controllerEngine.activatePlayWhiteMode(unrelatedSession, dummyEngine);
+            if (frame != null) {
+                SwingUtilities.invokeAndWait(startPlay);
+            } else {
+                startPlay.run();
+            }
+            if (model.getDbSidebarState() != SidebarState.COLLAPSED) {
+                throw new AssertionError("Starting play mode must collapse sidebar");
+            }
+            if (frame != null) {
+                if (frame.getSidebarHost().getState() != SidebarState.COLLAPSED
+                        || frame.getSidebarHost().isOuterSplitAttached()) {
+                    throw new AssertionError("Sidebar host must detach split pane when collapsed");
+                }
+            }
+
+            // Manual toggle re-expands sidebar while DB is still open.
+            Runnable toggleSidebar = controllerPgn::toggleDbSidebar;
+            if (frame != null) {
+                SwingUtilities.invokeAndWait(toggleSidebar);
+            } else {
+                toggleSidebar.run();
+            }
+            if (model.getDbSidebarState() != SidebarState.EXPANDED) {
+                throw new AssertionError("Toggle must re-expand sidebar when DB is open");
+            }
+
+            // Closing DB collapses sidebar, clears table, disables rail.
+            Runnable closeDb = () -> {
+                try {
+                    model.closeActiveDatabase();
+                } catch (IOException ex) {
+                    throw new RuntimeException(ex);
+                }
+            };
+            if (frame != null) {
+                SwingUtilities.invokeAndWait(closeDb);
+            } else {
+                closeDb.run();
+            }
+            if (model.getDbSidebarState() != SidebarState.COLLAPSED) {
+                throw new AssertionError("Closing DB must collapse sidebar");
+            }
+            if (frame != null) {
+                if (frame.getSidebarHost().isRailEnabled()
+                        || frame.getSidebarHost().isOuterSplitAttached()
+                        || frame.getDatabaseView().getRowCount() != 0
+                        || frame.getDatabaseView().getSelectedRow() != -1) {
+                    throw new AssertionError("Closing DB must disable rail, detach split, and clear table");
+                }
+            }
+
+            System.out.println("TEST: database sidebar behavior passed");
+        } catch (Exception e) {
+            throw new RuntimeException("databaseSidebarBehaviorTest failed", e);
+        } finally {
+            if (workspace != null) {
+                for (GameSession s : new ArrayList<>(workspace.getSessions())) {
+                    s.close();
+                }
+            }
+            if (frame != null) {
+                try {
+                    View_MainFrame f = frame;
+                    SwingUtilities.invokeAndWait(f::dispose);
+                } catch (Exception ignored) {
+                }
+            }
+            if (tempPath != null) {
+                try {
+                    Files.deleteIfExists(tempPath);
+                } catch (IOException ignored) {
+                }
+            }
         }
     }
 }

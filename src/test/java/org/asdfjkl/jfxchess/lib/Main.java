@@ -111,6 +111,7 @@ public class Main {
                 selectedTests.put("databaseLifecycleAndPersistenceTest", cases::databaseLifecycleAndPersistenceTest);
                 selectedTests.put("browserTabBehaviorTest", cases::browserTabBehaviorTest);
                 selectedTests.put("databaseMenuActionStateTest", cases::databaseMenuActionStateTest);
+                selectedTests.put("databaseSidebarBehaviorTest", cases::databaseSidebarBehaviorTest);
                 selectedTests.put("databaseSequentialNavigationTest", cases::databaseSequentialNavigationTest);
                 selectedTests.put("databasePositionSearchTest", SearchPositionTest::runAll);
                 selectedTests.put("bookSanDisplayTest", cases::bookSanDisplayTest);
@@ -190,6 +191,9 @@ public class Main {
             System.exit(0);
         } else if ("database-menu-action-state-test".equals(firstArg)) {
             new TestCases().databaseMenuActionStateTest();
+            System.exit(0);
+        } else if ("database-sidebar-test".equals(firstArg)) {
+            new TestCases().databaseSidebarBehaviorTest();
             System.exit(0);
         } else if ("game-tree-variation-test".equals(firstArg)) {
             new TestCases().gameTreeVariationManipulationTest();
@@ -308,6 +312,7 @@ public class Main {
         tests.put("browserTabBehaviorTest", cases::browserTabBehaviorTest);
         tests.put("databaseLifecycleAndPersistenceTest", cases::databaseLifecycleAndPersistenceTest);
         tests.put("databaseMenuActionStateTest", cases::databaseMenuActionStateTest);
+        tests.put("databaseSidebarBehaviorTest", cases::databaseSidebarBehaviorTest);
         tests.put("databaseSequentialNavigationTest", cases::databaseSequentialNavigationTest);
         tests.put("databasePositionSearchTest", SearchPositionTest::runAll);
         tests.put("bookSanDisplayTest", cases::bookSanDisplayTest);

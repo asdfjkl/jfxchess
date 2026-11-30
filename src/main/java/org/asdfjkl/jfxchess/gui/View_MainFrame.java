@@ -40,9 +40,14 @@ public class View_MainFrame extends JFrame
     private final Controller_Pgn controller_Pgn;
     private final Workspace workspace;
 
+    private static final int RAIL_ICON_SIZE_BASE = 16;
+
     private BrowserTabBar browserTabBar;
     private JPanel tabContentPanel;
     private CardLayout cardLayout;
+    private View_Database viewDatabase;
+    private ExpandableRightSidebarHost sidebarHost;
+    private JToolBar mainToolBar;
     private boolean handlingPlusTab = false;
     private final Map<GameSession, View_GameTab> gameTabViews =
             new IdentityHashMap<>();
@@ -53,7 +58,7 @@ public class View_MainFrame extends JFrame
     private JMenuItem jmiNextGameinDatabase;
     private JMenuItem jmiPreviousGameinDatabase;
 
-    private JButton btnTbBrowseDatabase;
+    private JToggleButton btnTbBrowseDatabase;
     private JButton btnTbDatabasePrevGame;
     private JButton btnTbDatabaseNextGame;
 
@@ -138,19 +143,21 @@ public class View_MainFrame extends JFrame
         setJMenuBar(createMenuBar());
 
         // ===== Tool Bar =====
-        JToolBar toolBar = createToolBar();
-        toolBar.putClientProperty("JToolBar.isRollover", true);
+        mainToolBar = createToolBar();
+        mainToolBar.putClientProperty("JToolBar.isRollover", true);
 
         // ===== Key Shortcuts
         assignKeyShortcuts();
 
         // ===== Top Container (Toolbar + Content) =====
         JPanel topPanel = new JPanel(new BorderLayout());
-        topPanel.add(toolBar, BorderLayout.NORTH);
+        topPanel.add(mainToolBar, BorderLayout.NORTH);
         topPanel.add(mainContent, BorderLayout.CENTER);
 
         setContentPane(topPanel);
+        sidebarHost.setSidebarWidth(model.getDbSidebarWidth());
         updateDatabaseActionsState();
+        syncDbSidebarState();
     }
 
     public void updateWindowTitle() {
@@ -483,21 +490,24 @@ public class View_MainFrame extends JFrame
 
         toolBar.addSeparator();
 
-        btnTbBrowseDatabase = createToolButton("Browse Database", "database.svg");
-        toolBar.add(btnTbBrowseDatabase);
-        btnTbBrowseDatabase.addActionListener(controller_Pgn.showDatabase());
+        JButton btnTbAbout = createToolButton("About", "about.svg");
+        btnTbAbout.addActionListener(controller_UI.showAbout());
+        toolBar.add(btnTbAbout);
+
+        toolBar.add(Box.createHorizontalGlue());
+
         btnTbDatabasePrevGame = createToolButton("Previous Game", "arrow_left_alt.svg");
         toolBar.add(btnTbDatabasePrevGame);
         btnTbDatabasePrevGame.addActionListener(controller_Pgn.goToPrevGameInDatabase());
         btnTbDatabaseNextGame = createToolButton("Next Game", "arrow_right_alt.svg");
         toolBar.add(btnTbDatabaseNextGame);
         btnTbDatabaseNextGame.addActionListener(controller_Pgn.goToNextGameInDatabase());
-
-        toolBar.addSeparator();
-
-        JButton btnTbAbout = createToolButton("About", "about.svg");
-        btnTbAbout.addActionListener(controller_UI.showAbout());
-        toolBar.add(btnTbAbout);
+        btnTbBrowseDatabase = createToolToggleButton("Browse Database", "database.svg");
+        toolBar.add(btnTbBrowseDatabase);
+        btnTbBrowseDatabase.addActionListener(e -> {
+            btnTbBrowseDatabase.setSelected(model.getDbSidebarState() == SidebarState.EXPANDED);
+            controller_Pgn.toggleDbSidebar();
+        });
 
         return toolBar;
     }
@@ -505,6 +515,17 @@ public class View_MainFrame extends JFrame
     private JButton createToolButton(String toolTipText, String fnIcon) {
 
         JButton btn = new JButton();
+        String resIcn = "icons/" + fnIcon;
+        btn.setIcon(new FlatSVGIcon(resIcn));
+        btn.setToolTipText(toolTipText);
+        btn.putClientProperty("JButton.buttonType", "toolBarButton");
+        btn.setFocusable(false);
+
+        return btn;
+    }
+
+    private JToggleButton createToolToggleButton(String toolTipText, String fnIcon) {
+        JToggleButton btn = new JToggleButton();
         String resIcn = "icons/" + fnIcon;
         btn.setIcon(new FlatSVGIcon(resIcn));
         btn.setToolTipText(toolTipText);
@@ -534,7 +555,21 @@ public class View_MainFrame extends JFrame
         JPanel mainContent = new JPanel(new BorderLayout());
         mainContent.add(browserTabBar, BorderLayout.NORTH);
         mainContent.add(tabContentPanel, BorderLayout.CENTER);
-        return mainContent;
+
+        viewDatabase = new View_Database(model, workspace, controller_Pgn);
+
+        int railIconSize = HighDPIHelper.scaleUI(RAIL_ICON_SIZE_BASE);
+        FlatSVGIcon railIcon = new FlatSVGIcon("icons/database.svg", railIconSize, railIconSize);
+        sidebarHost = new ExpandableRightSidebarHost(
+                mainContent,
+                viewDatabase,
+                "Database",
+                railIcon,
+                controller_Pgn::setDbSidebarState,
+                model::setDbSidebarWidth
+        );
+
+        return sidebarHost;
     }
 
     private void workspacePropertyChange(PropertyChangeEvent event) {
@@ -684,6 +719,9 @@ public class View_MainFrame extends JFrame
             UIManager.setLookAndFeel(lafClass);
 
             SwingUtilities.updateComponentTreeUI(this);
+            if (sidebarHost != null) {
+                sidebarHost.updateDetachedUI();
+            }
 
             invalidate();
             validate();
@@ -710,6 +748,10 @@ public class View_MainFrame extends JFrame
         int dividerVertical = g.dividerVertical;
 
         applyDividerLocations(dividerHorizontal, dividerVertical);
+
+        if (sidebarHost != null) {
+            sidebarHost.setSidebarWidth(g.dbSidebarWidth);
+        }
     }
 
     public void applyDividerLocations(int horizontal, int vertical) {
@@ -803,6 +845,24 @@ public class View_MainFrame extends JFrame
             updateWindowTitle();
             updateDatabaseActionsState();
         }
+        if (Model_JFXChess.PROP_DB_SIDEBAR_STATE.equals(evt.getPropertyName())) {
+            syncDbSidebarState();
+        }
+        if (Model_JFXChess.PROP_DB_SIDEBAR_WIDTH.equals(evt.getPropertyName())) {
+            if (sidebarHost != null) {
+                sidebarHost.setSidebarWidth(model.getDbSidebarWidth());
+            }
+        }
+    }
+
+    private void syncDbSidebarState() {
+        SidebarState state = model.getDbSidebarState();
+        if (sidebarHost != null) {
+            sidebarHost.setState(state);
+        }
+        if (btnTbBrowseDatabase != null) {
+            btnTbBrowseDatabase.setSelected(state == SidebarState.EXPANDED);
+        }
     }
 
     public void updateDatabaseActionsState() {
@@ -833,10 +893,34 @@ public class View_MainFrame extends JFrame
         if (btnTbDatabaseNextGame != null) {
             btnTbDatabaseNextGame.setEnabled(hasDb);
         }
+        if (sidebarHost != null) {
+            sidebarHost.setRailState(hasDb ? RailState.ENABLED : RailState.DISABLED);
+        }
+        syncDbSidebarState();
     }
 
     public boolean isDatabaseActionsEnabled() {
         return jmiDbClose != null && jmiDbClose.isEnabled();
+    }
+
+    public View_Database getDatabaseView() {
+        return viewDatabase;
+    }
+
+    public ExpandableRightSidebarHost getSidebarHost() {
+        return sidebarHost;
+    }
+
+    public JToolBar getMainToolBar() {
+        return mainToolBar;
+    }
+
+    public Controller_Pgn getControllerPgn() {
+        return controller_Pgn;
+    }
+
+    public Controller_Engine getControllerEngine() {
+        return controller_Engine;
     }
 
 }

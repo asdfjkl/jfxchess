@@ -337,25 +337,7 @@ public class Controller_Pgn {
         model.setActiveDatabase(database);
 
         if (database.getIndex().size() == 1) {
-            try {
-                openGameInNewSession(database, database.getIndex().get(0));
-            } catch (IOException e) {
-                e.printStackTrace();
-            }
-        } else if (database.getIndex().size() > 1) {
-            model.setShortcutsEnabled(false);
-            GameInfo currentInfo = getCurrentSessionGameInfo(database);
-            DialogDatabase dlgDatabase = new DialogDatabase(model.mainFrameRef, database, this, currentInfo);
-            dlgDatabase.setVisible(true);
-            model.setShortcutsEnabled(true);
-            if (dlgDatabase.isConfirmed()) {
-                GameInfo gameInfo = dlgDatabase.getSelectedGame();
-                try {
-                    openGameInNewSession(database, gameInfo);
-                } catch (IOException e) {
-                    e.printStackTrace();
-                }
-            }
+            openGame(database.getIndex().get(0));
         }
     }
 
@@ -585,25 +567,66 @@ public class Controller_Pgn {
     }
 
     public ActionListener showDatabase() {
-        return e -> {
-            ChessDatabase database = getCurrentDatabase();
-            if (database == null) {
-                return;
+        return e -> toggleDbSidebar();
+    }
+
+    public void toggleDbSidebar() {
+        if (!model.isDatabaseOpen()) {
+            return;
+        }
+
+        if (model.getDbSidebarState() == SidebarState.EXPANDED) {
+            model.setDbSidebarState(SidebarState.COLLAPSED);
+        } else {
+            model.setDbSidebarState(SidebarState.EXPANDED);
+        }
+    }
+
+    public void setDbSidebarState(SidebarState state) {
+        model.setDbSidebarState(state);
+    }
+
+    // Focus an existing tab for this database game, or open it in a new tab.
+    public void openGame(GameInfo gameInfo) {
+        ChessDatabase database = getCurrentDatabase();
+        if (database == null || !database.isOpen() || gameInfo == null) {
+            return;
+        }
+
+        GameSession existing = findOpenSession(database, gameInfo);
+        if (existing != null) {
+            model.setGameSession(existing);
+            return;
+        }
+
+        try {
+            openGameInNewSession(database, gameInfo);
+        } catch (IOException ex) {
+            ex.printStackTrace();
+        }
+    }
+
+    private GameSession findOpenSession(ChessDatabase database, GameInfo gameInfo) {
+        Workspace workspace = model.getWorkspace();
+        if (workspace == null || database.getPath() == null || gameInfo.getId() == null) {
+            return null;
+        }
+
+        Path dbPath = database.getPath().toAbsolutePath().normalize();
+        UUID targetId = gameInfo.getId();
+
+        for (GameSession session : workspace.getSessions()) {
+            PgnSourceReference ref = session.getPgnSourceReference();
+            if (ref == null || ref.getDocumentPath() == null || ref.getGameId() == null) {
+                continue;
             }
-            model.setShortcutsEnabled(false);
-            GameInfo currentInfo = getCurrentSessionGameInfo(database);
-            DialogDatabase dlgDatabase = new DialogDatabase(model.mainFrameRef, database, this, currentInfo);
-            dlgDatabase.setVisible(true);
-            model.setShortcutsEnabled(true);
-            if (dlgDatabase.isConfirmed()) {
-                GameInfo gameInfo = dlgDatabase.getSelectedGame();
-                try {
-                    openGameInNewSession(database, gameInfo);
-                } catch (IOException ex) {
-                    ex.printStackTrace();
-                }
+
+            Path refPath = ref.getDocumentPath().toAbsolutePath().normalize();
+            if (refPath.equals(dbPath) && targetId.equals(ref.getGameId().getValue())) {
+                return session;
             }
-        };
+        }
+        return null;
     }
 
     public void deleteGame(GameInfo gameInfo) {

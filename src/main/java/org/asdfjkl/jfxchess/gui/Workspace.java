@@ -41,6 +41,8 @@ import java.util.UUID;
 
 public class Workspace {
 
+    public static final String PROP_DATABASE_CHANGED = "databaseChanged";
+
     private final PropertyChangeSupport propertyChangeSupport =
             new PropertyChangeSupport(this);
     private final ArrayList<GameSession> sessions = new ArrayList<>();
@@ -246,6 +248,9 @@ public class Workspace {
                 session.markStale();
             }
         }
+
+        // Notify UI views (e.g., View_Database) on EDT after session sync finishes.
+        propertyChangeSupport.firePropertyChange(PROP_DATABASE_CHANGED, null, event);
     }
 
     private void onDocumentChanged(PgnDocumentEvent event) {

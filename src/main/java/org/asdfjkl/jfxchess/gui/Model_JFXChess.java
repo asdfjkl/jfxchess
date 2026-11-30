@@ -61,6 +61,12 @@ public class Model_JFXChess {
     public static final String THEME_NIMBUS = "javax.swing.plaf.nimbus.NimbusLookAndFeel";
     public static final String THEME_SYSTEM = "system.default";
 
+    public static final String PROP_DB_SIDEBAR_STATE = "dbSidebarState";
+    public static final String PROP_DB_SIDEBAR_WIDTH = "dbSidebarWidth";
+
+    private static final String PREF_DB_SIDEBAR_WIDTH = "DB_SIDEBAR_WIDTH";
+    private static final int DEFAULT_DB_SIDEBAR_WIDTH = 420;
+
     private GameSession gameSession;
     private Workspace workspace;
     public boolean wasSaved = false;
@@ -93,6 +99,7 @@ public class Model_JFXChess {
     private Preferences prefs;
 
     private ChessDatabase activeDatabase;
+    private SidebarState dbSidebarState = SidebarState.COLLAPSED;
     private File lastOpenedDirPath = null;
     private File lastSaveDirPath = null;
 
@@ -688,6 +695,49 @@ private boolean shortcutsEnabled = true;
         ChessDatabase oldDatabase = this.activeDatabase;
         this.activeDatabase = activeDatabase;
         pcs.firePropertyChange("activeDatabaseChanged", oldDatabase, activeDatabase);
+
+        if (activeDatabase != null && activeDatabase.isOpen()) {
+            setDbSidebarState(SidebarState.EXPANDED);
+        } else {
+            setDbSidebarState(SidebarState.COLLAPSED);
+        }
+    }
+
+    public SidebarState getDbSidebarState() {
+        return dbSidebarState;
+    }
+
+    public void setDbSidebarState(SidebarState state) {
+        if (state == null) {
+            return;
+        }
+
+        SidebarState target = state;
+        if (target == SidebarState.EXPANDED && !isDatabaseOpen()) {
+            target = SidebarState.COLLAPSED;
+        }
+
+        if (this.dbSidebarState == target) {
+            return;
+        }
+
+        SidebarState oldState = this.dbSidebarState;
+        this.dbSidebarState = target;
+        pcs.firePropertyChange(PROP_DB_SIDEBAR_STATE, oldState, target);
+    }
+
+    public int getDbSidebarWidth() {
+        return screenGeometry.dbSidebarWidth;
+    }
+
+    public void setDbSidebarWidth(int width) {
+        if (width <= 0 || screenGeometry.dbSidebarWidth == width) {
+            return;
+        }
+
+        int oldWidth = screenGeometry.dbSidebarWidth;
+        screenGeometry.dbSidebarWidth = width;
+        pcs.firePropertyChange(PROP_DB_SIDEBAR_WIDTH, oldWidth, width);
     }
 
     public void detachAllSessions() {
@@ -772,6 +822,7 @@ private boolean shortcutsEnabled = true;
 
     public void resetDividerLocations() {
         setDividerLocations(600, 450);
+        setDbSidebarWidth(DEFAULT_DB_SIDEBAR_WIDTH);
     }
 
     public void save() {
@@ -900,6 +951,7 @@ private boolean shortcutsEnabled = true;
 
         prefs.putInt("DIVIDER_HORIZONTAL", screenGeometry.dividerHorizontal);
         prefs.putInt("DIVIDER_VERTICAL", screenGeometry.dividerVertical);
+        prefs.putInt(PREF_DB_SIDEBAR_WIDTH, screenGeometry.dbSidebarWidth);
 
         prefs.putInt("FONT_SIZE_MOVES", fontSizeMoveView);
         prefs.putBoolean("USE_CUSTOM_FONT_SIZE_MOVES", useCustomFontSizeMoveView);
@@ -983,8 +1035,10 @@ private boolean shortcutsEnabled = true;
             screenGeometry.isMaximized = prefs.getBoolean("WINDOW_MAXIMIZED", false);
             int divH = prefs.getInt("DIVIDER_HORIZONTAL", screenGeometry.dividerHorizontal);
             int divV = prefs.getInt("DIVIDER_VERTICAL", screenGeometry.dividerVertical);
+            int sbW = prefs.getInt(PREF_DB_SIDEBAR_WIDTH, DEFAULT_DB_SIDEBAR_WIDTH);
             screenGeometry.dividerHorizontal = divH > 0 ? divH : 600;
             screenGeometry.dividerVertical = divV > 0 ? divV : 450;
+            screenGeometry.dbSidebarWidth = sbW > 0 ? sbW : DEFAULT_DB_SIDEBAR_WIDTH;
 
 
             // look and feel

@@ -28,5 +28,6 @@ public class ScreenGeometry {
     public boolean isMaximized = false;
     public int dividerHorizontal = 600;
     public int dividerVertical = 450;
+    public int dbSidebarWidth = 420;
 
 }
