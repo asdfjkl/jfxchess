@@ -67,15 +67,15 @@ public class Controller_UI {
         };
     }
 
-    public void changeDividerHorizontal(int location) {
+    public void changeDividerHorizontal(double location) {
         model.setDividerHorizontal(location);
     }
 
-    public void changeDividerVertical(int location) {
+    public void changeDividerVertical(double location) {
         model.setDividerVertical(location);
     }
 
-    public void changeDividerLocations(int horizontal, int vertical) {
+    public void changeDividerLocations(double horizontal, double vertical) {
         model.setDividerLocations(horizontal, vertical);
     }
 

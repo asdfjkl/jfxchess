@@ -26,8 +26,14 @@ public class ScreenGeometry {
     public int posY = - 1;
 
     public boolean isMaximized = false;
-    public int dividerHorizontal = 600;
-    public int dividerVertical = 450;
+    public static final double DEFAULT_DIVIDER_HORIZONTAL_RATIO = 0.6;
+    public static final double DEFAULT_DIVIDER_VERTICAL_RATIO = 0.75;
+    public static final double MIN_DIVIDER_RATIO = 0.15;
+    public static final double MAX_DIVIDER_RATIO = 0.9;
+
+    // Divider positions as fraction of the split's available size.
+    public double dividerHorizontalRatio = DEFAULT_DIVIDER_HORIZONTAL_RATIO;
+    public double dividerVerticalRatio = DEFAULT_DIVIDER_VERTICAL_RATIO;
     public int dbSidebarWidth = 420;
 
 }

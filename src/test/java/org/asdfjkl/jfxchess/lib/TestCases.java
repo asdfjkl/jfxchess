@@ -26,6 +26,7 @@ import org.asdfjkl.jfxchess.gui.BrowserTabItem;
 import org.asdfjkl.jfxchess.gui.Controller_Board;
 import org.asdfjkl.jfxchess.gui.Controller_Engine;
 import org.asdfjkl.jfxchess.gui.Controller_Pgn;
+import org.asdfjkl.jfxchess.gui.Controller_UI;
 import org.asdfjkl.jfxchess.gui.DialogSave;
 import org.asdfjkl.jfxchess.gui.Engine;
 import org.asdfjkl.jfxchess.gui.ExpandableRightSidebarHost;
@@ -37,7 +38,9 @@ import org.asdfjkl.jfxchess.gui.PgnSourceReference;
 import org.asdfjkl.jfxchess.gui.SidebarState;
 import org.asdfjkl.jfxchess.gui.TabIconButton;
 import org.asdfjkl.jfxchess.gui.View_Book;
+import org.asdfjkl.jfxchess.gui.View_Chessboard;
 import org.asdfjkl.jfxchess.gui.View_Database;
+import org.asdfjkl.jfxchess.gui.View_GameTab;
 import org.asdfjkl.jfxchess.gui.View_MainFrame;
 import org.asdfjkl.jfxchess.gui.WinDrawLossRenderer;
 import org.asdfjkl.jfxchess.gui.Workspace;
@@ -3906,6 +3909,75 @@ public class TestCases {
         }
     }
 
+    // Restarting with the sidebar open must restore the same board size.
+    public void gameTabLayoutRestoreTest() {
+        if (java.awt.GraphicsEnvironment.isHeadless()) {
+            System.out.println("gameTabLayoutRestoreTest skipped (headless)");
+            return;
+        }
+
+        final int MIN_BOARD_PX = 150;
+        final int RESTARTS = 4;
+        final int TOLERANCE_PX = 3;
+        final int SETTLE_MS = 500;
+
+        double savedHorizontal = -1;
+        double savedVertical = -1;
+        int firstWidth = -1;
+
+        try {
+            for (int i = 0; i < RESTARTS; i++) {
+                // Fresh model per "restart", carrying only persisted geometry.
+                Model_JFXChess model = new Model_JFXChess();
+                model.setWorkspace(new Workspace());
+                model.openGameInNewSession(model.getGame());
+                if (savedHorizontal > 0) {
+                    model.getScreenGeometry().dividerHorizontalRatio = savedHorizontal;
+                    model.getScreenGeometry().dividerVerticalRatio = savedVertical;
+                }
+
+                // Mirrors App.start: geometry, show, then database restore expands sidebar.
+                View_MainFrame[] holder = new View_MainFrame[1];
+                SwingUtilities.invokeAndWait(() -> {
+                    holder[0] = new View_MainFrame(model);
+                    model.mainFrameRef = holder[0];
+                    holder[0].setGeometry(model.getScreenGeometry());
+                    holder[0].setVisible(true);
+                });
+                View_MainFrame frame = holder[0];
+                Thread.sleep(SETTLE_MS);
+                SwingUtilities.invokeAndWait(() -> frame.applyDividerLocations(
+                        model.getScreenGeometry().dividerHorizontalRatio,
+                        model.getScreenGeometry().dividerVerticalRatio));
+                SwingUtilities.invokeAndWait(
+                        () -> frame.getSidebarHost().setState(SidebarState.EXPANDED));
+                Thread.sleep(SETTLE_MS);
+
+                int[] width = new int[1];
+                SwingUtilities.invokeAndWait(() -> width[0] =
+                        findFirstComponent(frame.getContentPane(), View_Chessboard.class).getWidth());
+                SwingUtilities.invokeAndWait(frame::dispose);
+
+                if (width[0] < MIN_BOARD_PX) {
+                    throw new AssertionError("Restart " + i + ": board too small: " + width[0]);
+                }
+                if (firstWidth < 0) {
+                    firstWidth = width[0];
+                }
+                if (Math.abs(width[0] - firstWidth) > TOLERANCE_PX) {
+                    throw new AssertionError("Restart " + i + ": board width drifted from "
+                            + firstWidth + " to " + width[0]);
+                }
+
+                // Mirrors savePreferences at exit.
+                savedHorizontal = model.getScreenGeometry().dividerHorizontalRatio;
+                savedVertical = model.getScreenGeometry().dividerVerticalRatio;
+            }
+        } catch (InterruptedException | java.lang.reflect.InvocationTargetException e) {
+            throw new AssertionError(e);
+        }
+        System.out.println("gameTabLayoutRestoreTest passed");
+    }
     private <T extends Component> T findFirstComponent(Container root, Class<T> type) {
         for (Component child : root.getComponents()) {
             if (type.isInstance(child)) {

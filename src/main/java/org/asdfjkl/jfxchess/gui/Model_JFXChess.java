@@ -65,6 +65,8 @@ public class Model_JFXChess {
     public static final String PROP_DB_SIDEBAR_WIDTH = "dbSidebarWidth";
 
     private static final String PREF_DB_SIDEBAR_WIDTH = "DB_SIDEBAR_WIDTH";
+    private static final String PREF_DIVIDER_HORIZONTAL_RATIO = "DIVIDER_HORIZONTAL_RATIO";
+    private static final String PREF_DIVIDER_VERTICAL_RATIO = "DIVIDER_VERTICAL_RATIO";
     private static final int DEFAULT_DB_SIDEBAR_WIDTH = 420;
 
     private GameSession gameSession;
@@ -791,37 +793,50 @@ private boolean shortcutsEnabled = true;
         this.screenGeometry = screenGeometry;
     }
 
-    public int getHorizontalDividerLocation() {
-        return screenGeometry.dividerHorizontal;
+    public double getHorizontalDividerRatio() {
+        return screenGeometry.dividerHorizontalRatio;
     }
 
-    public int getVerticalDividerLocation() {
-        return screenGeometry.dividerVertical;
+    public double getVerticalDividerRatio() {
+        return screenGeometry.dividerVerticalRatio;
     }
 
-    public void setDividerHorizontal(int location) {
-        if (location > 0 && screenGeometry.dividerHorizontal != location) {
-            int old = screenGeometry.dividerHorizontal;
-            screenGeometry.dividerHorizontal = location;
-            pcs.firePropertyChange("dividerHorizontal", old, location);
+    private static double clampRatio(double ratio) {
+        return Math.max(ScreenGeometry.MIN_DIVIDER_RATIO,
+                Math.min(ScreenGeometry.MAX_DIVIDER_RATIO, ratio));
+    }
+
+    public void setDividerHorizontal(double ratio) {
+        double clamped = clampRatio(ratio);
+        if (screenGeometry.dividerHorizontalRatio == clamped) {
+            return;
         }
+
+        double old = screenGeometry.dividerHorizontalRatio;
+        screenGeometry.dividerHorizontalRatio = clamped;
+        pcs.firePropertyChange("dividerHorizontal", old, clamped);
     }
 
-    public void setDividerVertical(int location) {
-        if (location > 0 && screenGeometry.dividerVertical != location) {
-            int old = screenGeometry.dividerVertical;
-            screenGeometry.dividerVertical = location;
-            pcs.firePropertyChange("dividerVertical", old, location);
+    public void setDividerVertical(double ratio) {
+        double clamped = clampRatio(ratio);
+        if (screenGeometry.dividerVerticalRatio == clamped) {
+            return;
         }
+
+        double old = screenGeometry.dividerVerticalRatio;
+        screenGeometry.dividerVerticalRatio = clamped;
+        pcs.firePropertyChange("dividerVertical", old, clamped);
     }
 
-    public void setDividerLocations(int horizontal, int vertical) {
+    public void setDividerLocations(double horizontal, double vertical) {
         setDividerHorizontal(horizontal);
         setDividerVertical(vertical);
     }
 
     public void resetDividerLocations() {
-        setDividerLocations(600, 450);
+        setDividerLocations(
+                ScreenGeometry.DEFAULT_DIVIDER_HORIZONTAL_RATIO,
+                ScreenGeometry.DEFAULT_DIVIDER_VERTICAL_RATIO);
         setDbSidebarWidth(DEFAULT_DB_SIDEBAR_WIDTH);
     }
 
@@ -949,8 +964,8 @@ private boolean shortcutsEnabled = true;
             prefs.putBoolean("WINDOW_MAXIMIZED", maximized);
         }
 
-        prefs.putInt("DIVIDER_HORIZONTAL", screenGeometry.dividerHorizontal);
-        prefs.putInt("DIVIDER_VERTICAL", screenGeometry.dividerVertical);
+        prefs.putDouble(PREF_DIVIDER_HORIZONTAL_RATIO, screenGeometry.dividerHorizontalRatio);
+        prefs.putDouble(PREF_DIVIDER_VERTICAL_RATIO, screenGeometry.dividerVerticalRatio);
         prefs.putInt(PREF_DB_SIDEBAR_WIDTH, screenGeometry.dbSidebarWidth);
 
         prefs.putInt("FONT_SIZE_MOVES", fontSizeMoveView);
@@ -1033,11 +1048,13 @@ private boolean shortcutsEnabled = true;
             screenGeometry.posX = prefs.getInt("WINDOW_POSITION_X", screenGeometry.posX);
             screenGeometry.posY = prefs.getInt("WINDOW_POSITION_Y", screenGeometry.posY);
             screenGeometry.isMaximized = prefs.getBoolean("WINDOW_MAXIMIZED", false);
-            int divH = prefs.getInt("DIVIDER_HORIZONTAL", screenGeometry.dividerHorizontal);
-            int divV = prefs.getInt("DIVIDER_VERTICAL", screenGeometry.dividerVertical);
+            double divH = prefs.getDouble(PREF_DIVIDER_HORIZONTAL_RATIO,
+                    ScreenGeometry.DEFAULT_DIVIDER_HORIZONTAL_RATIO);
+            double divV = prefs.getDouble(PREF_DIVIDER_VERTICAL_RATIO,
+                    ScreenGeometry.DEFAULT_DIVIDER_VERTICAL_RATIO);
             int sbW = prefs.getInt(PREF_DB_SIDEBAR_WIDTH, DEFAULT_DB_SIDEBAR_WIDTH);
-            screenGeometry.dividerHorizontal = divH > 0 ? divH : 600;
-            screenGeometry.dividerVertical = divV > 0 ? divV : 450;
+            screenGeometry.dividerHorizontalRatio = clampRatio(divH);
+            screenGeometry.dividerVerticalRatio = clampRatio(divV);
             screenGeometry.dbSidebarWidth = sbW > 0 ? sbW : DEFAULT_DB_SIDEBAR_WIDTH;
 
 
