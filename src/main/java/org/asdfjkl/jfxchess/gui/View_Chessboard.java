@@ -68,6 +68,9 @@ public class View_Chessboard extends JPanel
     Color coloredFieldColor;
     boolean backgroundNeedsRefresh = true;
 
+    // Keeps split panes from shrinking the board to nothing.
+    private static final int MIN_SIZE_BASE = 200;
+
     private BufferedImage bufferedBackground;
 
     public View_Chessboard(Model_JFXChess model,
@@ -76,6 +79,7 @@ public class View_Chessboard extends JPanel
                            Controller_Board controller_Board) {
 
         setPreferredSize(new Dimension(500, 500));
+        setMinimumSize(new Dimension(HighDPIHelper.scaleUI(MIN_SIZE_BASE), HighDPIHelper.scaleUI(MIN_SIZE_BASE)));
 
         this.model = model;
         this.gameSession = gameSession;

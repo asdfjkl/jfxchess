@@ -57,8 +57,8 @@ public class App {
         frame.setVisible(true);
         SwingUtilities.invokeLater(() -> {
             frame.applyDividerLocations(
-                    model.getHorizontalDividerLocation(),
-                    model.getVerticalDividerLocation()
+                    model.getHorizontalDividerRatio(),
+                    model.getVerticalDividerRatio()
             );
             model.restoreDatabaseWithProgress(frame);
             if (model.isDatabaseModifiedWarning()) {

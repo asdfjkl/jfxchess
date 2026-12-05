@@ -46,6 +46,9 @@ public class View_GameTab extends JPanel implements PropertyChangeListener {
 
     private final JSplitPane horizontalSplit;
     private final JSplitPane verticalSplit;
+    private final DividerDragTracker horizontalDrag;
+    private final DividerDragTracker verticalDrag;
+    private boolean applyingRatio = false;
     private final JLabel gameHeader;
     private JToggleButton engineSwitch;
     private JButton addLineBtn;
@@ -84,15 +87,18 @@ public class View_GameTab extends JPanel implements PropertyChangeListener {
                 rightPanel
         );
         horizontalSplit.setResizeWeight(0.7);
-        horizontalSplit.setDividerLocation(model.getHorizontalDividerLocation());
         horizontalSplit.setContinuousLayout(true);
+        horizontalDrag = new DividerDragTracker(horizontalSplit);
         horizontalSplit.addPropertyChangeListener(JSplitPane.DIVIDER_LOCATION_PROPERTY, evt -> {
-            if (isCurrentActiveTab() && evt.getNewValue() instanceof Integer loc && loc > 0) {
-                if (loc != model.getHorizontalDividerLocation()) {
-                    controllerUI.changeDividerHorizontal(loc);
-                }
+            if (!isUserDrag(horizontalDrag)) {
+                return;
+            }
+            double ratio = ratioOf(horizontalSplit);
+            if (ratio > 0) {
+                controllerUI.changeDividerHorizontal(ratio);
             }
         });
+        keepRatioOnResize(horizontalSplit, horizontalDrag, model::getHorizontalDividerRatio);
 
         JPanel bottomPanel = createBottomPanel();
         verticalSplit = new JSplitPane(
@@ -101,15 +107,18 @@ public class View_GameTab extends JPanel implements PropertyChangeListener {
                 bottomPanel
         );
         verticalSplit.setResizeWeight(0.8);
-        verticalSplit.setDividerLocation(model.getVerticalDividerLocation());
         verticalSplit.setContinuousLayout(true);
+        verticalDrag = new DividerDragTracker(verticalSplit);
         verticalSplit.addPropertyChangeListener(JSplitPane.DIVIDER_LOCATION_PROPERTY, evt -> {
-            if (isCurrentActiveTab() && evt.getNewValue() instanceof Integer loc && loc > 0) {
-                if (loc != model.getVerticalDividerLocation()) {
-                    controllerUI.changeDividerVertical(loc);
-                }
+            if (!isUserDrag(verticalDrag)) {
+                return;
+            }
+            double ratio = ratioOf(verticalSplit);
+            if (ratio > 0) {
+                controllerUI.changeDividerVertical(ratio);
             }
         });
+        keepRatioOnResize(verticalSplit, verticalDrag, model::getVerticalDividerRatio);
 
         add(verticalSplit, BorderLayout.CENTER);
         model.addListener(this);
@@ -270,32 +279,67 @@ public class View_GameTab extends JPanel implements PropertyChangeListener {
         return bottomPanel;
     }
 
-    public void setDividerLocations(int horizontal, int vertical) {
-        if (horizontal > 0 && horizontalSplit.getDividerLocation() != horizontal) {
-            horizontalSplit.setDividerLocation(horizontal);
-        }
-        if (vertical > 0 && verticalSplit.getDividerLocation() != vertical) {
-            verticalSplit.setDividerLocation(vertical);
-        }
+    public void setDividerLocations(double horizontal, double vertical) {
+        applyRatio(horizontalSplit, horizontalDrag, horizontal);
+        applyRatio(verticalSplit, verticalDrag, vertical);
     }
 
     private boolean isCurrentActiveTab() {
         return model.getGameSession() == this.gameSession;
     }
 
-    public int getHorizontalDividerLocation() {
-        return horizontalSplit.getDividerLocation();
+    // Only a user drag on the active tab may change the stored layout.
+    private boolean isUserDrag(DividerDragTracker drag) {
+        return !applyingRatio && drag.isDragging() && isCurrentActiveTab();
     }
 
-    public int getVerticalDividerLocation() {
-        return verticalSplit.getDividerLocation();
+    // Divider position as fraction of the space available to both panes, or -1 if not laid out.
+    private double ratioOf(JSplitPane split) {
+        int size = (split.getOrientation() == JSplitPane.HORIZONTAL_SPLIT)
+                ? split.getWidth() : split.getHeight();
+        int available = size - split.getDividerSize();
+        if (available <= 0) {
+            return -1;
+        }
+        return (double) split.getDividerLocation() / available;
+    }
+
+    // Moves the divider to the ratio. No-op while unsized (retried on resize) or being dragged.
+    private void applyRatio(JSplitPane split, DividerDragTracker drag, double ratio) {
+        int size = (split.getOrientation() == JSplitPane.HORIZONTAL_SPLIT)
+                ? split.getWidth() : split.getHeight();
+        int available = size - split.getDividerSize();
+        if (available <= 0 || drag.isDragging()) {
+            return;
+        }
+
+        int target = (int) Math.round(available * ratio);
+        if (split.getDividerLocation() == target) {
+            return;
+        }
+
+        applyingRatio = true;
+        try {
+            split.setDividerLocation(target);
+        } finally {
+            applyingRatio = false;
+        }
+    }
+
+    // Window resize and sidebar toggle shift dividers via resize weight;
+    // restore the stored ratio once the layout pass is done.
+    private void keepRatioOnResize(JSplitPane split, DividerDragTracker drag,
+                                   java.util.function.DoubleSupplier ratio) {
+        split.addComponentListener(new java.awt.event.ComponentAdapter() {
+            @Override
+            public void componentResized(java.awt.event.ComponentEvent e) {
+                SwingUtilities.invokeLater(() -> applyRatio(split, drag, ratio.getAsDouble()));
+            }
+        });
     }
 
     public void resetLayout() {
-        verticalSplit.setResizeWeight(0.8);
-        verticalSplit.setDividerLocation(450);
-        horizontalSplit.setResizeWeight(0.7);
-        horizontalSplit.setDividerLocation(600);
+        setDividerLocations(model.getHorizontalDividerRatio(), model.getVerticalDividerRatio());
         chessboard.revalidate();
         chessboard.repaint();
     }
@@ -446,18 +490,14 @@ public class View_GameTab extends JPanel implements PropertyChangeListener {
     public void propertyChange(PropertyChangeEvent event) {
         String propertyName = event.getPropertyName();
         if ("dividerHorizontal".equals(propertyName)) {
-            if (event.getNewValue() instanceof Integer loc && loc > 0) {
-                if (horizontalSplit.getDividerLocation() != loc) {
-                    horizontalSplit.setDividerLocation(loc);
-                }
+            if (event.getNewValue() instanceof Double ratio) {
+                applyRatio(horizontalSplit, horizontalDrag, ratio);
             }
             return;
         }
         if ("dividerVertical".equals(propertyName)) {
-            if (event.getNewValue() instanceof Integer loc && loc > 0) {
-                if (verticalSplit.getDividerLocation() != loc) {
-                    verticalSplit.setDividerLocation(loc);
-                }
+            if (event.getNewValue() instanceof Double ratio) {
+                applyRatio(verticalSplit, verticalDrag, ratio);
             }
             return;
         }

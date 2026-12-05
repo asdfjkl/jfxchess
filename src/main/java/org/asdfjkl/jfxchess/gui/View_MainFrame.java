@@ -623,8 +623,8 @@ public class View_MainFrame extends JFrame
         View_GameTab tabView = gameTabViews.get(session);
         if (tabView != null) {
             tabView.setDividerLocations(
-                    model.getHorizontalDividerLocation(),
-                    model.getVerticalDividerLocation()
+                    model.getHorizontalDividerRatio(),
+                    model.getVerticalDividerRatio()
             );
             tabView.refreshActiveTab();
         }
@@ -744,8 +744,8 @@ public class View_MainFrame extends JFrame
         }
 
         // Restore divider across all tabs
-        int dividerHorizontal = g.dividerHorizontal;
-        int dividerVertical = g.dividerVertical;
+        double dividerHorizontal = g.dividerHorizontalRatio;
+        double dividerVertical = g.dividerVerticalRatio;
 
         applyDividerLocations(dividerHorizontal, dividerVertical);
 
@@ -754,18 +754,18 @@ public class View_MainFrame extends JFrame
         }
     }
 
-    public void applyDividerLocations(int horizontal, int vertical) {
+    public void applyDividerLocations(double horizontal, double vertical) {
         for (View_GameTab tabView : gameTabViews.values()) {
             tabView.setDividerLocations(horizontal, vertical);
         }
     }
 
-    public int getHorizontalDividerLocation() {
-        return model.getHorizontalDividerLocation();
+    public double getHorizontalDividerRatio() {
+        return model.getHorizontalDividerRatio();
     }
 
-    public int getVerticalDividerLocation() {
-        return model.getVerticalDividerLocation();
+    public double getVerticalDividerRatio() {
+        return model.getVerticalDividerRatio();
     }
 
     public void assignKeyShortcuts() {
