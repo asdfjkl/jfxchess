@@ -249,5 +249,3 @@ Rule 5: Use the imperative mood in the subject line (e.g., "Fix bug," "Add featu
 Rule 6: Wrap the body text manually at 72 characters to prevent Git formatting issues.
 Rule 7: Use the body to explain what and why vs. how. Assume the code explains the how;
         the message must explain the context and reasoning. 
-
-- If the prompt indicates that a bug is being fixed, don't write the fix right away. First write the test. Observe it failing. Then write the fix. And observe the test passing.        
