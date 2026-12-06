@@ -157,12 +157,11 @@ public class BrowserTabItem extends JPanel {
                 titleLabel.setFont(f.deriveFont(Font.BOLD));
             }
         } else {
-            Color muted = new Color(fg.getRed(), fg.getGreen(), fg.getBlue(), 190);
-            //titleLabel.setForeground(muted);
-            //Font f = titleLabel.getFont();
-            //if (f != null) {
-            //    titleLabel.setFont(f.deriveFont(Font.PLAIN));
-            //}
+            titleLabel.setForeground(fg);
+            Font f = titleLabel.getFont();
+            if (f != null) {
+                titleLabel.setFont(f.deriveFont(Font.PLAIN));
+            }
         }
     }
 
