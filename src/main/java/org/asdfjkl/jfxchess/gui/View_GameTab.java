@@ -161,8 +161,7 @@ public class View_GameTab extends JPanel implements PropertyChangeListener {
         JScrollPane movesScroll = new JScrollPane(viewMoves);
 
         viewBook = new View_Book(
-                model, gameSession, controllerBoard);
-        JScrollPane bookScroll = new JScrollPane(viewBook);
+                model, gameSession, controllerUI, controllerBoard);
 
         viewEval = new View_Eval(model, gameSession, 6.0f);
         model.addListener(viewEval);
@@ -170,7 +169,7 @@ public class View_GameTab extends JPanel implements PropertyChangeListener {
 
         JTabbedPane detailTabs = new JTabbedPane();
         detailTabs.addTab("Moves", movesScroll);
-        detailTabs.addTab("Book", bookScroll);
+        detailTabs.addTab("Book", viewBook);
 
         JPanel navigationPanel = createNavigationPanel();
         JPanel centerPanel = new JPanel(new BorderLayout());

@@ -50,6 +50,7 @@ import javax.swing.AbstractButton;
 import javax.swing.Icon;
 import javax.swing.JButton;
 import javax.swing.JLabel;
+import javax.swing.JPanel;
 import javax.swing.JTable;
 import javax.swing.JToggleButton;
 import javax.swing.JToolBar;
@@ -60,6 +61,7 @@ import javax.swing.UIManager;
 import javax.swing.plaf.FontUIResource;
 import javax.swing.table.TableCellRenderer;
 import javax.swing.table.TableColumn;
+import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Container;
@@ -3434,18 +3436,24 @@ public class TestCases {
             Controller_Board ctrlB = new Controller_Board(model, sessionB);
             View_Book viewBookA = new View_Book(model, sessionA, ctrlA);
             View_Book viewBookB = new View_Book(model, sessionB, ctrlB);
+            JTable tableA = viewBookA.getTable();
+            JTable tableB = viewBookB.getTable();
 
             // Initial load on construction.
-            if (!"e4".equals(viewBookA.getValueAt(0, 0)) || !"e4".equals(viewBookB.getValueAt(0, 0))) {
+            if (!"e4".equals(tableA.getValueAt(0, 0)) || !"e4".equals(tableB.getValueAt(0, 0))) {
                 throw new AssertionError("Expected initial SAN 'e4' in both tabs");
+            }
+            if (!"test_extbook.bin".equals(viewBookA.getBookLabelText())
+                    || !"test_extbook.bin".equals(viewBookB.getBookLabelText())) {
+                throw new AssertionError("Expected book label 'test_extbook.bin' in both tabs");
             }
 
             // Active tab move updates only active tab's View_Book.
             ctrlA.applyMove(new Move("e2e4"));
-            if (!"c5".equals(viewBookA.getValueAt(0, 0)) || !"e5".equals(viewBookA.getValueAt(1, 0))) {
+            if (!"c5".equals(tableA.getValueAt(0, 0)) || !"e5".equals(tableA.getValueAt(1, 0))) {
                 throw new AssertionError("Expected Black SAN replies 'c5','e5' in tab A");
             }
-            if (!"e4".equals(viewBookB.getValueAt(0, 0)) || !"Nf3".equals(viewBookB.getValueAt(1, 0))) {
+            if (!"e4".equals(tableB.getValueAt(0, 0)) || !"Nf3".equals(tableB.getValueAt(1, 0))) {
                 throw new AssertionError("Tab B book was unexpectedly modified by tab A move");
             }
 
@@ -3454,13 +3462,17 @@ public class TestCases {
             List<PolyglotExtEntry> activeEntries = model.findBookEntries();
             assertBookEntry(activeEntries, 0, "e4", "e2e4");
 
-            // Global bookChanged event refreshes all open tabs for their own boards.
+            // Global bookChanged event refreshes all open tabs for their own boards and labels.
             model.setBook(bookPath2.toFile());
-            if (!"e6".equals(viewBookA.getValueAt(0, 0))) {
-                throw new AssertionError("Expected 'e6' in tab A after bookChanged, got " + viewBookA.getValueAt(0, 0));
+            if (!"e6".equals(tableA.getValueAt(0, 0))) {
+                throw new AssertionError("Expected 'e6' in tab A after bookChanged, got " + tableA.getValueAt(0, 0));
             }
-            if (!"d4".equals(viewBookB.getValueAt(0, 0))) {
-                throw new AssertionError("Expected 'd4' in tab B after bookChanged, got " + viewBookB.getValueAt(0, 0));
+            if (!"d4".equals(tableB.getValueAt(0, 0))) {
+                throw new AssertionError("Expected 'd4' in tab B after bookChanged, got " + tableB.getValueAt(0, 0));
+            }
+            if (!"test_extbook_alt.bin".equals(viewBookA.getBookLabelText())
+                    || !"test_extbook_alt.bin".equals(viewBookB.getBookLabelText())) {
+                throw new AssertionError("Expected updated book label 'test_extbook_alt.bin' in both tabs");
             }
 
             System.out.println("testing Book tab SAN notation and MVC tab isolation ... pass");
@@ -3716,15 +3728,16 @@ public class TestCases {
 
             Controller_Board ctrl = new Controller_Board(model, session);
             View_Book viewBook = new View_Book(model, session, ctrl);
+            JTable bookTable = viewBook.getTable();
 
             int minExpectedRow = HighDPIHelper.scaleUI(baseRowHeight);
-            if (viewBook.getRowHeight() < minExpectedRow) {
-                throw new AssertionError("Expected rowHeight >= " + minExpectedRow + ", got " + viewBook.getRowHeight());
+            if (bookTable.getRowHeight() < minExpectedRow) {
+                throw new AssertionError("Expected rowHeight >= " + minExpectedRow + ", got " + bookTable.getRowHeight());
             }
 
-            TableColumn colMove = viewBook.getColumnModel().getColumn(0);
-            TableColumn colCount = viewBook.getColumnModel().getColumn(1);
-            TableColumn colElo = viewBook.getColumnModel().getColumn(3);
+            TableColumn colMove = bookTable.getColumnModel().getColumn(0);
+            TableColumn colCount = bookTable.getColumnModel().getColumn(1);
+            TableColumn colElo = bookTable.getColumnModel().getColumn(3);
 
             int minMovePref = HighDPIHelper.scaleUI(baseMovePref);
             int minCountPref = HighDPIHelper.scaleUI(baseCountPref);
@@ -3761,21 +3774,37 @@ public class TestCases {
 
             // Count and Elo headers centered; Move header remains non-centered (leading/left).
             TableCellRenderer countHdr = colCount.getHeaderRenderer();
-            Component countComp = countHdr.getTableCellRendererComponent(viewBook, "Count", false, false, -1, 1);
+            Component countComp = countHdr.getTableCellRendererComponent(bookTable, "Count", false, false, -1, 1);
             if (!(countComp instanceof JLabel countLbl) || countLbl.getHorizontalAlignment() != SwingConstants.CENTER) {
                 throw new AssertionError("Expected Count header centered");
             }
 
             TableCellRenderer moveHdr = colMove.getHeaderRenderer();
             if (moveHdr == null) {
-                moveHdr = viewBook.getTableHeader().getDefaultRenderer();
+                moveHdr = bookTable.getTableHeader().getDefaultRenderer();
             }
-            Component moveComp = moveHdr.getTableCellRendererComponent(viewBook, "Move", false, false, -1, 0);
+            Component moveComp = moveHdr.getTableCellRendererComponent(bookTable, "Move", false, false, -1, 0);
             if (moveComp instanceof JLabel moveLbl && moveLbl.getHorizontalAlignment() == SwingConstants.CENTER) {
                 throw new AssertionError("Move header alignment was polluted to CENTER");
             }
 
-            System.out.println("  rowH=" + viewBook.getRowHeight()
+            // Verify bottom bar sits below the table with left-aligned label and right-aligned button.
+            BorderLayout rootLayout = (BorderLayout) viewBook.getLayout();
+            Component southComp = rootLayout.getLayoutComponent(BorderLayout.SOUTH);
+            if (!(southComp instanceof JPanel footerPanel)
+                    || !(footerPanel.getLayout() instanceof BorderLayout footerLayout)) {
+                throw new AssertionError("Expected BorderLayout footer panel at BorderLayout.SOUTH");
+            }
+            Component labelComp = footerLayout.getLayoutComponent(BorderLayout.CENTER);
+            Component buttonComp = footerLayout.getLayoutComponent(BorderLayout.EAST);
+            if (!(labelComp instanceof JLabel bookLbl) || bookLbl.getHorizontalAlignment() != SwingConstants.LEFT) {
+                throw new AssertionError("Expected left-aligned book filename label in footer");
+            }
+            if (!(buttonComp instanceof JButton selectBtn) || !"Select Book".equals(selectBtn.getText())) {
+                throw new AssertionError("Expected right-aligned 'Select Book' button in footer");
+            }
+
+            System.out.println("  rowH=" + bookTable.getRowHeight()
                     + ", move=" + colMove.getPreferredWidth() + "/" + colMove.getMaxWidth()
                     + ", count=" + colCount.getPreferredWidth() + "/" + colCount.getMaxWidth()
                     + ", elo=" + colElo.getPreferredWidth() + "/" + colElo.getMaxWidth()

@@ -26,18 +26,25 @@ import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.TableCellRenderer;
 import javax.swing.table.TableColumn;
 
+import java.awt.BorderLayout;
+import java.awt.Color;
 import java.awt.Component;
+import java.awt.Cursor;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.beans.PropertyChangeEvent;
 import java.beans.PropertyChangeListener;
 import java.util.ArrayList;
 
-public class View_Book extends JTable implements PropertyChangeListener {
+// Opening book panel: move statistics table above a footer showing the active book and selector.
+public class View_Book extends JPanel implements PropertyChangeListener {
 
     private static final String EVT_NODE_CHANGED = "currentGameNodeChanged";
     private static final String EVT_GAME_CHANGED = "gameChanged";
     private static final String EVT_BOOK_CHANGED = "bookChanged";
+
+    private static final String BTN_SELECT_BOOK = "Select Book";
+    private static final String NO_BOOK_TEXT = "No book loaded";
 
     private static final int COL_MOVE = 0;
     private static final int COL_COUNT = 1;
@@ -63,86 +70,172 @@ public class View_Book extends JTable implements PropertyChangeListener {
     private static final int ELO_PREF_W = 65;
     private static final int ELO_MAX_W = 140;
 
+    private static final int DOUBLE_CLICK_COUNT = 2;
+    private static final int BORDER_PX = 1;
+    private static final int FOOTER_PAD_V = 4;
+    private static final int FOOTER_PAD_H = 6;
+    private static final int FOOTER_GAP = 8;
+
     private final ExtPolyglotTableModel tableModel;
     private final Model_JFXChess model;
     private final GameSession gameSession;
     private final Controller_Board controller_Board;
 
+    private final JTable table;
+    private final JPanel footerPanel;
+    private final JLabel bookNameLabel;
+    private final JButton selectBookBtn;
+
     public View_Book(Model_JFXChess model,
                      GameSession gameSession,
                      Controller_Board controller_Board) {
-        super();
+        this(model, gameSession, null, controller_Board);
+    }
+
+    public View_Book(Model_JFXChess model,
+                     GameSession gameSession,
+                     Controller_UI controllerUI,
+                     Controller_Board controller_Board) {
+        super(new BorderLayout());
 
         this.model = model;
         this.gameSession = gameSession;
         this.controller_Board = controller_Board;
+
         gameSession.addPropertyChangeListener(this);
         model.addListener(this);
-        ArrayList<PolyglotExtEntry> data = new ArrayList<>();
-        // Set model
-        tableModel = new ExtPolyglotTableModel(data);
 
-        setModel(tableModel);
+        tableModel = new ExtPolyglotTableModel(new ArrayList<>());
+        table = new BookTable();
+        configureTable();
 
-        // Disable sorting
-        setRowSorter(null);
-        getTableHeader().setReorderingAllowed(false);
+        JScrollPane bookScroll = new JScrollPane(table);
+        bookScroll.setBorder(BorderFactory.createEmptyBorder());
 
-        // Appearance
-        setFillsViewportHeight(true);
+        bookNameLabel = new JLabel(NO_BOOK_TEXT);
+        selectBookBtn = new JButton(BTN_SELECT_BOOK);
+        footerPanel = createFooterPanel(controllerUI);
 
-        // Optional: hand cursor
-        setCursor(new java.awt.Cursor(java.awt.Cursor.HAND_CURSOR));
+        add(bookScroll, BorderLayout.CENTER);
+        add(footerPanel, BorderLayout.SOUTH);
 
-        // Add click handling
-        addMouseListener(new MouseAdapter() {
+        applyFooterStyle();
+        refresh();
+    }
+
+    public JTable getTable() {
+        return table;
+    }
+
+    public String getBookLabelText() {
+        return bookNameLabel.getText();
+    }
+
+    @Override
+    public void updateUI() {
+        super.updateUI();
+        if (footerPanel != null) {
+            applyFooterStyle();
+        }
+    }
+
+    private void configureTable() {
+        table.setModel(tableModel);
+        table.setRowSorter(null);
+        table.getTableHeader().setReorderingAllowed(false);
+        table.setFillsViewportHeight(true);
+        table.setCursor(new Cursor(Cursor.HAND_CURSOR));
+
+        table.addMouseListener(new MouseAdapter() {
             @Override
             public void mouseClicked(MouseEvent e) {
                 handleClick(e);
             }
         });
 
-        getColumnModel().getColumn(COL_WDL).setCellRenderer(new WinDrawLossRenderer());
+        table.getColumnModel().getColumn(COL_WDL).setCellRenderer(new WinDrawLossRenderer());
 
         DefaultTableCellRenderer centerCellRenderer = new DefaultTableCellRenderer();
         centerCellRenderer.setHorizontalAlignment(SwingConstants.CENTER);
-        getColumnModel().getColumn(COL_COUNT).setCellRenderer(centerCellRenderer);
-        getColumnModel().getColumn(COL_ELO).setCellRenderer(centerCellRenderer);
+        table.getColumnModel().getColumn(COL_COUNT).setCellRenderer(centerCellRenderer);
+        table.getColumnModel().getColumn(COL_ELO).setCellRenderer(centerCellRenderer);
 
-        setAutoResizeMode(JTable.AUTO_RESIZE_ALL_COLUMNS);
+        table.setAutoResizeMode(JTable.AUTO_RESIZE_ALL_COLUMNS);
 
         applyHeaderRenderers();
-        applyScaledLayout();
-
-        refresh();
+        applyScaledLayout(table);
     }
 
-    @Override
-    public void updateUI() {
-        super.updateUI();
-        applyScaledLayout();
+    // Place the left-aligned filename in CENTER so long names truncate without hiding the button.
+    private JPanel createFooterPanel(Controller_UI controllerUI) {
+        bookNameLabel.setHorizontalAlignment(SwingConstants.LEFT);
+
+        selectBookBtn.setFocusable(false);
+        if (controllerUI != null) {
+            selectBookBtn.addActionListener(controllerUI.selectBookFile());
+        }
+
+        JPanel panel = new JPanel(new BorderLayout(HighDPIHelper.scaleUI(FOOTER_GAP), 0));
+        panel.add(bookNameLabel, BorderLayout.CENTER);
+        panel.add(selectBookBtn, BorderLayout.EAST);
+        return panel;
+    }
+
+    private void applyFooterStyle() {
+        Color borderColor = UIManager.getColor("Component.borderColor");
+        if (borderColor == null) {
+            borderColor = UIManager.getColor("Separator.foreground");
+        }
+        if (borderColor == null) {
+            borderColor = Color.LIGHT_GRAY;
+        }
+
+        int padV = HighDPIHelper.scaleUI(FOOTER_PAD_V);
+        int padH = HighDPIHelper.scaleUI(FOOTER_PAD_H);
+        int gap = HighDPIHelper.scaleUI(FOOTER_GAP);
+
+        if (footerPanel.getLayout() instanceof BorderLayout layout) {
+            layout.setHgap(gap);
+        }
+
+        footerPanel.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createMatteBorder(BORDER_PX, 0, 0, 0, borderColor),
+                BorderFactory.createEmptyBorder(padV, padH, padV, padH)
+        ));
+    }
+
+    private void updateBookLabel() {
+        String fileName = model.getBookFileName();
+        if (fileName == null || fileName.isEmpty()) {
+            bookNameLabel.setText(NO_BOOK_TEXT);
+            bookNameLabel.setToolTipText(null);
+            return;
+        }
+
+        bookNameLabel.setText(fileName);
+        bookNameLabel.setToolTipText(fileName);
     }
 
     // Wrap the LaF default header renderer so alignment never drops FlatLaf header styling.
     private void applyHeaderRenderers() {
-        if (getColumnModel() == null || getColumnModel().getColumnCount() < COLUMN_COUNT) {
+        if (table.getColumnModel() == null || table.getColumnModel().getColumnCount() < COLUMN_COUNT) {
             return;
         }
 
         TableCellRenderer leadingHeader = buildHeaderRenderer(SwingConstants.LEADING);
         TableCellRenderer centerHeader = buildHeaderRenderer(SwingConstants.CENTER);
 
-        getColumnModel().getColumn(COL_MOVE).setHeaderRenderer(leadingHeader);
-        getColumnModel().getColumn(COL_COUNT).setHeaderRenderer(centerHeader);
-        getColumnModel().getColumn(COL_WDL).setHeaderRenderer(leadingHeader);
-        getColumnModel().getColumn(COL_ELO).setHeaderRenderer(centerHeader);
+        table.getColumnModel().getColumn(COL_MOVE).setHeaderRenderer(leadingHeader);
+        table.getColumnModel().getColumn(COL_COUNT).setHeaderRenderer(centerHeader);
+        table.getColumnModel().getColumn(COL_WDL).setHeaderRenderer(leadingHeader);
+        table.getColumnModel().getColumn(COL_ELO).setHeaderRenderer(centerHeader);
     }
 
     private TableCellRenderer buildHeaderRenderer(int alignment) {
-        return (table, value, isSelected, hasFocus, row, column) -> {
-            TableCellRenderer base = table.getTableHeader().getDefaultRenderer();
+        return (tbl, value, isSelected, hasFocus, row, column) -> {
+            TableCellRenderer base = tbl.getTableHeader().getDefaultRenderer();
             Component comp = base.getTableCellRendererComponent(
-                    table, value, isSelected, hasFocus, row, column
+                    tbl, value, isSelected, hasFocus, row, column
             );
             if (comp instanceof JLabel label) {
                 label.setHorizontalAlignment(alignment);
@@ -152,38 +245,39 @@ public class View_Book extends JTable implements PropertyChangeListener {
     }
 
     // Scale row height and column bounds with FlatLaf logical UI scale and font metrics.
-    private void applyScaledLayout() {
+    private void applyScaledLayout(JTable target) {
         int scaledRow = HighDPIHelper.scaleUI(BASE_ROW_HEIGHT);
-        if (getFont() != null) {
-            int fontRow = getFontMetrics(getFont()).getHeight() + HighDPIHelper.scaleUI(ROW_V_PADDING);
+        if (target.getFont() != null) {
+            int fontRow = target.getFontMetrics(target.getFont()).getHeight()
+                    + HighDPIHelper.scaleUI(ROW_V_PADDING);
             scaledRow = Math.max(scaledRow, fontRow);
         }
-        setRowHeight(scaledRow);
+        target.setRowHeight(scaledRow);
 
-        if (getColumnModel() == null || getColumnModel().getColumnCount() < COLUMN_COUNT) {
+        if (target.getColumnModel() == null || target.getColumnModel().getColumnCount() < COLUMN_COUNT) {
             return;
         }
 
         setColBounds(
-                getColumnModel().getColumn(COL_MOVE),
+                target.getColumnModel().getColumn(COL_MOVE),
                 HighDPIHelper.scaleUI(MOVE_MIN_W),
                 HighDPIHelper.scaleUI(MOVE_PREF_W),
                 HighDPIHelper.scaleUI(MOVE_MAX_W)
         );
         setColBounds(
-                getColumnModel().getColumn(COL_COUNT),
+                target.getColumnModel().getColumn(COL_COUNT),
                 HighDPIHelper.scaleUI(COUNT_MIN_W),
                 HighDPIHelper.scaleUI(COUNT_PREF_W),
                 HighDPIHelper.scaleUI(COUNT_MAX_W)
         );
         setColBounds(
-                getColumnModel().getColumn(COL_WDL),
+                target.getColumnModel().getColumn(COL_WDL),
                 HighDPIHelper.scaleUI(WDL_MIN_W),
                 HighDPIHelper.scaleUI(WDL_PREF_W),
                 Integer.MAX_VALUE
         );
         setColBounds(
-                getColumnModel().getColumn(COL_ELO),
+                target.getColumnModel().getColumn(COL_ELO),
                 HighDPIHelper.scaleUI(ELO_MIN_W),
                 HighDPIHelper.scaleUI(ELO_PREF_W),
                 HighDPIHelper.scaleUI(ELO_MAX_W)
@@ -199,18 +293,18 @@ public class View_Book extends JTable implements PropertyChangeListener {
     }
 
     private void handleClick(MouseEvent e) {
-        // Double-click (change to 1 if you prefer single-click)
-        if (e.getClickCount() == 2) {
-
-            int row = getSelectedRow();
-            if (row >= 0) {
-
-                int modelRow = convertRowIndexToModel(row);
-                PolyglotExtEntry entry = tableModel.getEntry(modelRow);
-
-                applyMove(entry.getMove());
-            }
+        if (e.getClickCount() != DOUBLE_CLICK_COUNT) {
+            return;
         }
+
+        int row = table.getSelectedRow();
+        if (row < 0) {
+            return;
+        }
+
+        int modelRow = table.convertRowIndexToModel(row);
+        PolyglotExtEntry entry = tableModel.getEntry(modelRow);
+        applyMove(entry.getMove());
     }
 
     private void applyMove(String move) {
@@ -220,15 +314,16 @@ public class View_Book extends JTable implements PropertyChangeListener {
 
     // Optional: access selected entry
     public PolyglotExtEntry getSelectedEntry() {
-        int row = getSelectedRow();
+        int row = table.getSelectedRow();
         if (row >= 0) {
-            return tableModel.getEntry(convertRowIndexToModel(row));
+            return tableModel.getEntry(table.convertRowIndexToModel(row));
         }
         return null;
     }
 
     public void refresh() {
         tableModel.setData(model.findBookEntries(gameSession));
+        updateBookLabel();
     }
 
     // Filter out model-level position events that belong to other tabs.
@@ -259,5 +354,14 @@ public class View_Book extends JTable implements PropertyChangeListener {
         }
 
         refresh();
+    }
+
+    // Reapply logical UI scaling on LaF or font updates.
+    private final class BookTable extends JTable {
+        @Override
+        public void updateUI() {
+            super.updateUI();
+            applyScaledLayout(this);
+        }
     }
 }
