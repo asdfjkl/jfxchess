@@ -189,8 +189,10 @@ private boolean shortcutsEnabled = true;
 
         extBookPath = getExtBookPath();
         File fileExtBookPath = new File(extBookPath);
-        if(fileExtBookPath.exists()) {
+        if (fileExtBookPath.exists()) {
             extBook.loadBook(fileExtBookPath);
+        } else {
+            extBookPath = "";
         }
     }
 
@@ -201,10 +203,19 @@ private boolean shortcutsEnabled = true;
     }
 
     public void setBook(File bookPath) {
-        if(bookPath.exists()) {
+        if (bookPath != null && bookPath.exists()) {
             extBook.loadBook(bookPath);
+            extBookPath = bookPath.getAbsolutePath();
         }
         pcs.firePropertyChange("bookChanged", null, null);
+    }
+
+    // Return loaded opening book filename (e.g. "extbook.bin"), or empty if none.
+    public String getBookFileName() {
+        if (!extBook.readFile || extBookPath == null || extBookPath.isEmpty()) {
+            return "";
+        }
+        return new File(extBookPath).getName();
     }
 
     // Lookup opening book entries with SAN resolved for the session's current board.
@@ -1118,7 +1129,15 @@ private boolean shortcutsEnabled = true;
             setGameAnalysisThreshold(gameAnalysisThreshold);
 
             // path of opening book
-            extBookPath = prefs.get("EXT_BOOK_PATH_FILE", getExtBookPath());
+            String savedBookPath = prefs.get("EXT_BOOK_PATH_FILE", getExtBookPath());
+            File savedBookFile = new File(savedBookPath);
+            if (savedBookFile.exists()) {
+                String absPath = savedBookFile.getAbsolutePath();
+                if (!extBook.readFile || !absPath.equals(extBookPath)) {
+                    extBook.loadBook(savedBookFile);
+                }
+                extBookPath = absPath;
+            }
 
             fontSizeMoveView = prefs.getInt("FONT_SIZE_MOVES", 12);
             useCustomFontSizeMoveView = prefs.getBoolean("USE_CUSTOM_FONT_SIZE_MOVES", false);
