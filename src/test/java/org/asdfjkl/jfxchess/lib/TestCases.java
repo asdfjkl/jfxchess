@@ -1786,6 +1786,9 @@ public class TestCases {
                 if (!frame.isDatabaseActionsEnabled()) {
                     throw new AssertionError("Database actions should be enabled when database is open");
                 }
+                if (!"JFXChess".equals(frame.getTitle())) {
+                    throw new AssertionError("Window title must not include database name: " + frame.getTitle());
+                }
             }
 
             // Close active database -> must fire event, isDatabaseOpen() becomes false
@@ -1804,6 +1807,9 @@ public class TestCases {
                 } catch (Exception ignored) {}
                 if (frame.isDatabaseActionsEnabled()) {
                     throw new AssertionError("Database actions should be disabled after closing database");
+                }
+                if (!"JFXChess".equals(frame.getTitle())) {
+                    throw new AssertionError("Window title must remain JFXChess after closing database: " + frame.getTitle());
                 }
             }
 

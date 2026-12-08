@@ -130,7 +130,7 @@ public class View_MainFrame extends JFrame
         icons.add(new ImageIcon(App.class.getResource("/icons/app_icon@2x.png")).getImage());
         icons.add(new ImageIcon(App.class.getResource("/icons/app_icon@3x.png")).getImage());
 
-        updateWindowTitle();
+        setTitle("JFXChess");
         setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
         setSize(1000, 700);
         setLocationRelativeTo(null);
@@ -158,20 +158,6 @@ public class View_MainFrame extends JFrame
         sidebarHost.setSidebarWidth(model.getDbSidebarWidth());
         updateDatabaseActionsState();
         syncDbSidebarState();
-    }
-
-    public void updateWindowTitle() {
-        org.asdfjkl.jfxchess.lib.ChessDatabase db = model.getActiveDatabase();
-        if (db != null && db.isOpen() && db.getFilename() != null && !db.getFilename().isBlank()) {
-            String name = new java.io.File(db.getFilename()).getName();
-            if (db.isReadOnly()) {
-                setTitle("JFXChess - " + name + " [Read-Only]");
-            } else {
-                setTitle("JFXChess - " + name);
-            }
-        } else {
-            setTitle("JFXChess");
-        }
     }
 
     // ----------------------------------------------------
@@ -842,7 +828,6 @@ public class View_MainFrame extends JFrame
             }
         }
         if ("activeDatabaseChanged".equals(evt.getPropertyName())) {
-            updateWindowTitle();
             updateDatabaseActionsState();
         }
         if (Model_JFXChess.PROP_DB_SIDEBAR_STATE.equals(evt.getPropertyName())) {
