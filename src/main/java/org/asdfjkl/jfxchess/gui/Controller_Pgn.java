@@ -28,8 +28,10 @@ import javax.swing.filechooser.FileNameExtensionFilter;
 import java.awt.event.ActionListener;
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 
 public class Controller_Pgn {
@@ -247,6 +249,162 @@ public class Controller_Pgn {
             } catch (IOException ignored) {
             }
         }
+    }
+
+    public void exportGames(List<GameInfo> selectedGames) {
+        ChessDatabase sourceDatabase = getCurrentDatabase();
+        if (sourceDatabase == null || !sourceDatabase.isOpen()) {
+            return;
+        }
+
+        List<GameInfo> gamesToExport = resolveExportGames(sourceDatabase, selectedGames);
+        if (gamesToExport == null) {
+            return;
+        }
+        if (gamesToExport.isEmpty()) {
+            JOptionPane.showMessageDialog(model.mainFrameRef,
+                    "No games to export.",
+                    "Export Games",
+                    JOptionPane.INFORMATION_MESSAGE);
+            return;
+        }
+
+        String targetFilename = chooseExportFilename();
+        if (targetFilename == null) {
+            return;
+        }
+
+        Path targetPath = normalizeDbPath(Path.of(targetFilename));
+        Path sourcePath = sourceDatabase.getPath() != null
+                ? normalizeDbPath(sourceDatabase.getPath())
+                : null;
+        if (sourcePath != null && sourcePath.equals(targetPath)) {
+            JOptionPane.showMessageDialog(model.mainFrameRef,
+                    "Cannot export a database into itself.",
+                    "Error",
+                    JOptionPane.ERROR_MESSAGE);
+            return;
+        }
+
+        if (Files.exists(Path.of(targetFilename))) {
+            int overwrite = confirmDialog(
+                    "File already exists. Overwrite?",
+                    "Confirm Overwrite",
+                    JOptionPane.YES_NO_OPTION
+            );
+            if (overwrite != JOptionPane.YES_OPTION) {
+                return;
+            }
+        }
+
+        ChessExportGamesWorker exportWorker = new ChessExportGamesWorker(
+                sourceDatabase,
+                targetFilename,
+                gamesToExport,
+                model.mainFrameRef
+        );
+        DialogProgress dlgProgress = new DialogProgress(model.mainFrameRef, exportWorker, "Exporting Games");
+        model.setShortcutsEnabled(false);
+        try {
+            exportWorker.execute();
+            dlgProgress.setVisible(true);
+        } finally {
+            model.setShortcutsEnabled(true);
+        }
+    }
+
+    private List<GameInfo> resolveExportGames(ChessDatabase sourceDatabase, List<GameInfo> selectedGames) {
+        if (selectedGames != null && !selectedGames.isEmpty()) {
+            return new ArrayList<>(selectedGames);
+        }
+
+        boolean searchActive = sourceDatabase.isSearchActive();
+        String message = searchActive
+                ? "No game selected. Export current search results?"
+                : "No game selected. Export all games from database?";
+        int result = confirmDialog(message, "Export Games", JOptionPane.YES_NO_OPTION);
+        if (result != JOptionPane.YES_OPTION) {
+            return null;
+        }
+
+        return searchActive ? sourceDatabase.getSearchResults() : sourceDatabase.getIndex();
+    }
+
+    private String chooseExportFilename() {
+        File lastSaveDir = model.getLastSaveDirPath();
+        JFileChooser chooser = (lastSaveDir != null && lastSaveDir.exists() && lastSaveDir.isDirectory())
+                ? new JFileChooser(lastSaveDir)
+                : new JFileChooser();
+        FileNameExtensionFilter pgnFilter = new FileNameExtensionFilter("PGN Files (*.pgn)", "pgn");
+        FileNameExtensionFilter scidFilter = new FileNameExtensionFilter("SCID5 Databases (*.si5)", "si5");
+        FileNameExtensionFilter cbhFilter = new FileNameExtensionFilter("ChessBase Classic Databases (*.cbh)", "cbh");
+        FileNameExtensionFilter twoCbhFilter = new FileNameExtensionFilter("ChessBase Modern Databases (*.2cbh)", "2cbh");
+        chooser.addChoosableFileFilter(pgnFilter);
+        chooser.addChoosableFileFilter(scidFilter);
+        chooser.addChoosableFileFilter(cbhFilter);
+        chooser.addChoosableFileFilter(twoCbhFilter);
+        chooser.setFileFilter(pgnFilter);
+        chooser.setAcceptAllFileFilterUsed(false);
+
+        int result;
+        model.setShortcutsEnabled(false);
+        try {
+            result = chooser.showSaveDialog(model.mainFrameRef);
+        } finally {
+            model.setShortcutsEnabled(true);
+        }
+        if (result != JFileChooser.APPROVE_OPTION) {
+            return null;
+        }
+
+        File selectedFile = chooser.getSelectedFile();
+        if (selectedFile == null) {
+            return null;
+        }
+
+        model.setLastSaveDirPath(chooser.getCurrentDirectory());
+        String filename = selectedFile.getAbsolutePath();
+        String lower = filename.toLowerCase();
+        if (!lower.endsWith(".pgn") && !lower.endsWith(".si5")
+                && !lower.endsWith(".cbh") && !lower.endsWith(".2cbh")) {
+            if (chooser.getFileFilter() == scidFilter) {
+                filename += ".si5";
+            } else if (chooser.getFileFilter() == cbhFilter) {
+                filename += ".cbh";
+            } else if (chooser.getFileFilter() == twoCbhFilter) {
+                filename += ".2cbh";
+            } else {
+                filename += ".pgn";
+            }
+        }
+        return filename;
+    }
+
+    private int confirmDialog(String message, String title, int optionType) {
+        model.setShortcutsEnabled(false);
+        try {
+            return JOptionPane.showConfirmDialog(model.mainFrameRef, message, title, optionType);
+        } finally {
+            model.setShortcutsEnabled(true);
+        }
+    }
+
+    private static Path normalizeDbPath(Path path) {
+        Path canonicalPath = path.toAbsolutePath().normalize();
+        String filename = canonicalPath.toString();
+        String lower = filename.toLowerCase();
+        if (lower.endsWith(".sn5") || lower.endsWith(".sg5")) {
+            return Path.of(filename.substring(0, filename.length() - 4) + ".si5");
+        }
+        if (lower.endsWith(".cbg") || lower.endsWith(".cba")
+                || lower.endsWith(".cbp") || lower.endsWith(".cbt")
+                || lower.endsWith(".cbc") || lower.endsWith(".cbs")) {
+            return Path.of(filename.substring(0, filename.length() - 4) + ".cbh");
+        }
+        if (lower.endsWith(".2cbg") || lower.endsWith(".2cba") || lower.endsWith(".2lid")) {
+            return Path.of(filename.substring(0, filename.length() - 5) + ".2cbh");
+        }
+        return canonicalPath;
     }
 
     private static boolean isSupportedDatabaseExtension(String lowerFilename) {
@@ -606,6 +764,16 @@ public class Controller_Pgn {
         }
     }
 
+    // Open each game in order (reusing any already-open tab); the last game stays active.
+    public void openGames(List<GameInfo> games) {
+        if (games == null || games.isEmpty()) {
+            return;
+        }
+        for (GameInfo gameInfo : games) {
+            openGame(gameInfo);
+        }
+    }
+
     private GameSession findOpenSession(ChessDatabase database, GameInfo gameInfo) {
         Workspace workspace = model.getWorkspace();
         if (workspace == null || database.getPath() == null || gameInfo.getId() == null) {
@@ -644,6 +812,24 @@ public class Controller_Pgn {
         }
     }
 
+    public void deleteGames(List<GameInfo> games) {
+        if (games == null || games.isEmpty()) {
+            return;
+        }
+        ChessDatabase database = getCurrentDatabase();
+        if (database == null) {
+            throw new IllegalStateException("No chess database is open");
+        }
+        if (database.isReadOnly()) {
+            throw new UnsupportedOperationException("Cannot delete games from a read-only database");
+        }
+        try {
+            database.deleteGames(games);
+        } catch (IOException exception) {
+            throw new RuntimeException(exception);
+        }
+    }
+
     public Game loadGameAt(int index) {
         ChessDatabase database = getCurrentDatabase();
         if (database == null) {
@@ -670,13 +856,7 @@ public class Controller_Pgn {
             int nextIdx = currentIdx + 1;
             if (nextIdx >= 0 && nextIdx < database.getIndex().size()) {
                 GameInfo nextInfo = database.getIndex().get(nextIdx);
-                try {
-                    Game g = database.loadGame(nextInfo);
-                    model.setGame(gameSession, g);
-                    setCurrentSessionSource(gameSession, database, nextInfo);
-                } catch (IOException ex) {
-                    ex.printStackTrace();
-                }
+                navigateSessionToGame(gameSession, database, nextInfo);
             }
         };
     }
@@ -692,15 +872,27 @@ public class Controller_Pgn {
             int prevIdx = currentIdx - 1;
             if (prevIdx >= 0 && prevIdx < database.getIndex().size()) {
                 GameInfo prevInfo = database.getIndex().get(prevIdx);
-                try {
-                    Game g = database.loadGame(prevInfo);
-                    model.setGame(gameSession, g);
-                    setCurrentSessionSource(gameSession, database, prevInfo);
-                } catch (IOException ex) {
-                    ex.printStackTrace();
-                }
+                navigateSessionToGame(gameSession, database, prevInfo);
             }
         };
+    }
+
+    private void navigateSessionToGame(GameSession gameSession,
+                                       ChessDatabase database,
+                                       GameInfo targetInfo) {
+        // Focus existing tab if this database game is already open elsewhere.
+        GameSession existing = findOpenSession(database, targetInfo);
+        if (existing != null && existing != gameSession) {
+            model.setGameSession(existing);
+            return;
+        }
+        try {
+            Game g = database.loadGame(targetInfo);
+            model.setGame(gameSession, g);
+            setCurrentSessionSource(gameSession, database, targetInfo);
+        } catch (IOException ex) {
+            ex.printStackTrace();
+        }
     }
 
     private int getCurrentSessionGameIndex(GameSession session, ChessDatabase database) {

@@ -77,6 +77,7 @@ public class View_Database extends JPanel {
     private ChessDatabase database;
     private GameSession observedSession;
     private SearchPattern pattern = new SearchPattern();
+    private boolean suppressSelectionSync = false;
 
     private final PropertyChangeListener sessionListener = this::onSessionChanged;
 
@@ -107,8 +108,8 @@ public class View_Database extends JPanel {
 
         this.btnSearch = new JButton("Search");
         this.btnReset = new JButton("Reset Search");
-        this.btnDelete = new JButton("Delete Game");
-        this.btnOpen = new JButton("Open Game");
+        this.btnDelete = new JButton("Delete");
+        this.btnOpen = new JButton("Open");
         this.buttonBar = createButtonBar();
 
         configureTable();
@@ -149,6 +150,16 @@ public class View_Database extends JPanel {
 
         int modelRow = table.convertRowIndexToModel(row);
         return tableModel.getGameAt(modelRow);
+    }
+
+    public List<GameInfo> getSelectedGames() {
+        int[] viewRows = table.getSelectedRows();
+        ArrayList<GameInfo> selected = new ArrayList<>(viewRows.length);
+        for (int viewRow : viewRows) {
+            int modelRow = table.convertRowIndexToModel(viewRow);
+            selected.add(tableModel.getGameAt(modelRow));
+        }
+        return selected;
     }
 
     public int getSelectedRow() {
@@ -255,7 +266,7 @@ public class View_Database extends JPanel {
         table.setAutoCreateRowSorter(false);
         table.setAutoResizeMode(JTable.AUTO_RESIZE_SUBSEQUENT_COLUMNS);
         table.setFillsViewportHeight(true);
-        table.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        table.setSelectionMode(ListSelectionModel.MULTIPLE_INTERVAL_SELECTION);
 
         int totalMinWidth = 0;
         for (int i = 0; i < BASE_COL_WIDTHS.length; i++) {
@@ -271,7 +282,7 @@ public class View_Database extends JPanel {
     private void wireActions() {
         table.getSelectionModel().addListSelectionListener(e -> {
             if (!e.getValueIsAdjusting()) {
-                btnOpen.setEnabled(table.getSelectedRow() != -1);
+                btnOpen.setEnabled(database != null && table.getSelectedRowCount() > 0);
             }
         });
 
@@ -280,7 +291,7 @@ public class View_Database extends JPanel {
             public void mouseClicked(MouseEvent e) {
                 if (SwingUtilities.isLeftMouseButton(e)
                         && e.getClickCount() == DOUBLE_CLICK_COUNT) {
-                    openSelectedGame();
+                    openSelectedGames();
                 }
             }
         });
@@ -290,33 +301,45 @@ public class View_Database extends JPanel {
         table.getActionMap().put(ACTION_OPEN_GAME, new AbstractAction() {
             @Override
             public void actionPerformed(ActionEvent e) {
-                openSelectedGame();
+                openSelectedGames();
             }
         });
 
-        btnOpen.addActionListener(e -> openSelectedGame());
-        btnDelete.addActionListener(e -> deleteSelectedGame());
+        btnOpen.addActionListener(e -> openSelectedGames());
+        btnDelete.addActionListener(e -> deleteSelectedGames());
         btnReset.addActionListener(e -> resetSearch());
         btnSearch.addActionListener(e -> onBtnSearch());
     }
 
-    private void openSelectedGame() {
-        GameInfo selected = getSelectedGame();
-        if (selected == null || controllerPgn == null) {
+    private void openSelectedGames() {
+        List<GameInfo> selected = getSelectedGames();
+        if (selected.isEmpty() || controllerPgn == null) {
             return;
         }
 
-        controllerPgn.openGame(selected);
+        // Preserve multi-row selection while opening games in ascending row order.
+        suppressSelectionSync = true;
+        try {
+            controllerPgn.openGames(selected);
+        } finally {
+            suppressSelectionSync = false;
+        }
     }
 
-    private void deleteSelectedGame() {
-        int row = table.getSelectedRow();
-        if (row < 0 || controllerPgn == null) {
+    private void deleteSelectedGames() {
+        List<GameInfo> selected = getSelectedGames();
+        if (selected.isEmpty() || controllerPgn == null) {
             return;
         }
 
-        int modelRow = table.convertRowIndexToModel(row);
-        GameInfo gameInfo = tableModel.getGameAt(modelRow);
+        String message;
+        if (selected.size() == 1) {
+            GameInfo gameInfo = selected.get(0);
+            message = "Deleting '" + gameInfo.getWhite() + " vs. " + gameInfo.getBlack()
+                    + "', please confirm";
+        } else {
+            message = "Deleting " + selected.size() + " games, please confirm.";
+        }
 
         Window owner = resolveOwnerWindow();
         suspendShortcuts();
@@ -324,8 +347,7 @@ public class View_Database extends JPanel {
         try {
             result = JOptionPane.showConfirmDialog(
                     owner,
-                    "Deleting '" + gameInfo.getWhite() + " vs. " + gameInfo.getBlack()
-                            + "', please confirm",
+                    message,
                     "Confirm Deletion",
                     JOptionPane.OK_CANCEL_OPTION
             );
@@ -337,11 +359,18 @@ public class View_Database extends JPanel {
             return;
         }
 
-        controllerPgn.deleteGame(gameInfo);
+        controllerPgn.deleteGames(selected);
 
-        // Standalone mode (no workspace listener) removes the row directly.
+        // Standalone mode (no workspace listener) removes deleted rows directly.
         if (workspace == null) {
-            tableModel.removeRow(modelRow);
+            Set<UUID> deletedIds = new HashSet<>();
+            for (GameInfo info : selected) {
+                if (info != null && info.getId() != null) {
+                    deletedIds.add(info.getId());
+                }
+            }
+            tableModel.removeByIds(deletedIds);
+            updateButtonsState();
         }
     }
 
@@ -376,8 +405,9 @@ public class View_Database extends JPanel {
                 searchPattern,
                 entriesFromWorker -> {
                     tableModel.setData(database.getSearchResults());
+                    table.clearSelection();
                     btnReset.setEnabled(true);
-                    syncSelection(observedSession);
+                    updateButtonsState();
                 }
         );
 
@@ -490,7 +520,9 @@ public class View_Database extends JPanel {
             observedSession.addPropertyChangeListener(sessionListener);
         }
 
-        syncSelection(observedSession);
+        if (!suppressSelectionSync) {
+            syncSelection(observedSession);
+        }
     }
 
     private void onSessionChanged(PropertyChangeEvent evt) {
@@ -498,8 +530,16 @@ public class View_Database extends JPanel {
             return;
         }
 
+        if (suppressSelectionSync) {
+            return;
+        }
+
         if (!SwingUtilities.isEventDispatchThread()) {
-            SwingUtilities.invokeLater(() -> syncSelection(observedSession));
+            SwingUtilities.invokeLater(() -> {
+                if (!suppressSelectionSync) {
+                    syncSelection(observedSession);
+                }
+            });
             return;
         }
 

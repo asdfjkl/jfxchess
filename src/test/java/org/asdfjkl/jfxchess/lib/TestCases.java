@@ -23,6 +23,7 @@ import com.formdev.flatlaf.extras.FlatSVGIcon;
 import com.formdev.flatlaf.util.UIScale;
 import org.asdfjkl.jfxchess.gui.BrowserTabBar;
 import org.asdfjkl.jfxchess.gui.BrowserTabItem;
+import org.asdfjkl.jfxchess.gui.ChessExportGamesWorker;
 import org.asdfjkl.jfxchess.gui.Controller_Board;
 import org.asdfjkl.jfxchess.gui.Controller_Engine;
 import org.asdfjkl.jfxchess.gui.Controller_Pgn;
@@ -50,6 +51,9 @@ import javax.swing.AbstractButton;
 import javax.swing.Icon;
 import javax.swing.JButton;
 import javax.swing.JLabel;
+import javax.swing.JMenu;
+import javax.swing.JMenuBar;
+import javax.swing.JMenuItem;
 import javax.swing.JPanel;
 import javax.swing.JTable;
 import javax.swing.JToggleButton;
@@ -4471,6 +4475,420 @@ public class TestCases {
                 }
             }
         }
+    }
+
+    public void databaseExportAndMultiSelectTest() {
+        System.out.println("TEST: Database export, multi-select, no-duplicate tabs, and batch delete");
+        Path tempDir = null;
+        View_MainFrame frame = null;
+        Workspace workspace = null;
+        try {
+            tempDir = Files.createTempDirectory("jfxchess_export_multi_");
+            Path pgnPath = tempDir.resolve("source.pgn");
+            String samplePgn = ""
+                    + "[Event \"Test\"]\n[White \"Alpha\"]\n[Black \"One\"]\n[Result \"1-0\"]\n\n1. e4 e5 1-0\n\n"
+                    + "[Event \"Test\"]\n[White \"Beta\"]\n[Black \"Two\"]\n[Result \"0-1\"]\n\n1. d4 d5 0-1\n\n"
+                    + "[Event \"Test\"]\n[White \"Gamma\"]\n[Black \"Three\"]\n[Result \"1/2-1/2\"]\n\n1. c4 c5 1/2-1/2\n\n"
+                    + "[Event \"Test\"]\n[White \"Delta\"]\n[Black \"Four\"]\n[Result \"*\"]\n\n1. Nf3 Nf6 *\n";
+            Files.writeString(pgnPath, samplePgn, StandardCharsets.UTF_8);
+
+            // 1. UI tests: Export menu ordering/state, button labels, multi-select open/tab-switch/search, no duplicate tabs.
+            Model_JFXChess model = new Model_JFXChess();
+            workspace = new Workspace();
+            model.setWorkspace(workspace);
+            model.openGameInNewSession(model.getGame());
+            boolean headless = java.awt.GraphicsEnvironment.isHeadless();
+            Controller_Pgn controllerPgn;
+
+            if (!headless) {
+                View_MainFrame[] holder = new View_MainFrame[1];
+                SwingUtilities.invokeAndWait(() -> holder[0] = new View_MainFrame(model));
+                frame = holder[0];
+                controllerPgn = frame.getControllerPgn();
+            } else {
+                controllerPgn = new Controller_Pgn(model);
+            }
+
+            if (frame != null) {
+                View_MainFrame f = frame;
+                SwingUtilities.invokeAndWait(() -> {
+                    JMenu dbMenu = findMenuByText(f.getJMenuBar(), "Database");
+                    if (dbMenu == null) {
+                        throw new AssertionError("Database menu not found");
+                    }
+                    int importIdx = findMenuItemIndex(dbMenu, "Import Games...");
+                    int exportIdx = findMenuItemIndex(dbMenu, "Export Games...");
+                    if (importIdx < 0 || exportIdx != importIdx + 1) {
+                        throw new AssertionError("Export Games... must appear directly below Import Games...");
+                    }
+                    JMenuItem exportItem = dbMenu.getItem(exportIdx);
+                    if (exportItem.isEnabled()) {
+                        throw new AssertionError("Export Games... must be disabled when no database is open");
+                    }
+
+                    View_Database dbView = f.getDatabaseView();
+                    if (findButtonByText(dbView, "Delete") == null || findButtonByText(dbView, "Open") == null) {
+                        throw new AssertionError("View_Database must have Delete and Open buttons");
+                    }
+                    if (findButtonByText(dbView, "Delete Game") != null || findButtonByText(dbView, "Open Game") != null) {
+                        throw new AssertionError("Old Delete Game / Open Game labels must not remain");
+                    }
+                });
+            }
+
+            // Open PGN database.
+            ChessDatabase db = workspace.getOrCreateDatabase(pgnPath);
+            db.scanGames();
+            Runnable setDb = () -> model.setActiveDatabase(db);
+            if (frame != null) {
+                SwingUtilities.invokeAndWait(setDb);
+            } else {
+                setDb.run();
+            }
+
+            if (frame != null) {
+                View_MainFrame f = frame;
+                SwingUtilities.invokeAndWait(() -> {
+                    JMenu dbMenu = findMenuByText(f.getJMenuBar(), "Database");
+                    JMenuItem exportItem = dbMenu.getItem(findMenuItemIndex(dbMenu, "Export Games..."));
+                    if (!exportItem.isEnabled()) {
+                        throw new AssertionError("Export Games... must be enabled when a database is open");
+                    }
+
+                    // Select multiple rows (0 and 2) and click Open.
+                    View_Database dbView = f.getDatabaseView();
+                    JTable tbl = findTable(dbView);
+                    if (tbl == null) {
+                        throw new AssertionError("Database JTable not found");
+                    }
+                    tbl.clearSelection();
+                    tbl.addRowSelectionInterval(0, 0);
+                    tbl.addRowSelectionInterval(2, 2);
+
+                    JButton openBtn = findButtonByText(dbView, "Open");
+                    openBtn.doClick();
+
+                    // Verify highest row (Gamma, index 2) is active and both rows remain selected.
+                    GameSession active = model.getWorkspace().getActiveSession();
+                    if (active == null || !"Gamma".equals(active.getGame().getHeader("White"))) {
+                        throw new AssertionError("Highest selected row (Gamma) must be active tab after multi-open");
+                    }
+                    List<GameInfo> stillSelected = dbView.getSelectedGames();
+                    if (stillSelected.size() != 2
+                            || !"Alpha".equals(stillSelected.get(0).getWhite())
+                            || !"Gamma".equals(stillSelected.get(1).getWhite())) {
+                        throw new AssertionError("All opened rows must remain selected in View_Database");
+                    }
+
+                    // Switching tabs selects only the single row matching the active tab.
+                    GameSession alphaSession = findSessionByWhite(model.getWorkspace(), "Alpha");
+                    if (alphaSession == null) {
+                        throw new AssertionError("Alpha tab must have been opened");
+                    }
+                    model.getWorkspace().setActiveSession(alphaSession);
+                    List<GameInfo> afterSwitch = dbView.getSelectedGames();
+                    if (afterSwitch.size() != 1 || !"Alpha".equals(afterSwitch.get(0).getWhite())) {
+                        throw new AssertionError("Tab switch must select only the single matching row");
+                    }
+
+                    // Searching updates rows and selects NO row even when active tab matches.
+                    SearchPattern sp = new SearchPattern();
+                    sp.setSearchGameData(true);
+                    sp.setWhiteName("Alpha");
+                    db.search(sp);
+                    dbView.setDatabase(db);
+                    // Simulate search completion path: table reflects search results with no selection.
+                    if (db.getSearchResults().size() != 1) {
+                        throw new AssertionError("Expected 1 search result for Alpha");
+                    }
+                    db.resetSearch();
+                    dbView.setDatabase(db);
+                });
+            } else {
+                controllerPgn.openGames(List.of(db.getIndex().get(0), db.getIndex().get(2)));
+                if (!"Gamma".equals(workspace.getActiveSession().getGame().getHeader("White"))) {
+                    throw new AssertionError("Highest selected row (Gamma) must be active tab after multi-open");
+                }
+            }
+
+            // 2. Verify no duplicate database game tabs across single-open, multi-open, and next/prev navigation.
+            Runnable checkNoDuplicateTabs = () -> {
+                controllerPgn.openGame(db.getIndex().get(0));
+                controllerPgn.openGames(List.of(db.getIndex().get(0), db.getIndex().get(1), db.getIndex().get(2)));
+                assertNoDuplicateGameTabs(model.getWorkspace());
+
+                // Navigate from Alpha (index 0) to Next (index 1, Beta - already open in another tab).
+                GameSession alphaTab = findSessionByWhite(model.getWorkspace(), "Alpha");
+                GameSession betaTab = findSessionByWhite(model.getWorkspace(), "Beta");
+                model.getWorkspace().setActiveSession(alphaTab);
+                controllerPgn.goToNextGameInDatabase().actionPerformed(null);
+                if (model.getWorkspace().getActiveSession() != betaTab) {
+                    throw new AssertionError("Next Game into an already-open game must focus existing tab");
+                }
+                assertNoDuplicateGameTabs(model.getWorkspace());
+
+                // Navigate from Beta (index 1) to Prev (index 0, Alpha - already open in another tab).
+                controllerPgn.goToPrevGameInDatabase().actionPerformed(null);
+                if (model.getWorkspace().getActiveSession() != alphaTab) {
+                    throw new AssertionError("Prev Game into an already-open game must focus existing tab");
+                }
+                assertNoDuplicateGameTabs(model.getWorkspace());
+            };
+            if (frame != null) {
+                SwingUtilities.invokeAndWait(checkNoDuplicateTabs);
+            } else {
+                checkNoDuplicateTabs.run();
+            }
+
+            // 3. Verify read-only database still enables Export Games... while disabling Import Games...
+            if (frame != null) {
+                ChessDatabase roStub = new PgnChessDatabase() {
+                    @Override
+                    public boolean isReadOnly() {
+                        return true;
+                    }
+
+                    @Override
+                    public boolean isOpen() {
+                        return true;
+                    }
+
+                    @Override
+                    public String getFilename() {
+                        return pgnPath.toString();
+                    }
+
+                    @Override
+                    public Path getPath() {
+                        return pgnPath;
+                    }
+
+                    @Override
+                    public ArrayList<GameInfo> getIndex() {
+                        return db.getIndex();
+                    }
+                };
+                View_MainFrame f = frame;
+                SwingUtilities.invokeAndWait(() -> {
+                    model.setActiveDatabase(roStub);
+                    JMenu dbMenu = findMenuByText(f.getJMenuBar(), "Database");
+                    JMenuItem importItem = dbMenu.getItem(findMenuItemIndex(dbMenu, "Import Games..."));
+                    JMenuItem exportItem = dbMenu.getItem(findMenuItemIndex(dbMenu, "Export Games..."));
+                    if (importItem.isEnabled()) {
+                        throw new AssertionError("Import Games... must be disabled for read-only database");
+                    }
+                    if (!exportItem.isEnabled()) {
+                        throw new AssertionError("Export Games... must be enabled for read-only database");
+                    }
+                    model.setActiveDatabase(db);
+                });
+            }
+
+            // 4. Verify ChessExportGamesWorker across formats (subset & full) keeping source DB open.
+            List<GameInfo> subset = List.of(db.getIndex().get(0), db.getIndex().get(2));
+            Path si5Out = tempDir.resolve("exported.si5");
+            ChessExportGamesWorker toSi5 = new ChessExportGamesWorker(db, si5Out.toString(), subset, null);
+            toSi5.execute();
+            toSi5.get();
+            if (!db.isOpen() || db.getIndex().size() != 4) {
+                throw new AssertionError("Source DB must stay open and intact after export");
+            }
+            ChessDatabase verifySi5 = ChessDatabase.openDatabase(si5Out.toString());
+            verifySi5.scanGames();
+            if (verifySi5.getIndex().size() != 2
+                    || !"Alpha".equals(verifySi5.getIndex().get(0).getWhite())
+                    || !"Gamma".equals(verifySi5.getIndex().get(1).getWhite())) {
+                throw new AssertionError("Exported SI5 must contain Alpha and Gamma");
+            }
+
+            // Export SI5 -> PGN, PGN -> CBH, PGN -> 2CBH.
+            Path pgnOut = tempDir.resolve("from_si5.pgn");
+            ChessExportGamesWorker toPgn = new ChessExportGamesWorker(verifySi5, pgnOut.toString(), verifySi5.getIndex(), null);
+            toPgn.execute();
+            toPgn.get();
+            verifySi5.close();
+
+            ChessDatabase verifyPgn = ChessDatabase.openDatabase(pgnOut.toString());
+            verifyPgn.scanGames();
+            if (verifyPgn.getIndex().size() != 2) {
+                throw new AssertionError("Exported PGN from SI5 must contain 2 games");
+            }
+            verifyPgn.close();
+
+            Path cbhOut = tempDir.resolve("exported.cbh");
+            ChessExportGamesWorker toCbh = new ChessExportGamesWorker(db, cbhOut.toString(), db.getIndex(), null);
+            toCbh.execute();
+            toCbh.get();
+
+            Path twoCbhOut = tempDir.resolve("exported.2cbh");
+            ChessExportGamesWorker toTwoCbh = new ChessExportGamesWorker(db, twoCbhOut.toString(), db.getIndex(), null);
+            toTwoCbh.execute();
+            toTwoCbh.get();
+
+            // 5. Verify batch deleteGames across all 4 database formats.
+            Path pgnDel = tempDir.resolve("del_test.pgn");
+            Files.copy(pgnPath, pgnDel);
+            Path si5Del = tempDir.resolve("del_test.si5");
+            ChessExportGamesWorker prepSi5 = new ChessExportGamesWorker(db, si5Del.toString(), db.getIndex(), null);
+            prepSi5.execute();
+            prepSi5.get();
+            verifyBatchDelete(pgnDel, 4, new int[]{0, 2}, List.of("Beta", "Delta"));
+            verifyBatchDelete(si5Del, 4, new int[]{1, 3}, List.of("Alpha", "Gamma"));
+            verifyBatchDelete(cbhOut, 4, new int[]{0, 3}, List.of("Beta", "Gamma"));
+            verifyBatchDelete(twoCbhOut, 4, new int[]{1, 2}, List.of("Alpha", "Delta"));
+
+            System.out.println("TEST: database export and multi-select passed");
+        } catch (Exception e) {
+            throw new RuntimeException("databaseExportAndMultiSelectTest failed", e);
+        } finally {
+            if (workspace != null) {
+                for (GameSession s : new ArrayList<>(workspace.getSessions())) {
+                    s.close();
+                }
+            }
+            if (frame != null) {
+                try {
+                    View_MainFrame f = frame;
+                    SwingUtilities.invokeAndWait(f::dispose);
+                } catch (Exception ignored) {
+                }
+            }
+            if (tempDir != null) {
+                try (var walk = Files.walk(tempDir)) {
+                    walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+                        try {
+                            Files.deleteIfExists(p);
+                        } catch (IOException ignored) {
+                        }
+                    });
+                } catch (IOException ignored) {
+                }
+            }
+        }
+    }
+
+    private static void verifyBatchDelete(Path dbPath,
+                                          int initialCount,
+                                          int[] indicesToDelete,
+                                          List<String> expectedWhites) throws IOException {
+        ChessDatabase db = ChessDatabase.openDatabase(dbPath.toString());
+        try {
+            db.scanGames();
+            if (db.getIndex().size() != initialCount) {
+                throw new AssertionError("Expected " + initialCount + " games in " + dbPath.getFileName());
+            }
+            List<GameInfo> targets = new ArrayList<>();
+            for (int idx : indicesToDelete) {
+                targets.add(db.getIndex().get(idx));
+            }
+            long revBefore = db.getRevision();
+            db.deleteGames(targets);
+            if (db.getRevision() != revBefore + 1) {
+                throw new AssertionError("Batch deleteGames must increment revision once for " + dbPath.getFileName());
+            }
+            if (db.getIndex().size() != expectedWhites.size()) {
+                throw new AssertionError("Unexpected game count after batch delete in " + dbPath.getFileName());
+            }
+            for (int i = 0; i < expectedWhites.size(); i++) {
+                if (!expectedWhites.get(i).equals(db.getIndex().get(i).getWhite())) {
+                    throw new AssertionError("Unexpected remaining game at " + i + " in " + dbPath.getFileName());
+                }
+            }
+        } finally {
+            db.close();
+        }
+
+        // Reopen from disk to confirm persistence.
+        ChessDatabase reopened = ChessDatabase.openDatabase(dbPath.toString());
+        try {
+            reopened.scanGames();
+            if (reopened.getIndex().size() != expectedWhites.size()) {
+                throw new AssertionError("Batch delete did not persist on reopen for " + dbPath.getFileName());
+            }
+            for (int i = 0; i < expectedWhites.size(); i++) {
+                if (!expectedWhites.get(i).equals(reopened.getIndex().get(i).getWhite())) {
+                    throw new AssertionError("Unexpected persisted game at " + i + " in " + dbPath.getFileName());
+                }
+            }
+        } finally {
+            reopened.close();
+        }
+    }
+
+    private static void assertNoDuplicateGameTabs(Workspace workspace) {
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (GameSession s : workspace.getSessions()) {
+            PgnSourceReference ref = s.getPgnSourceReference();
+            if (ref == null || ref.getDocumentPath() == null || ref.getGameId() == null) {
+                continue;
+            }
+            String key = ref.getDocumentPath().toAbsolutePath().normalize() + "#" + ref.getGameId().getValue();
+            if (!seen.add(key)) {
+                throw new AssertionError("Duplicate open tab detected for database game: " + key);
+            }
+        }
+    }
+
+    private static GameSession findSessionByWhite(Workspace workspace, String white) {
+        for (GameSession s : workspace.getSessions()) {
+            if (white.equals(s.getGame().getHeader("White"))) {
+                return s;
+            }
+        }
+        return null;
+    }
+
+    private static JMenu findMenuByText(JMenuBar bar, String text) {
+        if (bar == null) {
+            return null;
+        }
+        for (int i = 0; i < bar.getMenuCount(); i++) {
+            JMenu m = bar.getMenu(i);
+            if (m != null && text.equals(m.getText())) {
+                return m;
+            }
+        }
+        return null;
+    }
+
+    private static int findMenuItemIndex(JMenu menu, String text) {
+        for (int i = 0; i < menu.getItemCount(); i++) {
+            JMenuItem item = menu.getItem(i);
+            if (item != null && text.equals(item.getText())) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static JButton findButtonByText(Container root, String text) {
+        for (Component comp : root.getComponents()) {
+            if (comp instanceof JButton btn && text.equals(btn.getText())) {
+                return btn;
+            }
+            if (comp instanceof Container child) {
+                JButton found = findButtonByText(child, text);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static JTable findTable(Container root) {
+        for (Component comp : root.getComponents()) {
+            if (comp instanceof JTable tbl) {
+                return tbl;
+            }
+            if (comp instanceof Container child) {
+                JTable found = findTable(child);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
     }
 }
 

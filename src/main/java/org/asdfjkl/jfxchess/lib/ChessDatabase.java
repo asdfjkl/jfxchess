@@ -72,6 +72,24 @@ public interface ChessDatabase {
 
     void deleteGame(GameInfo info) throws IOException;
 
+    default void deleteGames(List<GameInfo> infos, ProgressListener listener) throws IOException {
+        Objects.requireNonNull(infos, "infos");
+        int total = infos.size();
+        for (int i = 0; i < total; i++) {
+            deleteGame(infos.get(i), null);
+            if (listener != null) {
+                listener.onProgress((int) (((long) (i + 1) * 100) / total));
+            }
+        }
+        if (total == 0 && listener != null) {
+            listener.onProgress(100);
+        }
+    }
+
+    default void deleteGames(List<GameInfo> infos) throws IOException {
+        deleteGames(infos, null);
+    }
+
     void search(SearchPattern pattern, ProgressListener listener);
 
     void search(SearchPattern pattern);

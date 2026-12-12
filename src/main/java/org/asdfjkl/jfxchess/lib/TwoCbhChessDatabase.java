@@ -29,10 +29,12 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
@@ -1216,6 +1218,64 @@ public class TwoCbhChessDatabase implements ChessDatabase {
             listener.onProgress(100);
         }
         publish(new ChessDatabaseEvent(ChessDatabaseEvent.Type.GAME_DELETED, this, revision, List.of(target)));
+    }
+
+    @Override
+    public void deleteGames(List<GameInfo> infos, ProgressListener listener) throws IOException {
+        Objects.requireNonNull(infos, "infos");
+        ensureWritable();
+        if (infos.isEmpty()) {
+            if (listener != null) {
+                listener.onProgress(100);
+            }
+            return;
+        }
+
+        List<GameInfo> deleted = new ArrayList<>(infos.size());
+        Set<UUID> seen = new HashSet<>();
+        byte[] flagBuf = new byte[8];
+        int total = infos.size();
+
+        for (int i = 0; i < total; i++) {
+            GameInfo info = infos.get(i);
+            if (info == null) {
+                continue;
+            }
+            TwoCbhGameInfo target;
+            if (info instanceof TwoCbhGameInfo tgi && entries.contains(tgi)) {
+                target = tgi;
+            } else {
+                target = findEntryById(info.getId());
+            }
+            if (target == null) {
+                throw new IllegalArgumentException("Game not found in 2CBH database: " + info.getId());
+            }
+            if (!seen.add(target.getId())) {
+                continue;
+            }
+
+            long recOffset = TWO_CBH_HEADER_SIZE + ((long) target.getRawIndex() * TWO_CBH_RECORD_SIZE);
+            long flags;
+            if (readUpToAt(twoCbhChannel, recOffset, flagBuf, 8) == 8) {
+                flags = CbCommon.readI64LE(flagBuf, 0) | 0x80L;
+            } else {
+                flags = 0x01010081L;
+            }
+            CbCommon.writeI64LE(flagBuf, 0, flags);
+            writeAllAt(twoCbhChannel, recOffset, flagBuf);
+
+            entries.remove(target);
+            searchResults.remove(target);
+            deleted.add(target);
+            if (listener != null) {
+                listener.onProgress((int) (((long) (i + 1) * 100) / total));
+            }
+        }
+
+        if (!deleted.isEmpty()) {
+            revision++;
+            publish(new ChessDatabaseEvent(ChessDatabaseEvent.Type.GAME_DELETED, this, revision, deleted));
+        }
     }
 
     private void ensureWritable() throws IOException {

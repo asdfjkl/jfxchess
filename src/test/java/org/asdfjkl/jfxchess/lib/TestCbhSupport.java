@@ -432,7 +432,7 @@ public final class TestCbhSupport {
             View_Database viewWritableDb = new View_Database(viaCbh, null);
             assertTrue(!viewWritableDb.getHeaderTitle().endsWith("[Read-Only]"),
                     "Writable CBH View_Database title must not show [Read-Only]: " + viewWritableDb.getHeaderTitle());
-            assertButtonEnabled(viewWritableDb, "Delete Game", true);
+            assertButtonEnabled(viewWritableDb, "Delete", true);
 
             // 3. View_Database read-only guard verified with a read-only ChessDatabase stub
             ChessDatabase roStub = new CbhChessDatabase() {
@@ -454,7 +454,7 @@ public final class TestCbhSupport {
             View_Database viewRoDb = new View_Database(roStub, null);
             assertTrue(viewRoDb.getHeaderTitle().endsWith("[Read-Only]"),
                     "Read-only View_Database title must show [Read-Only]: " + viewRoDb.getHeaderTitle());
-            assertButtonEnabled(viewRoDb, "Delete Game", false);
+            assertButtonEnabled(viewRoDb, "Delete", false);
 
             viaCbh.close();
             System.out.println("  readOnlyGuiGuardsAndWorkspaceTest PASSED.");

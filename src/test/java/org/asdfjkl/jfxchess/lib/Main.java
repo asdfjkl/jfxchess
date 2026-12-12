@@ -112,6 +112,7 @@ public class Main {
                 selectedTests.put("browserTabBehaviorTest", cases::browserTabBehaviorTest);
                 selectedTests.put("databaseMenuActionStateTest", cases::databaseMenuActionStateTest);
                 selectedTests.put("databaseSidebarBehaviorTest", cases::databaseSidebarBehaviorTest);
+                selectedTests.put("databaseExportAndMultiSelectTest", cases::databaseExportAndMultiSelectTest);
                 selectedTests.put("gameTabLayoutRestoreTest", cases::gameTabLayoutRestoreTest);
                 selectedTests.put("databaseSequentialNavigationTest", cases::databaseSequentialNavigationTest);
                 selectedTests.put("databasePositionSearchTest", SearchPositionTest::runAll);
@@ -195,6 +196,9 @@ public class Main {
             System.exit(0);
         } else if ("database-sidebar-test".equals(firstArg)) {
             new TestCases().databaseSidebarBehaviorTest();
+            System.exit(0);
+        } else if ("database-export-multiselect-test".equals(firstArg)) {
+            new TestCases().databaseExportAndMultiSelectTest();
             System.exit(0);
         } else if ("game-tab-layout-restore-test".equals(firstArg)) {
             new TestCases().gameTabLayoutRestoreTest();
