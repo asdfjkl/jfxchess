@@ -42,6 +42,7 @@ import java.util.UUID;
 public class Workspace {
 
     public static final String PROP_DATABASE_CHANGED = "databaseChanged";
+    public static final String PROP_SESSIONS_REORDERED = "sessionsReordered";
 
     private final PropertyChangeSupport propertyChangeSupport =
             new PropertyChangeSupport(this);
@@ -72,6 +73,63 @@ public class Workspace {
                     : sessions.get(sessions.size() - 1);
             setActiveSession(replacement);
         }
+    }
+
+    // Reorder a session within the workspace without changing the active session.
+    public boolean moveSession(GameSession session, TabMoveTarget target) {
+        Objects.requireNonNull(session, "session");
+        Objects.requireNonNull(target, "target");
+
+        int index = sessions.indexOf(session);
+        if (index < 0) {
+            throw new IllegalArgumentException("session is not in this workspace");
+        }
+
+        int targetIndex = resolveTargetIndex(index, target);
+        if (targetIndex < 0 || targetIndex >= sessions.size() || targetIndex == index) {
+            return false;
+        }
+
+        sessions.remove(index);
+        sessions.add(targetIndex, session);
+        propertyChangeSupport.firePropertyChange(PROP_SESSIONS_REORDERED, null, session);
+        return true;
+    }
+
+    // Close all sessions strictly to the left or right of anchor, keeping anchor open.
+    public void closeSessions(GameSession anchor, TabCloseSide side) {
+        Objects.requireNonNull(anchor, "anchor");
+        Objects.requireNonNull(side, "side");
+
+        int index = sessions.indexOf(anchor);
+        if (index < 0) {
+            throw new IllegalArgumentException("session is not in this workspace");
+        }
+
+        int fromIndex = (side == TabCloseSide.LEFT) ? 0 : index + 1;
+        int toIndex = (side == TabCloseSide.LEFT) ? index : sessions.size();
+        if (fromIndex >= toIndex) {
+            return;
+        }
+
+        List<GameSession> toClose = new ArrayList<>(sessions.subList(fromIndex, toIndex));
+        if (activeSession != null && toClose.contains(activeSession)) {
+            // Switch once to anchor so closing multiple tabs avoids intermediate activations.
+            setActiveSession(anchor);
+        }
+
+        for (GameSession session : toClose) {
+            closeSession(session);
+        }
+    }
+
+    private int resolveTargetIndex(int index, TabMoveTarget target) {
+        return switch (target) {
+            case LEFT -> index - 1;
+            case RIGHT -> index + 1;
+            case START -> 0;
+            case END -> sessions.size() - 1;
+        };
     }
 
     public List<GameSession> getSessions() {
