@@ -27,10 +27,14 @@ import org.asdfjkl.jfxchess.lib.ColoredField;
 
 import java.beans.PropertyChangeListener;
 import java.beans.PropertyChangeSupport;
+import java.util.HashMap;
 import java.util.Objects;
 import java.util.UUID;
 
 public class GameSession {
+
+    public static final String PROP_GAME_CHANGED = "gameChanged";
+    public static final String PROP_PGN_HEADERS_CHANGED = "pgnHeadersChanged";
 
     private final UUID id = UUID.randomUUID();
     private final PropertyChangeSupport propertyChangeSupport =
@@ -82,8 +86,16 @@ public class GameSession {
         this.game = Objects.requireNonNull(game, "game");
         boolean wasDirty = dirty;
         dirty = false;
-        propertyChangeSupport.firePropertyChange("gameChanged", oldGame, game);
+        propertyChangeSupport.firePropertyChange(PROP_GAME_CHANGED, oldGame, game);
         propertyChangeSupport.firePropertyChange("dirtyChanged", wasDirty, false);
+    }
+
+    // Update PGN headers on the session's game, mark dirty, and notify listeners.
+    public void setPgnHeaders(HashMap<String, String> pgnHeaders) {
+        Objects.requireNonNull(pgnHeaders, "pgnHeaders");
+        game.setPgnHeaders(pgnHeaders);
+        markDirty();
+        propertyChangeSupport.firePropertyChange(PROP_PGN_HEADERS_CHANGED, null, null);
     }
 
     public boolean applyMove(Move move) {

@@ -51,6 +51,7 @@ public class View_MainFrame extends JFrame
     private boolean handlingPlusTab = false;
     private final Map<GameSession, View_GameTab> gameTabViews =
             new IdentityHashMap<>();
+    private final PropertyChangeListener sessionListener = this::onSessionChanged;
 
     private JMenuItem jmiDbClose;
     private JMenuItem jmiImportGames;
@@ -585,12 +586,30 @@ public class View_MainFrame extends JFrame
                 controller_Engine
         );
         gameTabViews.put(session, tabView);
+        session.addPropertyChangeListener(sessionListener);
         tabContentPanel.add(tabView, session.getId().toString());
         browserTabBar.addTab(
                 session,
                 this::activateSession,
                 this::closeGameTab
         );
+    }
+
+    // Refresh a tab's title/tooltip when its session's game or PGN headers change.
+    private void onSessionChanged(PropertyChangeEvent evt) {
+        String propertyName = evt.getPropertyName();
+        boolean affectsTabTitle = GameSession.PROP_GAME_CHANGED.equals(propertyName)
+                || GameSession.PROP_PGN_HEADERS_CHANGED.equals(propertyName);
+        if (!affectsTabTitle) {
+            return;
+        }
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(() -> onSessionChanged(evt));
+            return;
+        }
+        if (evt.getSource() instanceof GameSession session && browserTabBar != null) {
+            browserTabBar.updateTab(session);
+        }
     }
 
     private void activateSession(GameSession session) {
@@ -682,6 +701,7 @@ public class View_MainFrame extends JFrame
         if (tabView == null) {
             return;
         }
+        session.removePropertyChangeListener(sessionListener);
         tabContentPanel.remove(tabView);
         browserTabBar.removeTab(session);
         GameSession activeSession = workspace.getActiveSession();
@@ -820,12 +840,6 @@ public class View_MainFrame extends JFrame
         }
         if ("switchLaf".equals(evt.getPropertyName())) {
             setLookAndFeel(model.getLookAndFeel());
-        }
-        if ("gameChanged".equals(evt.getPropertyName())) {
-            GameSession active = workspace.getActiveSession();
-            if (active != null && browserTabBar != null) {
-                browserTabBar.updateTab(active);
-            }
         }
         if ("activeDatabaseChanged".equals(evt.getPropertyName())) {
             updateDatabaseActionsState();

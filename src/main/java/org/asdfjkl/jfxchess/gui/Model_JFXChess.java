@@ -506,8 +506,8 @@ private boolean shortcutsEnabled = true;
     }
 
     public void setPgnHeaders(HashMap<String, String> data) {
-        getGame().setPgnHeaders(data);
-        pcs.firePropertyChange("pgnHeadersChanged", null, null);
+        gameSession.setPgnHeaders(data);
+        pcs.firePropertyChange(GameSession.PROP_PGN_HEADERS_CHANGED, null, null);
         // Special case: If the PGN header for the result changed, we also need to
         // update the game tree. Therefore, fire treeChanged as well.
         String result = data.get("Result");
