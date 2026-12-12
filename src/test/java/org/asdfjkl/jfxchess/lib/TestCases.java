@@ -1742,7 +1742,133 @@ public class TestCases {
             throw new AssertionError("Starting new game on single tab close must replace sole tab with new game");
         }
 
+        verifyTabHeaderOnPgnEdit();
+
         System.out.println("TEST: browser tab behavior passed");
+    }
+
+    // Verify editing PGN headers updates tab titles via GameSession -> View_MainFrame.
+    private void verifyTabHeaderOnPgnEdit() {
+        Model_JFXChess model = new Model_JFXChess();
+        Workspace ws = new Workspace();
+        model.setWorkspace(ws);
+
+        Game initialGame = new Game();
+        initialGame.getRootNode().setBoard(new Board(true));
+        GameSession backgroundSession = model.openGameInNewSession(initialGame);
+
+        Game newGame = new Game();
+        newGame.getRootNode().setBoard(new Board(true));
+        GameSession activeSession = model.openGameInNewSession(newGame);
+
+        final int[] sessionHeaderEvents = {0};
+        final int[] modelHeaderEvents = {0};
+        activeSession.addPropertyChangeListener(evt -> {
+            if (GameSession.PROP_PGN_HEADERS_CHANGED.equals(evt.getPropertyName())) {
+                sessionHeaderEvents[0]++;
+            }
+        });
+        model.addListener(evt -> {
+            if (GameSession.PROP_PGN_HEADERS_CHANGED.equals(evt.getPropertyName())) {
+                modelHeaderEvents[0]++;
+            }
+        });
+
+        View_MainFrame frame = null;
+        try {
+            if (!java.awt.GraphicsEnvironment.isHeadless()) {
+                View_MainFrame[] holder = new View_MainFrame[1];
+                SwingUtilities.invokeAndWait(() -> holder[0] = new View_MainFrame(model));
+                frame = holder[0];
+
+                BrowserTabItem activeTab = findTabItemForSession(frame, activeSession);
+                if (activeTab == null) {
+                    throw new AssertionError("Missing BrowserTabItem for active session");
+                }
+                JLabel activeLabel = findFirstComponent(activeTab, JLabel.class);
+                if (activeLabel == null || !"N.N. vs. N.N.".equals(activeLabel.getText())) {
+                    throw new AssertionError("Expected initial tab title 'N.N. vs. N.N.', got: "
+                            + (activeLabel == null ? "null" : activeLabel.getText()));
+                }
+            }
+
+            HashMap<String, String> updatedHeaders = new HashMap<>(activeSession.getGame().getPgnHeaders());
+            updatedHeaders.put("White", "Carlsen, Magnus");
+            updatedHeaders.put("Black", "Nakamura, Hikaru");
+            updatedHeaders.put("Site", "Oslo");
+            updatedHeaders.put("Date", "2026.01.01");
+
+            if (frame != null) {
+                SwingUtilities.invokeAndWait(() -> model.setPgnHeaders(updatedHeaders));
+            } else {
+                model.setPgnHeaders(updatedHeaders);
+            }
+
+            if (sessionHeaderEvents[0] != 1) {
+                throw new AssertionError("Expected 1 session pgnHeadersChanged event, got " + sessionHeaderEvents[0]);
+            }
+            if (modelHeaderEvents[0] != 1) {
+                throw new AssertionError("Expected 1 model pgnHeadersChanged event, got " + modelHeaderEvents[0]);
+            }
+            if (!activeSession.isDirty()) {
+                throw new AssertionError("Active session must be marked dirty after editing PGN headers");
+            }
+
+            if (frame != null) {
+                View_MainFrame currentFrame = frame;
+                SwingUtilities.invokeAndWait(() -> {
+                    BrowserTabItem activeTab = findTabItemForSession(currentFrame, activeSession);
+                    JLabel activeLabel = findFirstComponent(activeTab, JLabel.class);
+                    if (activeLabel == null || !"Carlsen vs. Nakamura".equals(activeLabel.getText())) {
+                        throw new AssertionError("Expected updated tab title 'Carlsen vs. Nakamura', got: "
+                                + (activeLabel == null ? "null" : activeLabel.getText()));
+                    }
+                    String tip = activeTab.getToolTipText();
+                    if (tip == null || !tip.contains("Carlsen, Magnus") || !tip.contains("Nakamura, Hikaru")) {
+                        throw new AssertionError("Expected updated tab tooltip, got: " + tip);
+                    }
+                });
+
+                // Also verify a non-active tab refreshes when its session headers change.
+                HashMap<String, String> bgHeaders = new HashMap<>(backgroundSession.getGame().getPgnHeaders());
+                bgHeaders.put("White", "Anand, Viswanathan");
+                bgHeaders.put("Black", "Kramnik, Vladimir");
+                SwingUtilities.invokeAndWait(() -> backgroundSession.setPgnHeaders(bgHeaders));
+                SwingUtilities.invokeAndWait(() -> {
+                    BrowserTabItem bgTab = findTabItemForSession(currentFrame, backgroundSession);
+                    JLabel bgLabel = findFirstComponent(bgTab, JLabel.class);
+                    if (bgLabel == null || !"Anand vs. Kramnik".equals(bgLabel.getText())) {
+                        throw new AssertionError("Expected background tab title 'Anand vs. Kramnik', got: "
+                                + (bgLabel == null ? "null" : bgLabel.getText()));
+                    }
+                });
+            }
+        } catch (Exception e) {
+            throw new RuntimeException("verifyTabHeaderOnPgnEdit failed", e);
+        } finally {
+            if (frame != null) {
+                View_MainFrame f = frame;
+                try {
+                    SwingUtilities.invokeAndWait(f::dispose);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    }
+
+    private BrowserTabItem findTabItemForSession(Container root, GameSession target) {
+        if (root instanceof BrowserTabItem item && item.getSession() == target) {
+            return item;
+        }
+        for (Component child : root.getComponents()) {
+            if (child instanceof Container container) {
+                BrowserTabItem found = findTabItemForSession(container, target);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
     }
 
     public void databaseMenuActionStateTest() {
