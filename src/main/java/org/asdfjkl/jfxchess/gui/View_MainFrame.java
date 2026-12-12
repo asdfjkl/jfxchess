@@ -534,7 +534,11 @@ public class View_MainFrame extends JFrame
     private JComponent createMainContent() {
         cardLayout = new CardLayout();
         tabContentPanel = new JPanel(cardLayout);
-        browserTabBar = new BrowserTabBar(this::handlePlusTab);
+        browserTabBar = new BrowserTabBar(
+                this::handlePlusTab,
+                this::moveGameTab,
+                this::closeGameTabs
+        );
 
         for (GameSession session : workspace.getSessions()) {
             attachGameTab(session);
@@ -577,6 +581,14 @@ public class View_MainFrame extends JFrame
         }
         if ("activeSessionChanged".equals(event.getPropertyName())) {
             activateSession((GameSession) event.getNewValue());
+        }
+        if (Workspace.PROP_SESSIONS_REORDERED.equals(event.getPropertyName())) {
+            if (browserTabBar != null) {
+                browserTabBar.syncTabOrder(
+                        workspace.getSessions(),
+                        (GameSession) event.getNewValue()
+                );
+            }
         }
     }
 
@@ -667,6 +679,14 @@ public class View_MainFrame extends JFrame
         }
         workspace.setActiveSession(targetSession);
         workspace.closeSession(session);
+    }
+
+    private void moveGameTab(GameSession session, TabMoveTarget target) {
+        workspace.moveSession(session, target);
+    }
+
+    private void closeGameTabs(GameSession anchor, TabCloseSide side) {
+        workspace.closeSessions(anchor, side);
     }
 
     private void handlePlusTab() {

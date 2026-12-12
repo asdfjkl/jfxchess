@@ -22,6 +22,7 @@ import javax.swing.*;
 import java.awt.*;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 public class BrowserTabItem extends JPanel {
@@ -39,6 +40,7 @@ public class BrowserTabItem extends JPanel {
     private final TabIconButton closeButton;
     private final Consumer<GameSession> onSelect;
     private final Consumer<GameSession> onClose;
+    private final BiConsumer<GameSession, MouseEvent> onContextMenu;
 
     private boolean active = false;
     private boolean hovered = false;
@@ -46,10 +48,18 @@ public class BrowserTabItem extends JPanel {
     public BrowserTabItem(GameSession session,
                           Consumer<GameSession> onSelect,
                           Consumer<GameSession> onClose) {
+        this(session, onSelect, onClose, null);
+    }
+
+    public BrowserTabItem(GameSession session,
+                          Consumer<GameSession> onSelect,
+                          Consumer<GameSession> onClose,
+                          BiConsumer<GameSession, MouseEvent> onContextMenu) {
         super(new BorderLayout(HighDPIHelper.scaleUI(HGAP_BASE), 0));
         this.session = session;
         this.onSelect = onSelect;
         this.onClose = onClose;
+        this.onContextMenu = onContextMenu;
 
         setOpaque(false);
         applyScaledBorder();
@@ -82,16 +92,52 @@ public class BrowserTabItem extends JPanel {
 
             @Override
             public void mousePressed(MouseEvent e) {
+                if (e.isPopupTrigger()) {
+                    triggerContextMenu(e);
+                    return;
+                }
                 if (SwingUtilities.isLeftMouseButton(e)) {
                     onSelect.accept(session);
+                }
+            }
+
+            @Override
+            public void mouseReleased(MouseEvent e) {
+                if (e.isPopupTrigger()) {
+                    triggerContextMenu(e);
+                }
+            }
+        };
+
+        // Allow right-click anywhere on the tab header, including over the close button.
+        MouseAdapter closePopupHandler = new MouseAdapter() {
+            @Override
+            public void mousePressed(MouseEvent e) {
+                if (e.isPopupTrigger()) {
+                    triggerContextMenu(e);
+                }
+            }
+
+            @Override
+            public void mouseReleased(MouseEvent e) {
+                if (e.isPopupTrigger()) {
+                    triggerContextMenu(e);
                 }
             }
         };
 
         addMouseListener(mouseHandler);
         titleLabel.addMouseListener(mouseHandler);
+        closeWrapper.addMouseListener(mouseHandler);
+        closeButton.addMouseListener(closePopupHandler);
 
         updateTitleAndTooltip();
+    }
+
+    private void triggerContextMenu(MouseEvent e) {
+        if (onContextMenu != null) {
+            onContextMenu.accept(session, e);
+        }
     }
 
     public GameSession getSession() {

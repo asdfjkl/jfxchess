@@ -22,9 +22,11 @@ import javax.swing.*;
 import java.awt.*;
 import java.awt.event.ComponentAdapter;
 import java.awt.event.ComponentEvent;
+import java.awt.event.MouseEvent;
 import java.awt.event.MouseWheelEvent;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 public class BrowserTabBar extends JPanel {
@@ -37,6 +39,14 @@ public class BrowserTabBar extends JPanel {
     private static final int STRIP_PAD_BASE = 6;
     private static final int PLUS_GAP_BASE = 2;
 
+    private static final String MENU_NEW_GAME = "New Game";
+    private static final String MENU_MOVE_LEFT = "Move Left";
+    private static final String MENU_MOVE_RIGHT = "Move Right";
+    private static final String MENU_MOVE_START = "Move to Start";
+    private static final String MENU_MOVE_END = "Move to End";
+    private static final String MENU_CLOSE_LEFT = "Close Tabs to Left";
+    private static final String MENU_CLOSE_RIGHT = "Close Tabs to Right";
+
     private final List<BrowserTabItem> tabItems = new ArrayList<>();
     private final TabIconButton btnPlus;
     private final TabIconButton btnScrollLeft;
@@ -44,10 +54,20 @@ public class BrowserTabBar extends JPanel {
     private final JViewport viewport;
     private final JPanel tabStripPanel;
     private final Runnable onPlusClick;
+    private final BiConsumer<GameSession, TabMoveTarget> onMoveTab;
+    private final BiConsumer<GameSession, TabCloseSide> onCloseTabs;
 
     public BrowserTabBar(Runnable onPlusClick) {
+        this(onPlusClick, null, null);
+    }
+
+    public BrowserTabBar(Runnable onPlusClick,
+                         BiConsumer<GameSession, TabMoveTarget> onMoveTab,
+                         BiConsumer<GameSession, TabCloseSide> onCloseTabs) {
         super(new BorderLayout());
         this.onPlusClick = onPlusClick;
+        this.onMoveTab = onMoveTab;
+        this.onCloseTabs = onCloseTabs;
 
         setOpaque(true);
 
@@ -99,7 +119,12 @@ public class BrowserTabBar extends JPanel {
     public void addTab(GameSession session,
                        Consumer<GameSession> onSelect,
                        Consumer<GameSession> onClose) {
-        BrowserTabItem tabItem = new BrowserTabItem(session, onSelect, onClose);
+        BrowserTabItem tabItem = new BrowserTabItem(
+                session,
+                onSelect,
+                onClose,
+                this::showTabContextMenu
+        );
         tabItems.add(tabItem);
         // Add tabItem before btnPlus in tabStripPanel
         tabStripPanel.add(tabItem, tabItems.size() - 1);
@@ -139,6 +164,128 @@ public class BrowserTabBar extends JPanel {
             tabStripPanel.revalidate();
             tabStripPanel.repaint();
         }
+    }
+
+    // Rebuild tab strip order to match workspace sessions while keeping btnPlus last.
+    public void syncTabOrder(List<GameSession> orderedSessions, GameSession focusSession) {
+        if (orderedSessions == null) {
+            return;
+        }
+
+        List<BrowserTabItem> reordered = new ArrayList<>(tabItems.size());
+        for (GameSession session : orderedSessions) {
+            BrowserTabItem item = findTabItem(session);
+            if (item != null) {
+                reordered.add(item);
+            }
+        }
+
+        tabItems.clear();
+        tabItems.addAll(reordered);
+
+        tabStripPanel.removeAll();
+        for (BrowserTabItem item : tabItems) {
+            tabStripPanel.add(item);
+        }
+        tabStripPanel.add(btnPlus);
+
+        tabStripPanel.revalidate();
+        tabStripPanel.repaint();
+
+        if (focusSession != null) {
+            BrowserTabItem focusItem = findTabItem(focusSession);
+            if (focusItem != null) {
+                scrollToTab(focusItem);
+            }
+        }
+    }
+
+    // Build context menu for a tab header with position-aware enable states.
+    public JPopupMenu buildTabMenu(GameSession session) {
+        int index = findTabIndex(session);
+        if (index < 0) {
+            return null;
+        }
+
+        boolean hasLeft = index > 0;
+        boolean hasRight = index < tabItems.size() - 1;
+
+        JPopupMenu menu = new JPopupMenu();
+
+        JMenuItem miNewGame = new JMenuItem(MENU_NEW_GAME);
+        miNewGame.addActionListener(e -> {
+            if (onPlusClick != null) {
+                onPlusClick.run();
+            }
+        });
+        menu.add(miNewGame);
+
+        menu.addSeparator();
+
+        JMenuItem miMoveLeft = createMoveItem(MENU_MOVE_LEFT, session, TabMoveTarget.LEFT);
+        miMoveLeft.setEnabled(hasLeft);
+        menu.add(miMoveLeft);
+
+        JMenuItem miMoveRight = createMoveItem(MENU_MOVE_RIGHT, session, TabMoveTarget.RIGHT);
+        miMoveRight.setEnabled(hasRight);
+        menu.add(miMoveRight);
+
+        JMenuItem miMoveStart = createMoveItem(MENU_MOVE_START, session, TabMoveTarget.START);
+        miMoveStart.setEnabled(hasLeft);
+        menu.add(miMoveStart);
+
+        JMenuItem miMoveEnd = createMoveItem(MENU_MOVE_END, session, TabMoveTarget.END);
+        miMoveEnd.setEnabled(hasRight);
+        menu.add(miMoveEnd);
+
+        menu.addSeparator();
+
+        JMenuItem miCloseLeft = createCloseItem(MENU_CLOSE_LEFT, session, TabCloseSide.LEFT);
+        miCloseLeft.setEnabled(hasLeft);
+        menu.add(miCloseLeft);
+
+        JMenuItem miCloseRight = createCloseItem(MENU_CLOSE_RIGHT, session, TabCloseSide.RIGHT);
+        miCloseRight.setEnabled(hasRight);
+        menu.add(miCloseRight);
+
+        return menu;
+    }
+
+    private void showTabContextMenu(GameSession session, MouseEvent e) {
+        JPopupMenu menu = buildTabMenu(session);
+        if (menu == null) {
+            return;
+        }
+        menu.show(e.getComponent(), e.getX(), e.getY());
+    }
+
+    private JMenuItem createMoveItem(String label, GameSession session, TabMoveTarget target) {
+        JMenuItem item = new JMenuItem(label);
+        item.addActionListener(e -> {
+            if (onMoveTab != null) {
+                onMoveTab.accept(session, target);
+            }
+        });
+        return item;
+    }
+
+    private JMenuItem createCloseItem(String label, GameSession session, TabCloseSide side) {
+        JMenuItem item = new JMenuItem(label);
+        item.addActionListener(e -> {
+            if (onCloseTabs != null) {
+                onCloseTabs.accept(session, side);
+            }
+        });
+        return item;
+    }
+
+    private int findTabIndex(GameSession session) {
+        for (int i = 0; i < tabItems.size(); i++) {
+            if (tabItems.get(i).getSession() == session) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     private BrowserTabItem findTabItem(GameSession session) {

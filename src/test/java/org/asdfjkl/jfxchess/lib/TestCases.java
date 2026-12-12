@@ -37,7 +37,9 @@ import org.asdfjkl.jfxchess.gui.HighDPIHelper;
 import org.asdfjkl.jfxchess.gui.Model_JFXChess;
 import org.asdfjkl.jfxchess.gui.PgnSourceReference;
 import org.asdfjkl.jfxchess.gui.SidebarState;
+import org.asdfjkl.jfxchess.gui.TabCloseSide;
 import org.asdfjkl.jfxchess.gui.TabIconButton;
+import org.asdfjkl.jfxchess.gui.TabMoveTarget;
 import org.asdfjkl.jfxchess.gui.View_Book;
 import org.asdfjkl.jfxchess.gui.View_Chessboard;
 import org.asdfjkl.jfxchess.gui.View_Database;
@@ -55,6 +57,8 @@ import javax.swing.JMenu;
 import javax.swing.JMenuBar;
 import javax.swing.JMenuItem;
 import javax.swing.JPanel;
+import javax.swing.JPopupMenu;
+import javax.swing.JSeparator;
 import javax.swing.JTable;
 import javax.swing.JToggleButton;
 import javax.swing.JToolBar;
@@ -1747,8 +1751,204 @@ public class TestCases {
         }
 
         verifyTabHeaderOnPgnEdit();
+        verifyTabContextMenu();
 
         System.out.println("TEST: browser tab behavior passed");
+    }
+
+    // Verify tab context menu labels, separators, enable states, moves, and batch closes.
+    private void verifyTabContextMenu() {
+        Workspace ws = new Workspace();
+        GameSession s1 = createNamedSession(ws, "Kasparov", "Karpov");
+        GameSession s2 = createNamedSession(ws, "Fischer", "Spassky");
+        GameSession s3 = createNamedSession(ws, "Carlsen", "Caruana");
+        GameSession s4 = createNamedSession(ws, "Anand", "Kramnik");
+
+        final int[] reorderCount = {0};
+        ws.addPropertyChangeListener(evt -> {
+            if (Workspace.PROP_SESSIONS_REORDERED.equals(evt.getPropertyName())) {
+                reorderCount[0]++;
+            }
+        });
+
+        // Edge moves must be no-ops and emit no reorder event.
+        if (ws.moveSession(s1, TabMoveTarget.LEFT) || ws.moveSession(s1, TabMoveTarget.START)) {
+            throw new AssertionError("Leftmost session must not move left or to start");
+        }
+        if (ws.moveSession(s4, TabMoveTarget.RIGHT) || ws.moveSession(s4, TabMoveTarget.END)) {
+            throw new AssertionError("Rightmost session must not move right or to end");
+        }
+        if (reorderCount[0] != 0) {
+            throw new AssertionError("Expected 0 reorder events for no-op moves");
+        }
+
+        // Moving inactive tabs preserves active session (s4).
+        if (!ws.moveSession(s3, TabMoveTarget.LEFT)) {
+            throw new AssertionError("Expected s3 to move left");
+        }
+        assertSessionOrder(ws, List.of(s1, s3, s2, s4), s4);
+
+        if (!ws.moveSession(s3, TabMoveTarget.RIGHT)) {
+            throw new AssertionError("Expected s3 to move right");
+        }
+        assertSessionOrder(ws, List.of(s1, s2, s3, s4), s4);
+
+        if (!ws.moveSession(s3, TabMoveTarget.START)) {
+            throw new AssertionError("Expected s3 to move to start");
+        }
+        assertSessionOrder(ws, List.of(s3, s1, s2, s4), s4);
+
+        if (!ws.moveSession(s3, TabMoveTarget.END)) {
+            throw new AssertionError("Expected s3 to move to end");
+        }
+        assertSessionOrder(ws, List.of(s1, s2, s4, s3), s4);
+        if (reorderCount[0] != 4) {
+            throw new AssertionError("Expected 4 reorder events, got " + reorderCount[0]);
+        }
+
+        // Verify BrowserTabBar menu structure, separators, enable states, and actions.
+        final int[] newGameClicks = {0};
+        BrowserTabBar tabBar = new BrowserTabBar(
+                () -> newGameClicks[0]++,
+                (sess, target) -> {
+                    if (ws.moveSession(sess, target)) {
+                        // Mirror View_MainFrame reorder sync.
+                    }
+                },
+                ws::closeSessions
+        );
+        ws.addPropertyChangeListener(evt -> {
+            if (Workspace.PROP_SESSIONS_REORDERED.equals(evt.getPropertyName())) {
+                tabBar.syncTabOrder(ws.getSessions(), (GameSession) evt.getNewValue());
+            } else if ("sessionRemoved".equals(evt.getPropertyName())) {
+                tabBar.removeTab((GameSession) evt.getOldValue());
+            }
+        });
+        for (GameSession sess : ws.getSessions()) {
+            tabBar.addTab(sess, s -> {}, s -> {});
+        }
+
+        // First tab (s1): left/start/close-left disabled; right/end/close-right enabled.
+        JPopupMenu firstMenu = tabBar.buildTabMenu(s1);
+        assertTabMenuLayout(firstMenu, new boolean[]{true, false, true, false, true, false, true});
+
+        // Middle tab (s2): all entries enabled.
+        JPopupMenu midMenu = tabBar.buildTabMenu(s2);
+        assertTabMenuLayout(midMenu, new boolean[]{true, true, true, true, true, true, true});
+
+        // Last tab (s3): right/end/close-right disabled; left/start/close-left enabled.
+        JPopupMenu lastMenu = tabBar.buildTabMenu(s3);
+        assertTabMenuLayout(lastMenu, new boolean[]{true, true, false, true, false, true, false});
+
+        // Trigger "New Game" and "Move to Start" via menu items.
+        ((JMenuItem) lastMenu.getComponent(0)).doClick();
+        if (newGameClicks[0] != 1) {
+            throw new AssertionError("Expected New Game menu click to invoke callback");
+        }
+
+        ((JMenuItem) lastMenu.getComponent(4)).doClick();
+        assertSessionOrder(ws, List.of(s3, s1, s2, s4), s4);
+        assertTabBarOrder(tabBar, List.of(s3, s1, s2, s4));
+
+        // Active tab inside closed left slice -> switches active to anchor (s2).
+        ws.setActiveSession(s3);
+        ws.closeSessions(s2, TabCloseSide.LEFT);
+        assertSessionOrder(ws, List.of(s2, s4), s2);
+        assertTabBarOrder(tabBar, List.of(s2, s4));
+
+        // Active tab outside closed right slice -> keeps current active tab (s2).
+        GameSession s5 = createNamedSession(ws, "Tal", "Botvinnik");
+        tabBar.addTab(s5, s -> {}, s -> {});
+        ws.setActiveSession(s2);
+        ws.closeSessions(s4, TabCloseSide.RIGHT);
+        assertSessionOrder(ws, List.of(s2, s4), s2);
+
+        // Close right of s2 leaves sole tab s2; all move/close menu items must be disabled.
+        ws.closeSessions(s2, TabCloseSide.RIGHT);
+        assertSessionOrder(ws, List.of(s2), s2);
+        JPopupMenu soleMenu = tabBar.buildTabMenu(s2);
+        assertTabMenuLayout(soleMenu, new boolean[]{true, false, false, false, false, false, false});
+    }
+
+    private GameSession createNamedSession(Workspace ws, String white, String black) {
+        Game g = new Game();
+        g.getRootNode().setBoard(new Board(true));
+        g.setHeader("White", white);
+        g.setHeader("Black", black);
+        return ws.createSession(g);
+    }
+
+    private void assertSessionOrder(Workspace ws, List<GameSession> expected, GameSession expectedActive) {
+        List<GameSession> actual = ws.getSessions();
+        if (!actual.equals(expected)) {
+            throw new AssertionError("Unexpected session order: expected " + expected.size()
+                    + " items, got " + actual.size());
+        }
+        if (ws.getActiveSession() != expectedActive) {
+            throw new AssertionError("Active session mismatch after tab operation");
+        }
+    }
+
+    private void assertTabBarOrder(BrowserTabBar tabBar, List<GameSession> expected) {
+        List<BrowserTabItem> items = new ArrayList<>();
+        collectTabItems(tabBar, items);
+        if (items.size() != expected.size()) {
+            throw new AssertionError("TabBar item count mismatch: expected "
+                    + expected.size() + ", got " + items.size());
+        }
+        for (int i = 0; i < expected.size(); i++) {
+            if (items.get(i).getSession() != expected.get(i)) {
+                throw new AssertionError("TabBar visual order mismatch at index " + i);
+            }
+        }
+    }
+
+    private void collectTabItems(Container root, List<BrowserTabItem> out) {
+        for (Component child : root.getComponents()) {
+            if (child instanceof BrowserTabItem item) {
+                out.add(item);
+            } else if (child instanceof Container container) {
+                collectTabItems(container, out);
+            }
+        }
+    }
+
+    private void assertTabMenuLayout(JPopupMenu menu, boolean[] expectedEnabled) {
+        if (menu == null) {
+            throw new AssertionError("Expected non-null tab context menu");
+        }
+        Component[] comps = menu.getComponents();
+        if (comps.length != 9) {
+            throw new AssertionError("Expected 9 components (7 items + 2 separators), got " + comps.length);
+        }
+        if (!(comps[1] instanceof JSeparator) || !(comps[6] instanceof JSeparator)) {
+            throw new AssertionError("Expected separators after New Game and after Move to End");
+        }
+
+        String[] expectedLabels = {
+                "New Game",
+                "Move Left",
+                "Move Right",
+                "Move to Start",
+                "Move to End",
+                "Close Tabs to Left",
+                "Close Tabs to Right"
+        };
+        int[] itemIndices = {0, 2, 3, 4, 5, 7, 8};
+        for (int i = 0; i < expectedLabels.length; i++) {
+            Component comp = comps[itemIndices[i]];
+            if (!(comp instanceof JMenuItem item)) {
+                throw new AssertionError("Expected JMenuItem at menu index " + itemIndices[i]);
+            }
+            if (!expectedLabels[i].equals(item.getText())) {
+                throw new AssertionError("Expected label '" + expectedLabels[i]
+                        + "', got '" + item.getText() + "'");
+            }
+            if (item.isEnabled() != expectedEnabled[i]) {
+                throw new AssertionError("Unexpected enabled state for '" + expectedLabels[i]
+                        + "': expected " + expectedEnabled[i] + ", got " + item.isEnabled());
+            }
+        }
     }
 
     // Verify editing PGN headers updates tab titles via GameSession -> View_MainFrame.
