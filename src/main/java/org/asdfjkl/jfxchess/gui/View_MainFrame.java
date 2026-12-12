@@ -55,6 +55,7 @@ public class View_MainFrame extends JFrame
 
     private JMenuItem jmiDbClose;
     private JMenuItem jmiImportGames;
+    private JMenuItem jmiExportGames;
     private JMenuItem jmiBrowseGames;
     private JMenuItem jmiNextGameinDatabase;
     private JMenuItem jmiPreviousGameinDatabase;
@@ -393,6 +394,10 @@ public class View_MainFrame extends JFrame
         jmiImportGames = new JMenuItem("Import Games...");
         jmiImportGames.addActionListener(controller_Pgn.importGames());
         databaseMenu.add(jmiImportGames);
+
+        jmiExportGames = new JMenuItem("Export Games...");
+        jmiExportGames.addActionListener(e -> controller_Pgn.exportGames(viewDatabase.getSelectedGames()));
+        databaseMenu.add(jmiExportGames);
 
         databaseMenu.addSeparator();
 
@@ -873,6 +878,9 @@ public class View_MainFrame extends JFrame
         }
         if (jmiImportGames != null) {
             jmiImportGames.setEnabled(writableDb);
+        }
+        if (jmiExportGames != null) {
+            jmiExportGames.setEnabled(hasDb);
         }
         if (jmiBrowseGames != null) {
             jmiBrowseGames.setEnabled(hasDb);

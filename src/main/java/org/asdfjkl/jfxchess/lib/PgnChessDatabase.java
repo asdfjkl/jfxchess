@@ -34,10 +34,13 @@ import java.nio.file.StandardOpenOption;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 
 public class PgnChessDatabase implements ChessDatabase {
@@ -427,7 +430,62 @@ public class PgnChessDatabase implements ChessDatabase {
                 : Files.size(path);
 
         replaceRange(startOffset, endOffset, "");
+        searchResults.removeIf(g -> g != null && pgnInfo.getId().equals(g.getId()));
         scanGamesInternal(listener, ChessDatabaseEvent.Type.GAME_DELETED, pgnInfo.getId(), null);
+    }
+
+    @Override
+    public void deleteGames(List<GameInfo> infos, ProgressListener listener) throws IOException {
+        Objects.requireNonNull(infos, "infos");
+        if (path == null) {
+            throw new IOException("PGN database is not open");
+        }
+        if (infos.isEmpty()) {
+            if (listener != null) {
+                listener.onProgress(100);
+            }
+            return;
+        }
+        if (infos.size() == 1) {
+            deleteGame(infos.get(0), listener);
+            return;
+        }
+
+        // Resolve all target entries and compute non-overlapping byte ranges to omit in one rewrite.
+        long fileSize = Files.size(path);
+        Set<UUID> deletedIds = new HashSet<>();
+        List<long[]> rangesToRemove = new ArrayList<>();
+
+        for (GameInfo info : infos) {
+            if (info == null) {
+                continue;
+            }
+            PgnGameInfo pgnInfo = findPgnGameInfo(info);
+            if (pgnInfo == null) {
+                throw new IllegalArgumentException("Game not found in database: " + info.getId());
+            }
+            if (!deletedIds.add(pgnInfo.getId())) {
+                continue;
+            }
+            int index = entries.indexOf(pgnInfo);
+            long startOffset = pgnInfo.getOffset();
+            long endOffset = (index + 1 < entries.size())
+                    ? entries.get(index + 1).getOffset()
+                    : fileSize;
+            rangesToRemove.add(new long[]{startOffset, endOffset});
+        }
+
+        if (rangesToRemove.isEmpty()) {
+            if (listener != null) {
+                listener.onProgress(100);
+            }
+            return;
+        }
+
+        rangesToRemove.sort(Comparator.comparingLong(r -> r[0]));
+        removeRanges(rangesToRemove, fileSize);
+        searchResults.removeIf(g -> g != null && deletedIds.contains(g.getId()));
+        scanGamesInternal(listener, ChessDatabaseEvent.Type.GAME_DELETED, null, null, deletedIds);
     }
 
     @Override
@@ -544,6 +602,14 @@ public class PgnChessDatabase implements ChessDatabase {
                                     ChessDatabaseEvent.Type eventType,
                                     UUID forcedAffectedId,
                                     List<GameInfo> knownUnchangedGames) {
+        scanGamesInternal(listener, eventType, forcedAffectedId, knownUnchangedGames, Collections.emptySet());
+    }
+
+    private void scanGamesInternal(ProgressListener listener,
+                                    ChessDatabaseEvent.Type eventType,
+                                    UUID forcedAffectedId,
+                                    List<GameInfo> knownUnchangedGames,
+                                    Set<UUID> excludedIds) {
         if (path == null) {
             return;
         }
@@ -632,13 +698,14 @@ public class PgnChessDatabase implements ChessDatabase {
             e.printStackTrace();
         }
 
-        rebuildEntries(scannedEntries, eventType, forcedAffectedId, knownUnchangedGames);
+        rebuildEntries(scannedEntries, eventType, forcedAffectedId, knownUnchangedGames, excludedIds);
     }
 
     private void rebuildEntries(ArrayList<PgnGameInfo> scannedEntries,
                                 ChessDatabaseEvent.Type eventType,
                                 UUID forcedAffectedId,
-                                List<GameInfo> knownUnchangedGames) {
+                                List<GameInfo> knownUnchangedGames,
+                                Set<UUID> excludedIds) {
         int forcedIndex = -1;
         if (forcedAffectedId != null) {
             for (int i = 0; i < entries.size(); i++) {
@@ -656,7 +723,7 @@ public class PgnChessDatabase implements ChessDatabase {
 
         Map<String, ArrayDeque<UUID>> existingIdsByFingerprint = new HashMap<>();
         for (PgnGameInfo existing : entries) {
-            if (existing.getId().equals(forcedAffectedId)) {
+            if (existing.getId().equals(forcedAffectedId) || excludedIds.contains(existing.getId())) {
                 continue;
             }
             existingIdsByFingerprint
@@ -807,6 +874,37 @@ public class PgnChessDatabase implements ChessDatabase {
                 output.write(content, 0, (int) startOffset);
                 output.write(replacement.getBytes(StandardCharsets.UTF_8));
                 output.write(content, (int) endOffset, content.length - (int) endOffset);
+            }
+            moveReplacement(temporaryPath);
+        } finally {
+            Files.deleteIfExists(temporaryPath);
+        }
+    }
+
+    private void removeRanges(List<long[]> sortedRanges, long fileSize) throws IOException {
+        Path parent = path.getParent();
+        Path temporaryPath = Files.createTempFile(parent == null ? Path.of(".") : parent,
+                "jfxchess-pgn-", ".tmp");
+        try {
+            byte[] content = Files.readAllBytes(path);
+            try (var output = Files.newOutputStream(temporaryPath,
+                    StandardOpenOption.TRUNCATE_EXISTING)) {
+                long cursor = 0;
+                for (long[] range : sortedRanges) {
+                    long start = range[0];
+                    long end = range[1];
+                    if (start < cursor || end < start || end > fileSize) {
+                        throw new IllegalArgumentException(
+                                "Invalid PGN game range: [" + start + ", " + end + "]");
+                    }
+                    if (start > cursor) {
+                        output.write(content, (int) cursor, (int) (start - cursor));
+                    }
+                    cursor = end;
+                }
+                if (cursor < content.length) {
+                    output.write(content, (int) cursor, content.length - (int) cursor);
+                }
             }
             moveReplacement(temporaryPath);
         } finally {
