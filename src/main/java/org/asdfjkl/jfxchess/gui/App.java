@@ -27,10 +27,6 @@ public class App {
 
     public static void main(String[] args) {
 
-        // set to false, for platform independent jar
-        // System.setProperty("flatlaf.useWindowDecorations", "false");
-        // System.setProperty("flatlaf.menuBarEmbedded", "false");
-
         SwingUtilities.invokeLater(() -> {
             new App().start();
         });

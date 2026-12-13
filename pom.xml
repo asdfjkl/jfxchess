@@ -11,19 +11,18 @@
     <properties>
         <maven.compiler.release>21</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <flatlaf.version>3.4</flatlaf.version>
     </properties>
     <dependencies>
         <dependency>
             <groupId>com.formdev</groupId>
             <artifactId>flatlaf</artifactId>
-            <version>3.4</version>
-            <classifier>no-natives</classifier>
-            <!-- <classifier>no-natives</classifier> -->
+            <version>${flatlaf.version}</version>
         </dependency>
         <dependency>
             <groupId>com.formdev</groupId>
             <artifactId>flatlaf-extras</artifactId>
-            <version>3.4</version>
+            <version>${flatlaf.version}</version>
         </dependency>
         <dependency>
             <groupId>com.weblookandfeel</groupId>

@@ -423,7 +423,7 @@ public class Controller_UI {
 
     public ActionListener selectBookFile() {
         return e -> {
-            JFileChooser chooser = new JFileChooser();
+            JFileChooser chooser = FileChooserFactory.create();
             FileNameExtensionFilter binFilter = new FileNameExtensionFilter("Extended Polyglot Book", "bin");
             chooser.setFileFilter(binFilter);
             chooser.setAcceptAllFileFilterUsed(true);

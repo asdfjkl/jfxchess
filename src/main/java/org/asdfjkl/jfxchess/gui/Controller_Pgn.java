@@ -62,13 +62,7 @@ public class Controller_Pgn {
     }
 
     public boolean createNewDatabaseAction() {
-        JFileChooser chooser;
-        File lastSaveDir = model.getLastSaveDirPath();
-        if (lastSaveDir != null && lastSaveDir.exists() && lastSaveDir.isDirectory()) {
-            chooser = new JFileChooser(lastSaveDir);
-        } else {
-            chooser = new JFileChooser();
-        }
+        JFileChooser chooser = FileChooserFactory.create(model.getLastSaveDirPath());
         FileNameExtensionFilter pgnFilter = new FileNameExtensionFilter("PGN Files (*.pgn)", "pgn");
         FileNameExtensionFilter scidFilter = new FileNameExtensionFilter("SCID5 Databases (*.si5)", "si5");
         chooser.addChoosableFileFilter(pgnFilter);
@@ -140,13 +134,7 @@ public class Controller_Pgn {
                     JOptionPane.ERROR_MESSAGE);
             return;
         }
-        File lastDir = model.getLastOpenedDirPath();
-        JFileChooser chooser;
-        if (lastDir != null && lastDir.exists() && lastDir.isDirectory()) {
-            chooser = new JFileChooser(lastDir);
-        } else {
-            chooser = new JFileChooser();
-        }
+        JFileChooser chooser = FileChooserFactory.create(model.getLastOpenedDirPath());
         FileNameExtensionFilter allDbsFilter = new FileNameExtensionFilter(
                 "Chess Databases (*.pgn, *.si5)", "pgn", "si5");
         FileNameExtensionFilter pgnFilter = new FileNameExtensionFilter("PGN Files (*.pgn)", "pgn");
@@ -320,10 +308,7 @@ public class Controller_Pgn {
     }
 
     private String chooseExportFilename() {
-        File lastSaveDir = model.getLastSaveDirPath();
-        JFileChooser chooser = (lastSaveDir != null && lastSaveDir.exists() && lastSaveDir.isDirectory())
-                ? new JFileChooser(lastSaveDir)
-                : new JFileChooser();
+        JFileChooser chooser = FileChooserFactory.create(model.getLastSaveDirPath());
         FileNameExtensionFilter pgnFilter = new FileNameExtensionFilter("PGN Files (*.pgn)", "pgn");
         FileNameExtensionFilter scidFilter = new FileNameExtensionFilter("SCID5 Databases (*.si5)", "si5");
         chooser.addChoosableFileFilter(pgnFilter);
@@ -387,13 +372,7 @@ public class Controller_Pgn {
     }
 
     private void openAndScanPgn() {
-        File lastDir = model.getLastOpenedDirPath();
-        JFileChooser chooser;
-        if (lastDir != null && lastDir.exists() && lastDir.isDirectory()) {
-            chooser = new JFileChooser(lastDir);
-        } else {
-            chooser = new JFileChooser();
-        }
+        JFileChooser chooser = FileChooserFactory.create(model.getLastOpenedDirPath());
         FileNameExtensionFilter allDbsFilter = new FileNameExtensionFilter(
                 "Chess Databases (*.pgn, *.si5)", "pgn", "si5");
         FileNameExtensionFilter pgnFilter = new FileNameExtensionFilter("PGN Files (*.pgn)", "pgn");
@@ -499,13 +478,7 @@ public class Controller_Pgn {
     }
 
     private void createNewDatabaseAndSave(GameSession gameSession) {
-        JFileChooser chooser;
-        File lastSaveDir = model.getLastSaveDirPath();
-        if (lastSaveDir != null && lastSaveDir.exists() && lastSaveDir.isDirectory()) {
-            chooser = new JFileChooser(lastSaveDir);
-        } else {
-            chooser = new JFileChooser();
-        }
+        JFileChooser chooser = FileChooserFactory.create(model.getLastSaveDirPath());
         FileNameExtensionFilter pgnFilter = new FileNameExtensionFilter("PGN Files (*.pgn)", "pgn");
         FileNameExtensionFilter scidFilter = new FileNameExtensionFilter("SCID5 Databases (*.si5)", "si5");
         chooser.addChoosableFileFilter(pgnFilter);

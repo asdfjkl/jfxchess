@@ -174,7 +174,7 @@ public class DialogEngines extends JDialog {
 
     private void addEngine() {
 
-        JFileChooser fileChooser = new JFileChooser();
+        JFileChooser fileChooser = FileChooserFactory.create();
         int result = fileChooser.showOpenDialog(this);
         if(result == JFileChooser.APPROVE_OPTION) {
             File file = fileChooser.getSelectedFile();
