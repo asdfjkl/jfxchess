@@ -41,9 +41,21 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public class Scid5ChessDatabase implements ChessDatabase {
+
+    private static final Scid5GameInfo[] EMPTY_SNAPSHOT = new Scid5GameInfo[0];
+    private static final int PHASE1_MIN_CHUNK = 2048;
+    private static final int PHASE2_MIN_CHUNK = 64;
+    private static final int PHASE1_CANCEL_STRIDE = 1024;
+    private static final int PHASE2_CANCEL_STRIDE = 64;
+    private static final int PHASE1_PROGRESS_PCT = 30;
+    private static final int HEADER_MIN_CHUNK = 5000;
+
+    private static final AtomicInteger WORKER_SEQ = new AtomicInteger(1);
+    private static volatile ExecutorService sharedSearchPool;
 
     private Path basePath;
     private Path si5Path;
@@ -53,6 +65,7 @@ public class Scid5ChessDatabase implements ChessDatabase {
 
     private final ArrayList<Scid5GameInfo> allEntries = new ArrayList<>();
     private final ArrayList<Scid5GameInfo> entries = new ArrayList<>();
+    private volatile Scid5GameInfo[] entriesSnapshot = EMPTY_SNAPSHOT;
     private final ArrayList<GameInfo> searchResults = new ArrayList<>();
     private boolean searchActive;
     private boolean includeDeleted = false;
@@ -100,6 +113,7 @@ public class Scid5ChessDatabase implements ChessDatabase {
 
         this.allEntries.clear();
         this.entries.clear();
+        this.entriesSnapshot = EMPTY_SNAPSHOT;
         this.searchResults.clear();
         this.searchActive = false;
         this.namebase.clear();
@@ -132,6 +146,7 @@ public class Scid5ChessDatabase implements ChessDatabase {
 
         this.allEntries.clear();
         this.entries.clear();
+        this.entriesSnapshot = EMPTY_SNAPSHOT;
         this.searchResults.clear();
         this.searchActive = false;
         this.namebase.clear();
@@ -145,6 +160,7 @@ public class Scid5ChessDatabase implements ChessDatabase {
         this.open = false;
         this.allEntries.clear();
         this.entries.clear();
+        this.entriesSnapshot = EMPTY_SNAPSHOT;
         this.searchResults.clear();
         this.searchActive = false;
         this.namebase.clear();
@@ -210,6 +226,7 @@ public class Scid5ChessDatabase implements ChessDatabase {
                     entries.add(info);
                 }
             }
+            refreshSnapshot();
             revision++;
             publish(new ChessDatabaseEvent(ChessDatabaseEvent.Type.INDEX_REBUILT, this, revision, null));
         } catch (IOException e) {
@@ -226,6 +243,7 @@ public class Scid5ChessDatabase implements ChessDatabase {
                     entries.add(info);
                 }
             }
+            refreshSnapshot();
         }
     }
 
@@ -401,6 +419,7 @@ public class Scid5ChessDatabase implements ChessDatabase {
         // 6. Update in-memory collections
         allEntries.add(info);
         entries.add(info);
+        refreshSnapshot();
         revision++;
 
         publish(new ChessDatabaseEvent(ChessDatabaseEvent.Type.GAME_APPENDED, this, revision, List.of(info)));
@@ -581,7 +600,7 @@ public class Scid5ChessDatabase implements ChessDatabase {
                             newInfo.setFinalMatSig(srcInfo.getFinalMatSig());
                             newInfo.setStoredLineCode(srcInfo.getStoredLineCode());
                             newInfo.setHomePawnCount(srcInfo.getHomePawnCount());
-                            newInfo.setHomePawnData(srcInfo.getHomePawnData());
+                            newInfo.setHomePawnDataPacked(srcInfo.getHomePawnDataPacked());
                             newInfo.setWhiteRatingType(srcInfo.getWhiteRatingType());
                             newInfo.setBlackRatingType(srcInfo.getBlackRatingType());
                             newInfo.setVariant(srcInfo.getVariant());
@@ -646,6 +665,7 @@ public class Scid5ChessDatabase implements ChessDatabase {
         }
 
         if (!importedEntries.isEmpty()) {
+            refreshSnapshot();
             revision++;
             publish(new ChessDatabaseEvent(ChessDatabaseEvent.Type.GAME_APPENDED, this, revision, importedEntries));
         }
@@ -902,6 +922,7 @@ public class Scid5ChessDatabase implements ChessDatabase {
         // Remove from active entries if not including deleted
         if (!includeDeleted) {
             entries.remove(target);
+            refreshSnapshot();
         }
         searchResults.remove(target);
 
@@ -959,6 +980,7 @@ public class Scid5ChessDatabase implements ChessDatabase {
         }
 
         if (!deleted.isEmpty()) {
+            refreshSnapshot();
             revision++;
             publish(new ChessDatabaseEvent(ChessDatabaseEvent.Type.GAME_DELETED, this, revision, deleted));
         }
@@ -975,167 +997,90 @@ public class Scid5ChessDatabase implements ChessDatabase {
     }
 
     @Override
+    public boolean supportsLiveView() {
+        return true;
+    }
+
+    @Override
     public void search(SearchPattern pattern) {
         search(pattern, null);
     }
 
     @Override
     public void search(SearchPattern pattern, ProgressListener listener) {
-        Objects.requireNonNull(pattern, "pattern");
+        List<GameInfo> hits = searchSnapshot(pattern, listener);
         searchResults.clear();
+        searchResults.addAll(hits);
+        searchActive = true;
+    }
+
+    // Thread-safe two-phase search over an immutable index snapshot; never mutates searchResults.
+    @Override
+    public List<GameInfo> searchSnapshot(SearchPattern pattern, ProgressListener listener) {
+        Objects.requireNonNull(pattern, "pattern");
 
         if (!pattern.isSearchGameData() && !pattern.isSearchPosition()) {
-            searchActive = true;
-            return;
+            return new ArrayList<>();
         }
 
-        final int total = entries.size();
+        final Scid5GameInfo[] snapshot = this.entriesSnapshot;
+        final int total = snapshot.length;
         if (total == 0) {
-            if (listener != null) listener.onProgress(100);
-            searchActive = true;
-            return;
-        }
-
-        // Fast Header-Only Search
-        if (!pattern.isSearchPosition()) {
-            int numThreads = Math.min(Runtime.getRuntime().availableProcessors(), Math.max(1, total / 5000));
-            if (numThreads <= 1) {
-                for (int i = 0; i < total; i++) {
-                    if (listener != null && listener.isCancelled()) break;
-                    Scid5GameInfo entry = entries.get(i);
-                    if (pattern.matchesHeader(entry)) {
-                        searchResults.add(entry);
-                    }
-                    if (listener != null && (i % 1000 == 0)) {
-                        listener.onProgress((int) ((long) i * 100 / total));
-                    }
-                }
-            } else {
-                int chunkSize = (total + numThreads - 1) / numThreads;
-                List<Callable<List<GameInfo>>> tasks = new ArrayList<>(numThreads);
-                AtomicInteger processed = new AtomicInteger(0);
-
-                for (int t = 0; t < numThreads; t++) {
-                    final int start = t * chunkSize;
-                    final int end = Math.min(start + chunkSize, total);
-                    if (start >= end) break;
-
-                    tasks.add(() -> {
-                        List<GameInfo> localHits = new ArrayList<>();
-                        int localCount = 0;
-                        for (int i = start; i < end; i++) {
-                            if (listener != null && listener.isCancelled()) break;
-                            Scid5GameInfo entry = entries.get(i);
-                            if (pattern.matchesHeader(entry)) {
-                                localHits.add(entry);
-                            }
-                            localCount++;
-                            if (localCount >= 1000) {
-                                if (listener != null) {
-                                    int curr = processed.addAndGet(localCount);
-                                    listener.onProgress((int) ((long) curr * 100 / total));
-                                }
-                                localCount = 0;
-                            }
-                        }
-                        if (localCount > 0 && listener != null) {
-                            int curr = processed.addAndGet(localCount);
-                            listener.onProgress((int) ((long) curr * 100 / total));
-                        }
-                        return localHits;
-                    });
-                }
-
-                ExecutorService executor = Executors.newFixedThreadPool(numThreads);
-                try {
-                    List<Future<List<GameInfo>>> futures = executor.invokeAll(tasks);
-                    for (Future<List<GameInfo>> f : futures) {
-                        searchResults.addAll(f.get());
-                    }
-                } catch (Exception ignored) {
-                } finally {
-                    executor.shutdown();
-                }
-            }
-
             if (listener != null && !listener.isCancelled()) {
                 listener.onProgress(100);
             }
-            searchActive = true;
-            return;
+            return new ArrayList<>();
         }
 
-        // Fast Position Search with Stored Lines, Pre-filters & Parallel Move Scanner
-        final Scid5StoredLine storedMatcher = pattern.getStoredLineMatcher();
-        final boolean searchGameData = pattern.isSearchGameData();
-        final Path targetSg5Path = sg5Path;
+        if (!pattern.isSearchPosition()) {
+            return searchHeaders(snapshot, pattern, listener);
+        }
 
-        int numThreads = Math.min(Runtime.getRuntime().availableProcessors(), Math.max(1, total / 1000));
+        return searchPositionTwoPhase(snapshot, pattern, listener);
+    }
+
+    private void refreshSnapshot() {
+        this.entriesSnapshot = entries.toArray(new Scid5GameInfo[0]);
+    }
+
+    private static ExecutorService getSearchPool() {
+        ExecutorService pool = sharedSearchPool;
+        if (pool != null) {
+            return pool;
+        }
+        synchronized (Scid5ChessDatabase.class) {
+            if (sharedSearchPool == null) {
+                int threads = Math.max(1, Runtime.getRuntime().availableProcessors());
+                ThreadFactory factory = r -> {
+                    Thread t = new Thread(r, "scid5-search-worker-" + WORKER_SEQ.getAndIncrement());
+                    t.setDaemon(true);
+                    return t;
+                };
+                sharedSearchPool = Executors.newFixedThreadPool(threads, factory);
+            }
+            return sharedSearchPool;
+        }
+    }
+
+    private ArrayList<GameInfo> searchHeaders(Scid5GameInfo[] snapshot,
+                                              SearchPattern pattern,
+                                              ProgressListener listener) {
+        final int total = snapshot.length;
+        int maxThreads = Math.max(1, Runtime.getRuntime().availableProcessors());
+        int numThreads = Math.min(maxThreads, Math.max(1, total / HEADER_MIN_CHUNK));
+        ArrayList<GameInfo> hits = new ArrayList<>();
+
         if (numThreads <= 1) {
-            FileChannel sg5Channel = null;
-            try {
-                if (targetSg5Path != null && Files.exists(targetSg5Path)) {
-                    sg5Channel = FileChannel.open(targetSg5Path, StandardOpenOption.READ);
+            for (int i = 0; i < total; i++) {
+                if (listener != null && (i % PHASE1_CANCEL_STRIDE == 0)) {
+                    if (listener.isCancelled()) {
+                        break;
+                    }
+                    listener.onProgress((int) ((long) i * 100L / total));
                 }
-            } catch (IOException ignored) {}
-
-            try {
-                Scid5FastSearchScanner fastScanner = new Scid5FastSearchScanner(pattern);
-                for (int i = 0; i < total; i++) {
-                    if (listener != null && listener.isCancelled()) break;
-                    Scid5GameInfo entry = entries.get(i);
-
-                    if (searchGameData && !pattern.matchesHeader(entry)) {
-                        continue;
-                    }
-
-                    if (storedMatcher != null && (entry.getFlags() & Scid5GameInfo.FLAG_CUSTOM_START) == 0) {
-                        int sm = storedMatcher.match(entry.getStoredLineCode());
-                        if (sm >= 0) {
-                            searchResults.add(entry);
-                            if (listener != null && (i % 1000 == 0)) {
-                                listener.onProgress((int) ((long) i * 100 / total));
-                            }
-                            continue;
-                        }
-                        if (sm == -2) {
-                            continue;
-                        }
-                    }
-
-                    if (!pattern.matchesScidPreFilter(entry)) {
-                        continue;
-                    }
-
-                    if (entry.isModified() && entry.getModifiedGame() != null) {
-                        if (pattern.matchesPositionInGame(entry.getModifiedGame())) {
-                            searchResults.add(entry);
-                        }
-                        continue;
-                    }
-
-                    if (sg5Channel != null) {
-                        if (fastScanner.scanGame(sg5Channel, entry)) {
-                            searchResults.add(entry);
-                        }
-                    } else {
-                        try {
-                            Game g = loadGame(entry);
-                            if (g != null && pattern.matchesPositionInGame(g)) {
-                                searchResults.add(entry);
-                            }
-                        } catch (Exception ignored) {}
-                    }
-
-                    if (listener != null && (i % 1000 == 0)) {
-                        listener.onProgress((int) ((long) i * 100 / total));
-                    }
-                }
-            } finally {
-                if (sg5Channel != null) {
-                    try {
-                        sg5Channel.close();
-                    } catch (IOException ignored) {}
+                Scid5GameInfo entry = snapshot[i];
+                if (pattern.matchesHeader(entry)) {
+                    hits.add(entry);
                 }
             }
         } else {
@@ -1146,108 +1091,393 @@ public class Scid5ChessDatabase implements ChessDatabase {
             for (int t = 0; t < numThreads; t++) {
                 final int start = t * chunkSize;
                 final int end = Math.min(start + chunkSize, total);
-                if (start >= end) break;
+                if (start >= end) {
+                    break;
+                }
 
                 tasks.add(() -> {
                     List<GameInfo> localHits = new ArrayList<>();
-                    Scid5FastSearchScanner fastScanner = new Scid5FastSearchScanner(pattern);
-                    FileChannel myChannel = null;
-                    try {
-                        if (targetSg5Path != null && Files.exists(targetSg5Path)) {
-                            myChannel = FileChannel.open(targetSg5Path, StandardOpenOption.READ);
+                    int localCount = 0;
+                    for (int i = start; i < end; i++) {
+                        if (listener != null && (localCount % PHASE1_CANCEL_STRIDE == 0) && listener.isCancelled()) {
+                            break;
                         }
-                    } catch (IOException ignored) {}
-
-                    try {
-                        int localCount = 0;
-                        for (int i = start; i < end; i++) {
-                            if (listener != null && listener.isCancelled()) break;
-                            Scid5GameInfo entry = entries.get(i);
-
-                            if (searchGameData && !pattern.matchesHeader(entry)) {
-                                localCount++;
-                                continue;
-                            }
-
-                            if (storedMatcher != null && (entry.getFlags() & Scid5GameInfo.FLAG_CUSTOM_START) == 0) {
-                                int sm = storedMatcher.match(entry.getStoredLineCode());
-                                if (sm >= 0) {
-                                    localHits.add(entry);
-                                    localCount++;
-                                    continue;
-                                }
-                                if (sm == -2) {
-                                    localCount++;
-                                    continue;
-                                }
-                            }
-
-                            if (!pattern.matchesScidPreFilter(entry)) {
-                                localCount++;
-                                continue;
-                            }
-
-                            if (entry.isModified() && entry.getModifiedGame() != null) {
-                                if (pattern.matchesPositionInGame(entry.getModifiedGame())) {
-                                    localHits.add(entry);
-                                }
-                                localCount++;
-                                continue;
-                            }
-
-                            if (myChannel != null) {
-                                if (fastScanner.scanGame(myChannel, entry)) {
-                                    localHits.add(entry);
-                                }
-                            } else {
-                                try {
-                                    Game g = loadGame(entry);
-                                    if (g != null && pattern.matchesPositionInGame(g)) {
-                                        localHits.add(entry);
-                                    }
-                                } catch (Exception ignored) {}
-                            }
-
-                            localCount++;
-                            if (localCount >= 1000) {
-                                if (listener != null) {
-                                    int curr = processed.addAndGet(localCount);
-                                    listener.onProgress((int) ((long) curr * 100 / total));
-                                }
-                                localCount = 0;
-                            }
+                        Scid5GameInfo entry = snapshot[i];
+                        if (pattern.matchesHeader(entry)) {
+                            localHits.add(entry);
                         }
-                        if (localCount > 0 && listener != null) {
-                            int curr = processed.addAndGet(localCount);
-                            listener.onProgress((int) ((long) curr * 100 / total));
+                        localCount++;
+                        if (localCount >= PHASE1_CANCEL_STRIDE) {
+                            if (listener != null) {
+                                int curr = processed.addAndGet(localCount);
+                                listener.onProgress((int) ((long) curr * 100L / total));
+                            }
+                            localCount = 0;
                         }
-                    } finally {
-                        if (myChannel != null) {
-                            try {
-                                myChannel.close();
-                            } catch (IOException ignored) {}
-                        }
+                    }
+                    if (localCount > 0 && listener != null) {
+                        int curr = processed.addAndGet(localCount);
+                        listener.onProgress((int) ((long) curr * 100L / total));
                     }
                     return localHits;
                 });
             }
 
-            ExecutorService executor = Executors.newFixedThreadPool(numThreads);
             try {
-                List<Future<List<GameInfo>>> futures = executor.invokeAll(tasks);
+                List<Future<List<GameInfo>>> futures = getSearchPool().invokeAll(tasks);
                 for (Future<List<GameInfo>> f : futures) {
-                    searchResults.addAll(f.get());
+                    hits.addAll(f.get());
                 }
             } catch (Exception ignored) {
-            } finally {
-                executor.shutdown();
             }
         }
 
         if (listener != null && !listener.isCancelled()) {
             listener.onProgress(100);
         }
-        searchActive = true;
+        return hits;
+    }
+
+    private static final class Phase1Slice {
+        final ArrayList<GameInfo> instantHits = new ArrayList<>();
+        final ArrayList<Scid5GameInfo> candidates = new ArrayList<>();
+    }
+
+    private ArrayList<GameInfo> searchPositionTwoPhase(Scid5GameInfo[] snapshot,
+                                                       SearchPattern pattern,
+                                                       ProgressListener listener) {
+        // Compute signatures once before worker threads read pattern concurrently.
+        final Scid5StoredLine storedMatcher = pattern.getStoredLineMatcher();
+        final boolean initialPosTarget = pattern.isInitialPosTarget();
+        final boolean searchGameData = pattern.isSearchGameData();
+        final Path targetSg5Path = this.sg5Path;
+        final int total = snapshot.length;
+        final int maxThreads = Math.max(1, Runtime.getRuntime().availableProcessors());
+
+        // Phase 1: parallel in-RAM index pre-filter producing instant hits and .sg5 candidates.
+        ArrayList<GameInfo> instantHits = new ArrayList<>();
+        ArrayList<Scid5GameInfo> candidates = new ArrayList<>();
+        runPhase1(snapshot, pattern, storedMatcher, initialPosTarget, searchGameData,
+                maxThreads, listener, instantHits, candidates);
+
+        if (isCancelled(listener) || candidates.isEmpty()) {
+            if (listener != null && !listener.isCancelled()) {
+                listener.onProgress(100);
+            }
+            return instantHits;
+        }
+
+        // Phase 2: evenly partition candidates and scan .sg5 with density-adaptive buffered I/O.
+        long sg5Size = resolveFileSize(targetSg5Path);
+        Scid5BlockReader.ReadMode readMode = Scid5BlockReader.chooseMode(sg5Size, candidates.size());
+        ArrayList<GameInfo> phase2Hits = runPhase2(
+                candidates, pattern, targetSg5Path, readMode, maxThreads, listener
+        );
+
+        if (listener != null && !listener.isCancelled()) {
+            listener.onProgress(100);
+        }
+
+        return mergeByGameNumber(instantHits, phase2Hits);
+    }
+
+    private void runPhase1(Scid5GameInfo[] snapshot,
+                           SearchPattern pattern,
+                           Scid5StoredLine storedMatcher,
+                           boolean initialPosTarget,
+                           boolean searchGameData,
+                           int maxThreads,
+                           ProgressListener listener,
+                           ArrayList<GameInfo> instantHits,
+                           ArrayList<Scid5GameInfo> candidates) {
+        final int total = snapshot.length;
+        int numThreads = Math.min(maxThreads, Math.max(1, total / PHASE1_MIN_CHUNK));
+
+        if (numThreads <= 1) {
+            Phase1Slice slice = scanPhase1Range(
+                    snapshot, 0, total, pattern, storedMatcher, initialPosTarget,
+                    searchGameData, listener, null, total
+            );
+            instantHits.addAll(slice.instantHits);
+            candidates.addAll(slice.candidates);
+            return;
+        }
+
+        int chunkSize = (total + numThreads - 1) / numThreads;
+        List<Callable<Phase1Slice>> tasks = new ArrayList<>(numThreads);
+        AtomicInteger processed = new AtomicInteger(0);
+
+        for (int t = 0; t < numThreads; t++) {
+            final int start = t * chunkSize;
+            final int end = Math.min(start + chunkSize, total);
+            if (start >= end) {
+                break;
+            }
+            tasks.add(() -> scanPhase1Range(
+                    snapshot, start, end, pattern, storedMatcher, initialPosTarget,
+                    searchGameData, listener, processed, total
+            ));
+        }
+
+        try {
+            List<Future<Phase1Slice>> futures = getSearchPool().invokeAll(tasks);
+            for (Future<Phase1Slice> f : futures) {
+                Phase1Slice slice = f.get();
+                instantHits.addAll(slice.instantHits);
+                candidates.addAll(slice.candidates);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private Phase1Slice scanPhase1Range(Scid5GameInfo[] snapshot,
+                                        int start,
+                                        int end,
+                                        SearchPattern pattern,
+                                        Scid5StoredLine storedMatcher,
+                                        boolean initialPosTarget,
+                                        boolean searchGameData,
+                                        ProgressListener listener,
+                                        AtomicInteger processed,
+                                        int total) {
+        Phase1Slice slice = new Phase1Slice();
+        int localCount = 0;
+
+        for (int i = start; i < end; i++) {
+            if ((localCount % PHASE1_CANCEL_STRIDE == 0) && isCancelled(listener)) {
+                break;
+            }
+
+            Scid5GameInfo entry = snapshot[i];
+            localCount++;
+
+            if (searchGameData && !pattern.matchesHeader(entry)) {
+                localCount = flushPhase1Progress(localCount, processed, total, listener);
+                continue;
+            }
+
+            if (entry.isModified() && entry.getModifiedGame() != null) {
+                if (pattern.matchesPositionInGame(entry.getModifiedGame())) {
+                    slice.instantHits.add(entry);
+                }
+                localCount = flushPhase1Progress(localCount, processed, total, listener);
+                continue;
+            }
+
+            boolean stdStart = (entry.getFlags() & Scid5GameInfo.FLAG_CUSTOM_START) == 0;
+            if (stdStart && initialPosTarget) {
+                slice.instantHits.add(entry);
+                localCount = flushPhase1Progress(localCount, processed, total, listener);
+                continue;
+            }
+
+            if (stdStart && storedMatcher != null) {
+                int sm = storedMatcher.match(entry.getStoredLineCode());
+                if (sm >= 0) {
+                    slice.instantHits.add(entry);
+                    localCount = flushPhase1Progress(localCount, processed, total, listener);
+                    continue;
+                }
+                if (sm == -2) {
+                    localCount = flushPhase1Progress(localCount, processed, total, listener);
+                    continue;
+                }
+            }
+
+            if (pattern.matchesScidPreFilter(entry)) {
+                slice.candidates.add(entry);
+            }
+
+            localCount = flushPhase1Progress(localCount, processed, total, listener);
+        }
+
+        if (localCount > 0 && listener != null && processed != null) {
+            int curr = processed.addAndGet(localCount);
+            listener.onProgress((int) ((long) curr * PHASE1_PROGRESS_PCT / total));
+        }
+
+        return slice;
+    }
+
+    private static int flushPhase1Progress(int localCount,
+                                           AtomicInteger processed,
+                                           int total,
+                                           ProgressListener listener) {
+        if (localCount < PHASE1_CANCEL_STRIDE) {
+            return localCount;
+        }
+        if (listener != null) {
+            int curr = (processed != null) ? processed.addAndGet(localCount) : localCount;
+            if (processed != null) {
+                listener.onProgress((int) ((long) curr * PHASE1_PROGRESS_PCT / total));
+            }
+        }
+        return 0;
+    }
+
+    private ArrayList<GameInfo> runPhase2(ArrayList<Scid5GameInfo> candidates,
+                                          SearchPattern pattern,
+                                          Path targetSg5Path,
+                                          Scid5BlockReader.ReadMode readMode,
+                                          int maxThreads,
+                                          ProgressListener listener) {
+        final int candCount = candidates.size();
+        int numThreads = Math.min(maxThreads, Math.max(1, candCount / PHASE2_MIN_CHUNK));
+
+        if (numThreads <= 1) {
+            return scanPhase2Range(
+                    candidates, 0, candCount, pattern, targetSg5Path, readMode, listener, null, candCount
+            );
+        }
+
+        int chunkSize = (candCount + numThreads - 1) / numThreads;
+        List<Callable<ArrayList<GameInfo>>> tasks = new ArrayList<>(numThreads);
+        AtomicInteger processed = new AtomicInteger(0);
+
+        for (int t = 0; t < numThreads; t++) {
+            final int start = t * chunkSize;
+            final int end = Math.min(start + chunkSize, candCount);
+            if (start >= end) {
+                break;
+            }
+            tasks.add(() -> scanPhase2Range(
+                    candidates, start, end, pattern, targetSg5Path, readMode, listener, processed, candCount
+            ));
+        }
+
+        ArrayList<GameInfo> hits = new ArrayList<>();
+        try {
+            List<Future<ArrayList<GameInfo>>> futures = getSearchPool().invokeAll(tasks);
+            for (Future<ArrayList<GameInfo>> f : futures) {
+                hits.addAll(f.get());
+            }
+        } catch (Exception ignored) {
+        }
+        return hits;
+    }
+
+    private ArrayList<GameInfo> scanPhase2Range(ArrayList<Scid5GameInfo> candidates,
+                                                int start,
+                                                int end,
+                                                SearchPattern pattern,
+                                                Path targetSg5Path,
+                                                Scid5BlockReader.ReadMode readMode,
+                                                ProgressListener listener,
+                                                AtomicInteger processed,
+                                                int totalCandidates) {
+        ArrayList<GameInfo> localHits = new ArrayList<>();
+        Scid5FastSearchScanner fastScanner = new Scid5FastSearchScanner(pattern);
+        FileChannel myChannel = openReadChannel(targetSg5Path);
+        Scid5BlockReader reader = (myChannel != null) ? new Scid5BlockReader(myChannel, readMode) : null;
+        int localCount = 0;
+
+        try {
+            for (int i = start; i < end; i++) {
+                if ((localCount % PHASE2_CANCEL_STRIDE == 0) && isCancelled(listener)) {
+                    break;
+                }
+
+                Scid5GameInfo entry = candidates.get(i);
+                if (reader != null) {
+                    if (fastScanner.scanGame(reader, entry)) {
+                        localHits.add(entry);
+                    }
+                } else {
+                    try {
+                        Game g = loadGame(entry);
+                        if (g != null && pattern.matchesPositionInGame(g)) {
+                            localHits.add(entry);
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+
+                localCount++;
+                if (localCount >= PHASE2_CANCEL_STRIDE) {
+                    if (listener != null) {
+                        int curr = (processed != null) ? processed.addAndGet(localCount) : (i - start + 1);
+                        int pct = PHASE1_PROGRESS_PCT
+                                + (int) ((long) curr * (100 - PHASE1_PROGRESS_PCT) / totalCandidates);
+                        listener.onProgress(Math.min(99, pct));
+                    }
+                    localCount = 0;
+                }
+            }
+            if (localCount > 0 && listener != null && processed != null) {
+                int curr = processed.addAndGet(localCount);
+                int pct = PHASE1_PROGRESS_PCT
+                        + (int) ((long) curr * (100 - PHASE1_PROGRESS_PCT) / totalCandidates);
+                listener.onProgress(Math.min(99, pct));
+            }
+        } finally {
+            if (myChannel != null) {
+                try {
+                    myChannel.close();
+                } catch (IOException ignored) {
+                }
+            }
+        }
+
+        return localHits;
+    }
+
+    // Merge two ascending-order game lists in O(N + M) without re-sorting.
+    private static ArrayList<GameInfo> mergeByGameNumber(ArrayList<GameInfo> first,
+                                                         ArrayList<GameInfo> second) {
+        if (first.isEmpty()) {
+            return second;
+        }
+        if (second.isEmpty()) {
+            return first;
+        }
+
+        ArrayList<GameInfo> merged = new ArrayList<>(first.size() + second.size());
+        int i = 0;
+        int j = 0;
+        while (i < first.size() && j < second.size()) {
+            Scid5GameInfo a = (Scid5GameInfo) first.get(i);
+            Scid5GameInfo b = (Scid5GameInfo) second.get(j);
+            if (a.getGameNumber() <= b.getGameNumber()) {
+                merged.add(a);
+                i++;
+            } else {
+                merged.add(b);
+                j++;
+            }
+        }
+        while (i < first.size()) {
+            merged.add(first.get(i++));
+        }
+        while (j < second.size()) {
+            merged.add(second.get(j++));
+        }
+        return merged;
+    }
+
+    private static boolean isCancelled(ProgressListener listener) {
+        return listener != null && listener.isCancelled();
+    }
+
+    private static long resolveFileSize(Path path) {
+        if (path == null || !Files.exists(path)) {
+            return 0L;
+        }
+        try {
+            return Files.size(path);
+        } catch (IOException e) {
+            return 0L;
+        }
+    }
+
+    private static FileChannel openReadChannel(Path path) {
+        if (path == null || !Files.exists(path)) {
+            return null;
+        }
+        try {
+            return FileChannel.open(path, StandardOpenOption.READ);
+        } catch (IOException e) {
+            return null;
+        }
     }
 
     @Override

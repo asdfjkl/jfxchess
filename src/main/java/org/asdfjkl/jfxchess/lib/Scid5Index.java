@@ -68,8 +68,8 @@ public class Scid5Index {
         int w9 = buf.getInt();
         int w10 = buf.getInt();
         int w11 = buf.getInt();
-        byte[] hpData = new byte[8];
-        buf.get(hpData);
+        // .si5 stores 8 raw bytes sequentially; reverse from LE long to big-endian nibble order.
+        long hpPacked = Long.reverseBytes(buf.getLong());
 
         int commentRating = (w0 >>> 28) & 0x0F;
         int whiteId = w0 & 0x0FFFFFFF;
@@ -149,7 +149,7 @@ public class Scid5Index {
         info.setBlackRatingType(blackRatingType);
         info.setResult(Scid5GameInfo.decodeResult(resultCode));
         info.setEcoCode(ecoCode);
-        info.setHomePawnData(hpData);
+        info.setHomePawnDataPacked(hpPacked);
 
         info.markValid();
         return info;
@@ -191,11 +191,7 @@ public class Scid5Index {
         buf.putInt(w9);
         buf.putInt(w10);
         buf.putInt(w11);
-        byte[] hp = info.getHomePawnData();
-        if (hp == null || hp.length != 8) {
-            hp = new byte[8];
-        }
-        buf.put(hp);
+        buf.putLong(Long.reverseBytes(info.getHomePawnDataPacked()));
     }
 
     public static byte[] encodeEntryToBytes(Scid5GameInfo info) {

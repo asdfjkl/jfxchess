@@ -52,6 +52,7 @@ import javax.imageio.ImageIO;
 import javax.swing.AbstractButton;
 import javax.swing.Icon;
 import javax.swing.JButton;
+import javax.swing.JCheckBox;
 import javax.swing.JLabel;
 import javax.swing.JMenu;
 import javax.swing.JMenuBar;
@@ -83,6 +84,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.UUID;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -5089,6 +5091,434 @@ public class TestCases {
             }
         }
         return null;
+    }
+
+    private static JCheckBox findCheckBoxByText(Container root, String text) {
+        for (Component comp : root.getComponents()) {
+            if (comp instanceof JCheckBox chk && text.equals(chk.getText())) {
+                return chk;
+            }
+            if (comp instanceof Container child) {
+                JCheckBox found = findCheckBoxByText(child, text);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
+    public void scid5BufferedSearchTest() {
+        System.out.println("TEST: scid5 buffered two-phase search and home-pawn packing");
+
+        // 1. Verify packed long homePawnData preserves all 16 nibbles losslessly.
+        byte[] sampleHp = new byte[]{
+                (byte) 0xF3, (byte) 0xE2, (byte) 0xD1, (byte) 0xC0,
+                (byte) 0xB9, (byte) 0xA8, (byte) 0x76, (byte) 0x54
+        };
+        long packed = Scid5GameInfo.packHpData(sampleHp);
+        byte[] unpacked = Scid5GameInfo.unpackHpData(packed);
+        if (!Arrays.equals(sampleHp, unpacked)) {
+            throw new AssertionError("packHpData / unpackHpData round-trip mismatch");
+        }
+
+        // 2. Verify adaptive reader density threshold.
+        if (Scid5BlockReader.chooseMode(10_000_000L, 500) != Scid5BlockReader.ReadMode.BUFFERED) {
+            throw new AssertionError("Dense candidate gap must select BUFFERED mode");
+        }
+        if (Scid5BlockReader.chooseMode(10_000_000L, 10) != Scid5BlockReader.ReadMode.DIRECT) {
+            throw new AssertionError("Sparse candidate gap must select DIRECT mode");
+        }
+
+        Path tempDir = null;
+        Scid5ChessDatabase db = null;
+        try {
+            tempDir = Files.createTempDirectory("jfxchess-scid5-buf-");
+            Path si5Path = tempDir.resolve("buf_test.si5");
+            db = new Scid5ChessDatabase();
+            db.createNew(si5Path.toString());
+
+            PgnReader reader = new PgnReader();
+
+            // Populate enough games so Phase 2 dense buffered reads and outlier handling exercise both paths.
+            for (int i = 0; i < 90; i++) {
+                String moves;
+                if (i % 3 == 0) {
+                    moves = "1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 1-0";
+                } else if (i % 3 == 1) {
+                    moves = "1. e4 c5 2. Nf3 d6 3. d4 cxd4 4. Nxd4 Nf6 1/2-1/2";
+                } else {
+                    moves = "1. Nf3 Nf6 2. Nc3 Nc6 3. Ng1 Ng8 0-1";
+                }
+                String pgn = "[Event \"BufTest\"]\n[White \"W" + i + "\"]\n[Black \"B" + i + "\"]\n"
+                        + "[Result \"*\"]\n\n" + moves + "\n";
+                db.appendGame(reader.readGame(pgn));
+            }
+
+            // Add a game with a piece-move variation sharing the mainline home-pawn signature.
+            String varPgn = "[Event \"VarTest\"]\n[White \"VarW\"]\n[Black \"VarB\"]\n[Result \"*\"]\n\n"
+                    + "1. d4 d5 2. Nf3 (2. Nc3 Nf6) 2... Nf6 *\n";
+            db.appendGame(reader.readGame(varPgn));
+
+            // Add a custom FEN start game.
+            String customFen = "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1";
+            String fenPgn = "[Event \"FenTest\"]\n[White \"FenW\"]\n[Black \"FenB\"]\n[Result \"*\"]\n"
+                    + "[SetUp \"1\"]\n[FEN \"" + customFen + "\"]\n\n1. e4 Kd7 *\n";
+            db.appendGame(reader.readGame(fenPgn));
+
+            // Replace game 0 with a longer game so its .sg5 blob moves out-of-order to EOF.
+            String replacedPgn = "[Event \"Replaced\"]\n[White \"RepW\"]\n[Black \"RepB\"]\n[Result \"1-0\"]\n\n"
+                    + "1. c4 e5 2. Nc3 Nf6 3. g3 d5 4. cxd5 Nxd5 5. Bg2 Nb6 6. Nf3 Nc6 7. O-O Be7 1-0\n";
+            db.replaceGame(reader.readGame(replacedPgn), db.getIndex().get(0));
+
+            // Delete game 1 so deleted entries are excluded.
+            db.deleteGame(db.getIndex().get(1));
+
+            // Reopen from disk to test Scid5Index long homePawnData round-trip.
+            db.close();
+            db = new Scid5ChessDatabase();
+            db.open(si5Path.toString());
+            db.scanGames();
+
+            // A. Initial position fast path: all 91 remaining games minus 1 custom FEN = 90 hits.
+            Board stdBoard = new Board(true);
+            SearchPattern initPat = buildExactPosPattern(stdBoard);
+            List<GameInfo> initHits = db.searchSnapshot(initPat, null);
+            if (initHits.size() != 90) {
+                throw new AssertionError("Expected 90 initial-position hits, got " + initHits.size());
+            }
+            assertAscendingGameNumbers(initHits);
+
+            // B. Zero-moved-pawn piece opening (1. Nf3 Nf6 2. Nc3 Nc6): exercises dense .sg5 buffered scan.
+            Board nf3Board = playMoves("1. Nf3 Nf6 2. Nc3 Nc6");
+            SearchPattern nf3Pat = buildExactPosPattern(nf3Board);
+            List<GameInfo> nf3Hits = db.searchSnapshot(nf3Pat, null);
+            assertMatchesReference(db, nf3Pat, nf3Hits, "1.Nf3 Nf6 2.Nc3 Nc6");
+
+            // C. Out-of-order replaced game position (1. c4 e5 2. Nc3 Nf6 3. g3).
+            Board repBoard = playMoves("1. c4 e5 2. Nc3 Nf6 3. g3");
+            SearchPattern repPat = buildExactPosPattern(repBoard);
+            List<GameInfo> repHits = db.searchSnapshot(repPat, null);
+            if (repHits.size() != 1 || !"RepW".equals(repHits.get(0).getWhite())) {
+                throw new AssertionError("Out-of-order replaced game must match exactly once");
+            }
+
+            // D. Variation-only position (1. d4 d5 2. Nc3 Nf6), including stale variationRating==0 fallback.
+            Board varBoard = playMoves("1. d4 d5 2. Nc3 Nf6");
+            SearchPattern varPat = buildExactPosPattern(varBoard);
+            List<GameInfo> varHits = db.searchSnapshot(varPat, null);
+            if (varHits.size() != 1 || !"VarW".equals(varHits.get(0).getWhite())) {
+                throw new AssertionError("Variation-only position must match VarW");
+            }
+            ((Scid5GameInfo) varHits.get(0)).setVariationRating(0);
+            List<GameInfo> fallbackHits = db.searchSnapshot(varPat, null);
+            if (fallbackHits.size() != 1 || !"VarW".equals(fallbackHits.get(0).getWhite())) {
+                throw new AssertionError("Stale variationRating==0 fallback must still match VarW");
+            }
+
+            // E. Custom FEN position.
+            Board fenBoard = new Board(customFen);
+            SearchPattern fenPat = buildExactPosPattern(fenBoard);
+            List<GameInfo> fenHits = db.searchSnapshot(fenPat, null);
+            if (fenHits.size() != 1 || !"FenW".equals(fenHits.get(0).getWhite())) {
+                throw new AssertionError("Custom FEN game must match FenW");
+            }
+
+            // F. Cancelled snapshot search must not mutate database.searchResults.
+            db.search(repPat);
+            int prevResultCount = db.getSearchResults().size();
+            ProgressListener alwaysCancel = new ProgressListener() {
+                @Override
+                public void onProgress(int percent) {
+                }
+
+                @Override
+                public boolean isCancelled() {
+                    return true;
+                }
+            };
+            db.searchSnapshot(nf3Pat, alwaysCancel);
+            if (db.getSearchResults().size() != prevResultCount) {
+                throw new AssertionError("searchSnapshot must not mutate database searchResults");
+            }
+
+            System.out.println("TEST: scid5 buffered two-phase search passed");
+        } catch (Exception e) {
+            throw new RuntimeException("scid5BufferedSearchTest failed", e);
+        } finally {
+            if (db != null) {
+                try {
+                    db.close();
+                } catch (IOException ignored) {
+                }
+            }
+            deleteDirQuietly(tempDir);
+        }
+    }
+
+    public void liveViewUiBehaviorTest() {
+        System.out.println("TEST: liveview UI controls, SCID5 gating, debounce, and sidebar pause");
+        Path tempDir = null;
+        ChessDatabase pgnDb = null;
+        ChessDatabase cbhDb = null;
+        ChessDatabase twoCbhDb = null;
+        Scid5ChessDatabase scidDb = null;
+        Workspace workspace = null;
+        try {
+            tempDir = Files.createTempDirectory("jfxchess-liveview-");
+
+            String sampleGamesPgn =
+                    "[Event \"LV\"]\n[White \"Sic1\"]\n[Black \"B1\"]\n[Result \"1-0\"]\n\n"
+                    + "1. e4 c5 2. Nf3 d6 1-0\n\n"
+                    + "[Event \"LV\"]\n[White \"Sic2\"]\n[Black \"B2\"]\n[Result \"0-1\"]\n\n"
+                    + "1. e4 c5 2. Nc3 Nc6 0-1\n\n"
+                    + "[Event \"LV\"]\n[White \"Open1\"]\n[Black \"B3\"]\n[Result \"1/2-1/2\"]\n\n"
+                    + "1. e4 e5 2. Nf3 Nc6 1/2-1/2\n\n"
+                    + "[Event \"LV\"]\n[White \"Queen1\"]\n[Black \"B4\"]\n[Result \"1-0\"]\n\n"
+                    + "1. d4 d5 2. c4 e6 1-0\n";
+
+            Path pgnPath = tempDir.resolve("lv.pgn");
+            Files.writeString(pgnPath, sampleGamesPgn, StandardCharsets.UTF_8);
+
+            pgnDb = ChessDatabase.openDatabase(pgnPath.toString());
+            pgnDb.scanGames();
+
+            Path cbhPath = tempDir.resolve("lv.cbh");
+            cbhDb = ChessDatabase.createDatabase(cbhPath.toString());
+            cbhDb.importGames(pgnDb, pgnDb.getIndex(), null);
+
+            Path twoCbhPath = tempDir.resolve("lv.2cbh");
+            twoCbhDb = ChessDatabase.createDatabase(twoCbhPath.toString());
+            twoCbhDb.importGames(pgnDb, pgnDb.getIndex(), null);
+
+            Path si5Path = tempDir.resolve("lv.si5");
+            scidDb = new Scid5ChessDatabase();
+            scidDb.createNew(si5Path.toString());
+            scidDb.importGames(pgnDb, pgnDb.getIndex(), null);
+
+            Model_JFXChess model = new Model_JFXChess();
+            Workspace ws = new Workspace();
+            model.setWorkspace(ws);
+            model.openGameInNewSession(model.getGame());
+            workspace = ws;
+            Controller_Pgn controllerPgn = new Controller_Pgn(model);
+
+            View_Database[] viewHolder = new View_Database[1];
+            SwingUtilities.invokeAndWait(() -> {
+                viewHolder[0] = new View_Database(model, ws, controllerPgn);
+            });
+            View_Database dbView = viewHolder[0];
+
+            // 1. No DB open: LiveView disabled with .si5 tooltip.
+            SwingUtilities.invokeAndWait(() -> {
+                JCheckBox chk = findCheckBoxByText(dbView, "LiveView");
+                if (chk == null) {
+                    throw new AssertionError("LiveView checkbox not found in View_Database");
+                }
+                if (chk.isEnabled() || chk.isSelected()) {
+                    throw new AssertionError("LiveView must be disabled and unchecked with no DB");
+                }
+                if (chk.getToolTipText() == null || !chk.getToolTipText().contains(".si5")) {
+                    throw new AssertionError("Tooltip must mention .si5 when no DB is open");
+                }
+            });
+
+            // 2. Non-SCID5 formats (PGN, CBH, 2CBH): LiveView disabled with .si5 tooltip.
+            for (ChessDatabase unsupported : List.of(pgnDb, cbhDb, twoCbhDb)) {
+                ChessDatabase targetDb = unsupported;
+                SwingUtilities.invokeAndWait(() -> {
+                    model.setActiveDatabase(targetDb);
+                    JCheckBox chk = findCheckBoxByText(dbView, "LiveView");
+                    if (chk.isEnabled() || chk.isSelected()) {
+                        throw new AssertionError("LiveView must be disabled for " + targetDb.getFilename());
+                    }
+                    String tip = chk.getToolTipText();
+                    if (tip == null || !tip.contains(".si5")) {
+                        throw new AssertionError("Unsupported DB tooltip must mention .si5");
+                    }
+                });
+            }
+
+            // 3. SCID5 DB: LiveView enabled, filters immediately on check and on board moves.
+            Scid5ChessDatabase activeScid = scidDb;
+            SwingUtilities.invokeAndWait(() -> {
+                model.setActiveDatabase(activeScid);
+                model.setDbSidebarState(SidebarState.EXPANDED);
+                JCheckBox chk = findCheckBoxByText(dbView, "LiveView");
+                if (!chk.isEnabled()) {
+                    throw new AssertionError("LiveView must be enabled for SCID5 database");
+                }
+                chk.doClick();
+                JButton btnSearch = findButtonByText(dbView, "Search");
+                if (btnSearch.isEnabled()) {
+                    throw new AssertionError("Manual Search button must be disabled while LiveView is active");
+                }
+            });
+
+            waitForRowCount(dbView, 4, 2000);
+
+            // Rapidly play 1. e4 then 1... c5 -> coalesces via debounce and filters to 2 Sicilian games.
+            GameSession session = workspace.getActiveSession();
+            SwingUtilities.invokeAndWait(() -> {
+                Board b = session.getCurrentBoard();
+                Move m1 = new Move("e2e4");
+                session.applyMove(m1);
+                Move m2 = new Move("c7c5");
+                session.applyMove(m2);
+            });
+            waitForRowCount(dbView, 2, 2000);
+
+            // Navigate back to 1. e4 -> 3 games match.
+            SwingUtilities.invokeAndWait(session::goToParent);
+            waitForRowCount(dbView, 3, 2000);
+
+            // Collapse sidebar: LiveView pauses, then resumes when expanded.
+            SwingUtilities.invokeAndWait(() -> {
+                model.setDbSidebarState(SidebarState.COLLAPSED);
+                session.seekToBeginning();
+                session.applyMove(new Move("d2d4"));
+            });
+            Thread.sleep(300);
+            int[] rowsWhileCollapsed = new int[1];
+            SwingUtilities.invokeAndWait(() -> rowsWhileCollapsed[0] = dbView.getRowCount());
+            if (rowsWhileCollapsed[0] != 3) {
+                throw new AssertionError("LiveView must not update while sidebar is collapsed");
+            }
+
+            SwingUtilities.invokeAndWait(() -> model.setDbSidebarState(SidebarState.EXPANDED));
+            waitForRowCount(dbView, 1, 2000);
+
+            // Unchecking LiveView restores all 4 rows and re-enables Search button.
+            SwingUtilities.invokeAndWait(() -> {
+                JCheckBox chk = findCheckBoxByText(dbView, "LiveView");
+                chk.doClick();
+                JButton btnSearch = findButtonByText(dbView, "Search");
+                if (!btnSearch.isEnabled()) {
+                    throw new AssertionError("Search button must re-enable when LiveView is unchecked");
+                }
+                if (dbView.getRowCount() != 4) {
+                    throw new AssertionError("Unchecking LiveView must restore full 4-game index");
+                }
+            });
+
+            // Re-enable LiveView, then switch to PGN DB -> auto-unchecks and disables.
+            ChessDatabase finalPgn = pgnDb;
+            SwingUtilities.invokeAndWait(() -> {
+                JCheckBox chk = findCheckBoxByText(dbView, "LiveView");
+                chk.doClick();
+                model.setActiveDatabase(finalPgn);
+                if (chk.isSelected() || chk.isEnabled()) {
+                    throw new AssertionError("Switching to PGN must uncheck and disable LiveView");
+                }
+            });
+
+            System.out.println("TEST: liveview UI behavior passed");
+        } catch (Exception e) {
+            throw new RuntimeException("liveViewUiBehaviorTest failed", e);
+        } finally {
+            if (workspace != null) {
+                for (GameSession s : new ArrayList<>(workspace.getSessions())) {
+                    s.close();
+                }
+            }
+            closeQuietly(pgnDb);
+            closeQuietly(cbhDb);
+            closeQuietly(twoCbhDb);
+            closeQuietly(scidDb);
+            deleteDirQuietly(tempDir);
+        }
+    }
+
+    private static SearchPattern buildExactPosPattern(Board board) {
+        SearchPattern pattern = new SearchPattern();
+        pattern.setSearchGameData(false);
+        pattern.setSearchPosition(true);
+        pattern.setSearchBoard(board.makeCopy());
+        int turn = (board.turn == CONSTANTS.WHITE)
+                ? SearchPattern.TURN_WHITE
+                : SearchPattern.TURN_BLACK;
+        pattern.setSearchTurn(turn);
+        return pattern;
+    }
+
+    private static Board playMoves(String pgnMoves) {
+        PgnReader reader = new PgnReader();
+        Game g = reader.readGame("[Event \"T\"]\n[Result \"*\"]\n\n" + pgnMoves + " *\n");
+        g.goToLeaf();
+        return g.getCurrentNode().getBoard().makeCopy();
+    }
+
+    private static void assertAscendingGameNumbers(List<GameInfo> hits) {
+        int prev = -1;
+        for (GameInfo g : hits) {
+            int num = ((Scid5GameInfo) g).getGameNumber();
+            if (num <= prev) {
+                throw new AssertionError("Hits not in ascending gameNumber order: " + prev + " -> " + num);
+            }
+            prev = num;
+        }
+    }
+
+    private static void assertMatchesReference(Scid5ChessDatabase db,
+                                               SearchPattern pattern,
+                                               List<GameInfo> actual,
+                                               String label) throws IOException {
+        List<UUID> expectedIds = new ArrayList<>();
+        for (GameInfo info : db.getIndex()) {
+            Game g = db.loadGame(info);
+            if (pattern.matchesPositionInGame(g)) {
+                expectedIds.add(info.getId());
+            }
+        }
+        List<UUID> actualIds = new ArrayList<>();
+        for (GameInfo info : actual) {
+            actualIds.add(info.getId());
+        }
+        if (!expectedIds.equals(actualIds)) {
+            throw new AssertionError("Snapshot hits mismatch for " + label
+                    + ": expected " + expectedIds.size() + ", got " + actualIds.size());
+        }
+        assertAscendingGameNumbers(actual);
+    }
+
+    private static void waitForRowCount(View_Database dbView, int expected, long timeoutMs)
+            throws Exception {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        int lastSeen = -1;
+        while (System.currentTimeMillis() < deadline) {
+            int[] holder = new int[1];
+            SwingUtilities.invokeAndWait(() -> holder[0] = dbView.getRowCount());
+            lastSeen = holder[0];
+            if (lastSeen == expected) {
+                return;
+            }
+            Thread.sleep(25);
+        }
+        throw new AssertionError("Timed out waiting for rowCount=" + expected + ", last=" + lastSeen);
+    }
+
+    private static void closeQuietly(ChessDatabase db) {
+        if (db != null) {
+            try {
+                db.close();
+            } catch (IOException ignored) {
+            }
+        }
+    }
+
+    private static void deleteDirQuietly(Path dir) {
+        if (dir == null) {
+            return;
+        }
+        try (var walk = Files.walk(dir)) {
+            walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+                try {
+                    Files.deleteIfExists(p);
+                } catch (IOException ignored) {
+                }
+            });
+        } catch (IOException ignored) {
+        }
     }
 }
 

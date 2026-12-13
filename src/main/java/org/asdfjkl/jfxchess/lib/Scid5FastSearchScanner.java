@@ -29,6 +29,11 @@ import java.nio.charset.StandardCharsets;
  */
 public class Scid5FastSearchScanner {
 
+    enum VariationMode {
+        SKIP_HISTORY,
+        TRACK_HISTORY
+    }
+
     private final int[] targetPieces = new int[64];
     private final int searchTurn;
     private final boolean searchPosition;
@@ -148,7 +153,9 @@ public class Scid5FastSearchScanner {
 
     public boolean scanGame(FileChannel channel, Scid5GameInfo info) {
         int length = info.getSg5Length();
-        if (length <= 0) return false;
+        if (length <= 0) {
+            return false;
+        }
         long offset = info.getSg5Offset();
 
         if (buffer.length < length) {
@@ -157,15 +164,40 @@ public class Scid5FastSearchScanner {
         ByteBuffer bb = ByteBuffer.wrap(buffer, 0, length);
         try {
             int read = channel.read(bb, offset);
-            if (read < length) return false;
+            if (read < length) {
+                return false;
+            }
         } catch (Exception e) {
             return false;
         }
 
-        return scan(buffer, 0, length);
+        VariationMode mode = (info.getVariationRating() == 0)
+                ? VariationMode.SKIP_HISTORY
+                : VariationMode.TRACK_HISTORY;
+        return scan(buffer, 0, length, mode);
+    }
+
+    boolean scanGame(Scid5BlockReader reader, Scid5GameInfo info) {
+        int length = info.getSg5Length();
+        if (length <= 0) {
+            return false;
+        }
+        if (!reader.readSlice(info.getSg5Offset(), length)) {
+            return false;
+        }
+
+        VariationMode mode = (info.getVariationRating() == 0)
+                ? VariationMode.SKIP_HISTORY
+                : VariationMode.TRACK_HISTORY;
+        return scan(reader.getData(), reader.getOffset(), reader.getLength(), mode);
     }
 
     public boolean scan(byte[] sg5, int offset, int dataSize) {
+        return scan(sg5, offset, dataSize, VariationMode.TRACK_HISTORY);
+    }
+
+    boolean scan(byte[] sg5, int offset, int dataSize, VariationMode mode) {
+        boolean trackHistory = (mode == VariationMode.TRACK_HISTORY);
         int pos = offset;
         int end = offset + dataSize;
 
@@ -211,7 +243,9 @@ public class Scid5FastSearchScanner {
         }
 
         int ply = 0;
-        posHistory[ply++].copyFrom(scidPos);
+        if (trackHistory) {
+            posHistory[ply++].copyFrom(scidPos);
+        }
         int varDepth = 0;
 
         // 3. Move stream
@@ -252,6 +286,10 @@ public class Scid5FastSearchScanner {
                 } else if (moveCode == 12) {
                     continue; // comment
                 } else if (moveCode == 13) {
+                    // Fallback if .si5 variationRating was stale/0 on a game with variations.
+                    if (!trackHistory) {
+                        return scan(sg5, offset, dataSize, VariationMode.TRACK_HISTORY);
+                    }
                     // Start Variation '('
                     if (varDepth < varStack.length) {
                         varStack[varDepth++] = ply;
@@ -343,7 +381,7 @@ public class Scid5FastSearchScanner {
                 }
             }
 
-            if (ply < posHistory.length) {
+            if (trackHistory && ply < posHistory.length) {
                 posHistory[ply++].copyFrom(scidPos);
             }
         }

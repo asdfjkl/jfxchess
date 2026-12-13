@@ -456,6 +456,23 @@ public class SearchPattern {
         return storedLineMatcher;
     }
 
+    // True when position search targets the exact standard starting board (white/any turn).
+    boolean isInitialPosTarget() {
+        if (!searchPosition || searchBoard == null) {
+            return false;
+        }
+        if (searchTurn == TURN_BLACK) {
+            return false;
+        }
+        if (signaturesDirty) {
+            computeSignatures();
+        }
+        if (targetWAny > 0 || targetBAny > 0) {
+            return false;
+        }
+        return searchBoard.isInitialPosition();
+    }
+
     private void computeSignatures() {
         targetHpSig = 0;
         targetHpMoved = 0;
@@ -541,11 +558,10 @@ public class SearchPattern {
             } else if (hpCount < targetHpMoved) {
                 return false;
             } else {
-                byte[] hpData = info.getHomePawnData();
+                long hpPacked = info.getHomePawnDataPacked();
                 int sig = 0;
                 for (int m = 0; m < targetHpMoved; m++) {
-                    int byteIdx = m / 2;
-                    int nibble = (m % 2 == 0) ? ((hpData[byteIdx] >> 4) & 0x0F) : (hpData[byteIdx] & 0x0F);
+                    int nibble = (int) ((hpPacked >>> ((15 - m) * 4)) & 0x0FL);
                     sig |= (1 << nibble);
                 }
                 if (sig != targetHpSig) {

@@ -94,6 +94,15 @@ public interface ChessDatabase {
 
     void search(SearchPattern pattern);
 
+    default boolean supportsLiveView() {
+        return false;
+    }
+
+    default List<GameInfo> searchSnapshot(SearchPattern pattern, ProgressListener listener) {
+        search(pattern, listener);
+        return getSearchResults();
+    }
+
     void addListener(ChessDatabaseListener listener);
 
     void removeListener(ChessDatabaseListener listener);

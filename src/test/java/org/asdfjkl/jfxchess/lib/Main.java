@@ -116,6 +116,7 @@ public class Main {
                 selectedTests.put("gameTabLayoutRestoreTest", cases::gameTabLayoutRestoreTest);
                 selectedTests.put("databaseSequentialNavigationTest", cases::databaseSequentialNavigationTest);
                 selectedTests.put("databasePositionSearchTest", SearchPositionTest::runAll);
+                selectedTests.put("liveViewUiBehaviorTest", cases::liveViewUiBehaviorTest);
                 selectedTests.put("bookSanDisplayTest", cases::bookSanDisplayTest);
                 selectedTests.put("highDpiScaleSplitTest", cases::highDpiScaleSplitTest);
                 selectedTests.put("wdlRendererTest", cases::wdlRendererTest);
@@ -130,6 +131,7 @@ public class Main {
                 selectedTests.put("scid5RoundTripEncodeDecodeTest", cases::scid5RoundTripEncodeDecodeTest);
                 selectedTests.put("scid5WriteOperationsTest", cases::scid5WriteOperationsTest);
                 selectedTests.put("scid5SearchTest", cases::scid5SearchTest);
+                selectedTests.put("scid5BufferedSearchTest", cases::scid5BufferedSearchTest);
                 selectedTests.put("databaseImportGamesTest", cases::databaseImportGamesTest);
             }
 
@@ -251,6 +253,12 @@ public class Main {
         } else if ("splash-asset-packaging-test".equals(firstArg)) {
             new TestCases().splashAssetPackagingTest();
             System.exit(0);
+        } else if ("scid5-buffered-search-test".equals(firstArg)) {
+            new TestCases().scid5BufferedSearchTest();
+            System.exit(0);
+        } else if ("liveview-ui-behavior-test".equals(firstArg)) {
+            new TestCases().liveViewUiBehaviorTest();
+            System.exit(0);
         } else {
             boolean printOutput = true;
             if (args.length > 1 && "noout".equals(args[1])) {
@@ -311,6 +319,7 @@ public class Main {
         tests.put("scid5RoundTripEncodeDecodeTest", cases::scid5RoundTripEncodeDecodeTest);
         tests.put("scid5WriteOperationsTest", cases::scid5WriteOperationsTest);
         tests.put("scid5SearchTest", cases::scid5SearchTest);
+        tests.put("scid5BufferedSearchTest", cases::scid5BufferedSearchTest);
 
         // Session tests
         tests.put("workspaceSessionIsolationTest", cases::workspaceSessionIsolationTest);
@@ -324,6 +333,7 @@ public class Main {
         tests.put("gameTabLayoutRestoreTest", cases::gameTabLayoutRestoreTest);
         tests.put("databaseSequentialNavigationTest", cases::databaseSequentialNavigationTest);
         tests.put("databasePositionSearchTest", SearchPositionTest::runAll);
+        tests.put("liveViewUiBehaviorTest", cases::liveViewUiBehaviorTest);
         tests.put("bookSanDisplayTest", cases::bookSanDisplayTest);
         tests.put("highDpiScaleSplitTest", cases::highDpiScaleSplitTest);
         tests.put("wdlRendererTest", cases::wdlRendererTest);
