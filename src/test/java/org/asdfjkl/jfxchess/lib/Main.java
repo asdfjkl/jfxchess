@@ -123,6 +123,7 @@ public class Main {
                 selectedTests.put("bookViewLayoutTest", cases::bookViewLayoutTest);
                 selectedTests.put("tabBarScalingAndIconTest", cases::tabBarScalingAndIconTest);
                 selectedTests.put("splashAssetPackagingTest", cases::splashAssetPackagingTest);
+                selectedTests.put("fileChooserDoubleClickTest", cases::fileChooserDoubleClickTest);
             }
 
             if (runAll || runScid) {
@@ -259,6 +260,9 @@ public class Main {
         } else if ("liveview-ui-behavior-test".equals(firstArg)) {
             new TestCases().liveViewUiBehaviorTest();
             System.exit(0);
+        } else if ("file-chooser-double-click-test".equals(firstArg)) {
+            new TestCases().fileChooserDoubleClickTest();
+            System.exit(0);
         } else {
             boolean printOutput = true;
             if (args.length > 1 && "noout".equals(args[1])) {
@@ -340,6 +344,7 @@ public class Main {
         tests.put("bookViewLayoutTest", cases::bookViewLayoutTest);
         tests.put("tabBarScalingAndIconTest", cases::tabBarScalingAndIconTest);
         tests.put("splashAssetPackagingTest", cases::splashAssetPackagingTest);
+        tests.put("fileChooserDoubleClickTest", cases::fileChooserDoubleClickTest);
 
         // CBH / 2CBH tests
         tests.put("syntheticCbhStandardAndFeaturesTest", TestCbhSupport::syntheticCbhStandardAndFeaturesTest);

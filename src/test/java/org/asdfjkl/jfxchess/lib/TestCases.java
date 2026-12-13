@@ -32,6 +32,7 @@ import org.asdfjkl.jfxchess.gui.DialogSave;
 import org.asdfjkl.jfxchess.gui.Engine;
 import org.asdfjkl.jfxchess.gui.ExpandableRightSidebarHost;
 import org.asdfjkl.jfxchess.gui.ExtPolyglotTableModel;
+import org.asdfjkl.jfxchess.gui.FileChooserFactory;
 import org.asdfjkl.jfxchess.gui.GameSession;
 import org.asdfjkl.jfxchess.gui.HighDPIHelper;
 import org.asdfjkl.jfxchess.gui.Model_JFXChess;
@@ -50,10 +51,14 @@ import org.asdfjkl.jfxchess.gui.Workspace;
 
 import javax.imageio.ImageIO;
 import javax.swing.AbstractButton;
+import javax.swing.Action;
+import javax.swing.DefaultCellEditor;
 import javax.swing.Icon;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
+import javax.swing.JFileChooser;
 import javax.swing.JLabel;
+import javax.swing.JList;
 import javax.swing.JMenu;
 import javax.swing.JMenuBar;
 import javax.swing.JMenuItem;
@@ -61,6 +66,7 @@ import javax.swing.JPanel;
 import javax.swing.JPopupMenu;
 import javax.swing.JSeparator;
 import javax.swing.JTable;
+import javax.swing.JTextField;
 import javax.swing.JToggleButton;
 import javax.swing.JToolBar;
 import javax.swing.LookAndFeel;
@@ -68,6 +74,7 @@ import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
 import javax.swing.UIManager;
 import javax.swing.plaf.FontUIResource;
+import javax.swing.table.TableCellEditor;
 import javax.swing.table.TableCellRenderer;
 import javax.swing.table.TableColumn;
 import java.awt.BorderLayout;
@@ -77,6 +84,9 @@ import java.awt.Container;
 import java.awt.Dimension;
 import java.awt.Font;
 import java.awt.Graphics2D;
+import java.awt.Rectangle;
+import java.awt.event.ActionEvent;
+import java.awt.event.MouseEvent;
 import java.awt.image.BufferedImage;
 import java.io.*;
 import java.net.URL;
@@ -5504,6 +5514,217 @@ public class TestCases {
             } catch (IOException ignored) {
             }
         }
+    }
+
+    public void fileChooserDoubleClickTest() {
+        System.out.println("TEST: fileChooserDoubleClickTest");
+        LookAndFeel originalLaf = UIManager.getLookAndFeel();
+        Path tempRoot = null;
+        try {
+            tempRoot = Files.createTempDirectory("jfxchess_fc_test_");
+            Path subFolder = Files.createDirectory(tempRoot.resolve("sub_folder"));
+            Files.writeString(tempRoot.resolve("sample.pgn"), "[Event \"T\"]\n\n*\n", StandardCharsets.UTF_8);
+
+            String[] lafs = {
+                Model_JFXChess.THEME_FLATLAF_INTELLIJ,
+                Model_JFXChess.THEME_METAL,
+                Model_JFXChess.THEME_NIMBUS
+            };
+
+            for (String laf : lafs) {
+                verifyFileChooserForLaf(laf, tempRoot, subFolder);
+            }
+        } catch (Exception e) {
+            throw new AssertionError("fileChooserDoubleClickTest failed: " + e.getMessage(), e);
+        } finally {
+            deleteDirQuietly(tempRoot);
+            if (originalLaf != null) {
+                try {
+                    SwingUtilities.invokeAndWait(() -> {
+                        try {
+                            UIManager.setLookAndFeel(originalLaf);
+                        } catch (Exception ignored) {
+                        }
+                    });
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    }
+
+    private void verifyFileChooserForLaf(String lafClass, Path tempRoot, Path subFolder) throws Exception {
+        JFileChooser[] chooserHolder = new JFileChooser[1];
+        SwingUtilities.invokeAndWait(() -> {
+            try {
+                UIManager.setLookAndFeel(lafClass);
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+            JFileChooser chooser = FileChooserFactory.create(tempRoot.toFile());
+            chooser.setSize(640, 480);
+            layoutRecursively(chooser);
+            chooserHolder[0] = chooser;
+        });
+
+        JFileChooser chooser = chooserHolder[0];
+        JList<?> fileList = findFileList(chooser);
+        if (fileList == null) {
+            throw new AssertionError("Could not find file JList for LaF: " + lafClass);
+        }
+
+        int folderIdx = waitForFolderIndex(fileList, subFolder.getFileName().toString(), 3000L);
+        if (folderIdx < 0) {
+            throw new AssertionError("Folder not loaded into JFileChooser list for LaF: " + lafClass);
+        }
+
+        SwingUtilities.invokeAndWait(() -> {
+            if (UIManager.getBoolean("FileChooser.readOnly")) {
+                throw new AssertionError("FileChooser.readOnly must remain false for LaF: " + lafClass);
+            }
+
+            Action newFolderAction = chooser.getActionMap().get("New Folder");
+            if (newFolderAction == null || !newFolderAction.isEnabled()) {
+                throw new AssertionError("New Folder action must remain enabled for LaF: " + lafClass);
+            }
+
+            layoutRecursively(chooser);
+            fileList.setSelectedIndex(folderIdx);
+            Rectangle bounds = fileList.getCellBounds(folderIdx, folderIdx);
+            int cx = (bounds != null) ? bounds.x + Math.max(1, bounds.width / 4) : 10;
+            int cy = (bounds != null) ? bounds.y + Math.max(1, bounds.height / 2) : 10;
+
+            MouseEvent single1 = new MouseEvent(
+                    fileList, MouseEvent.MOUSE_CLICKED, System.currentTimeMillis(),
+                    0, cx, cy, 1, false, MouseEvent.BUTTON1);
+            MouseEvent single2 = new MouseEvent(
+                    fileList, MouseEvent.MOUSE_CLICKED, System.currentTimeMillis() + 600,
+                    0, cx, cy, 1, false, MouseEvent.BUTTON1);
+            fileList.dispatchEvent(single1);
+            fileList.dispatchEvent(single2);
+
+            if (hasTextFieldChild(fileList)) {
+                throw new AssertionError("Single-click triggered inline rename in List view for LaF: " + lafClass);
+            }
+
+            MouseEvent doubleClick = new MouseEvent(
+                    fileList, MouseEvent.MOUSE_CLICKED, System.currentTimeMillis() + 700,
+                    0, cx, cy, 2, false, MouseEvent.BUTTON1);
+            fileList.dispatchEvent(doubleClick);
+
+            try {
+                Path current = chooser.getCurrentDirectory().toPath().toRealPath();
+                if (!current.equals(subFolder.toRealPath())) {
+                    throw new AssertionError("Double-click failed to enter folder for LaF: " + lafClass
+                            + " (current=" + current + ")");
+                }
+            } catch (IOException ex) {
+                throw new RuntimeException(ex);
+            }
+
+            Action detailsAction = chooser.getActionMap().get("viewTypeDetails");
+            if (detailsAction == null) {
+                throw new AssertionError("viewTypeDetails action missing for LaF: " + lafClass);
+            }
+            detailsAction.actionPerformed(new ActionEvent(chooser, ActionEvent.ACTION_PERFORMED, "viewTypeDetails"));
+            layoutRecursively(chooser);
+
+            JTable detailsTable = findFileTable(chooser);
+            if (detailsTable == null) {
+                throw new AssertionError("Details JTable not found for LaF: " + lafClass);
+            }
+
+            TableCellEditor editor = detailsTable.getColumnModel().getColumn(0).getCellEditor();
+            if (!(editor instanceof DefaultCellEditor defaultEditor)) {
+                throw new AssertionError("Expected DefaultCellEditor on column 0 for LaF: " + lafClass);
+            }
+
+            if (defaultEditor.getClickCountToStart() != Integer.MAX_VALUE) {
+                throw new AssertionError("Expected clickCountToStart=MAX_VALUE for LaF: " + lafClass);
+            }
+
+            MouseEvent tableDblClick = new MouseEvent(
+                    detailsTable, MouseEvent.MOUSE_PRESSED, System.currentTimeMillis(),
+                    0, 5, 5, 2, false, MouseEvent.BUTTON1);
+            if (editor.isCellEditable(tableDblClick)) {
+                throw new AssertionError("Mouse double-click must not start table editing for LaF: " + lafClass);
+            }
+
+            if (!editor.isCellEditable(null)) {
+                throw new AssertionError("Programmatic New Folder editing must remain allowed for LaF: " + lafClass);
+            }
+        });
+    }
+
+    private static void layoutRecursively(Component component) {
+        if (!(component instanceof Container container)) {
+            return;
+        }
+        container.doLayout();
+        for (Component child : container.getComponents()) {
+            layoutRecursively(child);
+        }
+    }
+
+    private static JList<?> findFileList(Component root) {
+        if (root instanceof JList<?> list && Boolean.TRUE.equals(list.getClientProperty("List.isFileList"))) {
+            return list;
+        }
+        if (!(root instanceof Container container)) {
+            return null;
+        }
+        for (Component child : container.getComponents()) {
+            JList<?> found = findFileList(child);
+            if (found != null) {
+                return found;
+            }
+        }
+        return null;
+    }
+
+    private static JTable findFileTable(Component root) {
+        if (root instanceof JTable table && Boolean.TRUE.equals(table.getClientProperty("Table.isFileList"))) {
+            return table;
+        }
+        if (!(root instanceof Container container)) {
+            return null;
+        }
+        for (Component child : container.getComponents()) {
+            JTable found = findFileTable(child);
+            if (found != null) {
+                return found;
+            }
+        }
+        return null;
+    }
+
+    private static boolean hasTextFieldChild(Container container) {
+        for (Component child : container.getComponents()) {
+            if (child instanceof JTextField) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int waitForFolderIndex(JList<?> list, String folderName, long timeoutMs) throws Exception {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < deadline) {
+            int[] idxHolder = { -1 };
+            SwingUtilities.invokeAndWait(() -> {
+                for (int i = 0; i < list.getModel().getSize(); i++) {
+                    Object elem = list.getModel().getElementAt(i);
+                    if (elem instanceof File f && folderName.equals(f.getName())) {
+                        idxHolder[0] = i;
+                        break;
+                    }
+                }
+            });
+            if (idxHolder[0] >= 0) {
+                return idxHolder[0];
+            }
+            Thread.sleep(25);
+        }
+        return -1;
     }
 
     private static void deleteDirQuietly(Path dir) {
