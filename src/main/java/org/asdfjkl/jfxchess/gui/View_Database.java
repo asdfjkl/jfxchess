@@ -18,6 +18,7 @@
 
 package org.asdfjkl.jfxchess.gui;
 
+import org.asdfjkl.jfxchess.lib.Board;
 import org.asdfjkl.jfxchess.lib.ChessDatabase;
 import org.asdfjkl.jfxchess.lib.ChessDatabaseEvent;
 import org.asdfjkl.jfxchess.lib.GameInfo;
@@ -35,6 +36,7 @@ import java.beans.PropertyChangeEvent;
 import java.beans.PropertyChangeListener;
 import java.io.File;
 import java.nio.file.Path;
+import java.text.NumberFormat;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -44,11 +46,28 @@ import java.util.UUID;
 // Docked right-hand database browser panel hosting the game list and actions.
 public class View_Database extends JPanel {
 
+    private enum TriggerMode {
+        DEBOUNCED,
+        IMMEDIATE
+    }
+
     private static final String TITLE_DEFAULT = "Database";
     private static final String TITLE_PREFIX = "Database - ";
     private static final String READ_ONLY_SUFFIX = " [Read-Only]";
     private static final String ACTION_OPEN_GAME = "openSelectedGame";
     private static final String COLLAPSE_GLYPH = "\u00D7";
+    private static final String LIVE_VIEW_LABEL = "LiveView";
+    private static final String TIP_LIVE_VIEW_NO_DB = "Open a SCID5 (.si5) database to use LiveView.";
+    private static final String TIP_LIVE_VIEW_UNSUPPORTED =
+            "LiveView is only supported for SCID5 (.si5) databases.";
+    private static final String TIP_LIVE_VIEW_ENABLED =
+            "Automatically filter games containing the active board position.";
+    private static final String STATUS_FILTERING = " (Filtering...)";
+    private static final String PROP_ACTIVE_DB_CHANGED = "activeDatabaseChanged";
+    private static final String PROP_PGN_SOURCE_CHANGED = "pgnSourceChanged";
+    private static final String PROP_NODE_CHANGED = "currentGameNodeChanged";
+    private static final int LIVE_VIEW_DEBOUNCE_MS = 180;
+    private static final int MAX_SYNC_SCAN_ROWS = 50_000;
     private static final int BORDER_PX = 1;
     private static final int HEADER_PAD_V = 4;
     private static final int HEADER_PAD_H = 8;
@@ -73,11 +92,18 @@ public class View_Database extends JPanel {
     private final JButton btnReset;
     private final JButton btnDelete;
     private final JButton btnOpen;
+    private final JCheckBox chkLiveView;
+    private final JPanel liveViewWrapper;
+    private final LiveViewCoordinator liveCoordinator;
+    private final Timer liveDebounceTimer;
 
     private ChessDatabase database;
     private GameSession observedSession;
     private SearchPattern pattern = new SearchPattern();
     private boolean suppressSelectionSync = false;
+    private boolean liveSearchInFlight = false;
+    private String lastLivePosKey = null;
+    private long lastLiveDbRev = -1L;
 
     private final PropertyChangeListener sessionListener = this::onSessionChanged;
 
@@ -110,6 +136,13 @@ public class View_Database extends JPanel {
         this.btnReset = new JButton("Reset Search");
         this.btnDelete = new JButton("Delete");
         this.btnOpen = new JButton("Open");
+        this.chkLiveView = new JCheckBox(LIVE_VIEW_LABEL);
+        this.liveViewWrapper = new JPanel(new BorderLayout());
+        this.liveViewWrapper.setOpaque(false);
+        this.liveViewWrapper.add(this.chkLiveView, BorderLayout.CENTER);
+        this.liveCoordinator = new LiveViewCoordinator();
+        this.liveDebounceTimer = new Timer(LIVE_VIEW_DEBOUNCE_MS, e -> dispatchLiveSearch());
+        this.liveDebounceTimer.setRepeats(false);
         this.buttonBar = createButtonBar();
 
         configureTable();
@@ -176,13 +209,23 @@ public class View_Database extends JPanel {
     }
 
     public void setDatabase(ChessDatabase newDatabase) {
+        stopLiveView();
         this.database = newDatabase;
         this.pattern = new SearchPattern();
+
+        if (newDatabase == null || !newDatabase.supportsLiveView()) {
+            chkLiveView.setSelected(false);
+        }
 
         titleLabel.setText(formatDatabaseTitle(newDatabase));
         reloadTableRows();
         updateButtonsState();
-        syncSelection(observedSession);
+
+        if (chkLiveView.isSelected() && isLiveViewRunnable()) {
+            scheduleLiveSearch(TriggerMode.IMMEDIATE);
+        } else {
+            syncSelection(observedSession);
+        }
     }
 
     public void syncSelection(GameSession session) {
@@ -254,11 +297,20 @@ public class View_Database extends JPanel {
     }
 
     private JPanel createButtonBar() {
-        JPanel bar = new JPanel(new WrapFlowLayout(FlowLayout.LEFT, BTN_GAP, BTN_GAP));
-        bar.add(btnSearch);
-        bar.add(btnReset);
-        bar.add(btnDelete);
-        bar.add(btnOpen);
+        JPanel leftControls = new JPanel(new WrapFlowLayout(FlowLayout.LEFT, BTN_GAP, BTN_GAP));
+        leftControls.setOpaque(false);
+        leftControls.add(btnSearch);
+        leftControls.add(btnReset);
+        leftControls.add(btnDelete);
+        leftControls.add(liveViewWrapper);
+
+        JPanel rightControls = new JPanel(new FlowLayout(FlowLayout.RIGHT, BTN_GAP, BTN_GAP));
+        rightControls.setOpaque(false);
+        rightControls.add(btnOpen);
+
+        JPanel bar = new JPanel(new BorderLayout());
+        bar.add(leftControls, BorderLayout.CENTER);
+        bar.add(rightControls, BorderLayout.EAST);
         return bar;
     }
 
@@ -309,6 +361,7 @@ public class View_Database extends JPanel {
         btnDelete.addActionListener(e -> deleteSelectedGames());
         btnReset.addActionListener(e -> resetSearch());
         btnSearch.addActionListener(e -> onBtnSearch());
+        chkLiveView.addActionListener(e -> onLiveViewToggled());
     }
 
     private void openSelectedGames() {
@@ -450,15 +503,176 @@ public class View_Database extends JPanel {
         boolean hasDb = (database != null);
         boolean readOnly = (hasDb && database.isReadOnly());
         boolean searchActive = (hasDb && database.isSearchActive());
+        boolean supportsLive = (hasDb && database.supportsLiveView());
 
-        btnSearch.setEnabled(hasDb);
-        btnReset.setEnabled(searchActive);
+        if (!supportsLive && chkLiveView.isSelected()) {
+            chkLiveView.setSelected(false);
+            stopLiveView();
+        }
+
+        boolean liveActive = (supportsLive && chkLiveView.isSelected());
+
+        chkLiveView.setEnabled(supportsLive);
+        String liveTip;
+        if (!hasDb) {
+            liveTip = TIP_LIVE_VIEW_NO_DB;
+        } else if (!supportsLive) {
+            liveTip = TIP_LIVE_VIEW_UNSUPPORTED;
+        } else {
+            liveTip = TIP_LIVE_VIEW_ENABLED;
+        }
+        chkLiveView.setToolTipText(liveTip);
+        liveViewWrapper.setToolTipText(liveTip);
+
+        btnSearch.setEnabled(hasDb && !liveActive);
+        btnReset.setEnabled(searchActive && !liveActive);
         btnDelete.setEnabled(hasDb && !readOnly);
         btnOpen.setEnabled(hasDb && table.getSelectedRow() != -1);
     }
 
+    private void onLiveViewToggled() {
+        if (chkLiveView.isSelected()) {
+            if (database == null || !database.supportsLiveView()) {
+                chkLiveView.setSelected(false);
+                updateButtonsState();
+                return;
+            }
+            lastLivePosKey = null;
+            lastLiveDbRev = -1L;
+            updateButtonsState();
+            scheduleLiveSearch(TriggerMode.IMMEDIATE);
+            return;
+        }
+
+        stopLiveView();
+        titleLabel.setText(formatDatabaseTitle(database));
+        reloadTableRows();
+        updateButtonsState();
+        syncSelection(observedSession);
+    }
+
+    private void stopLiveView() {
+        liveDebounceTimer.stop();
+        liveCoordinator.cancel();
+        liveSearchInFlight = false;
+        lastLivePosKey = null;
+        lastLiveDbRev = -1L;
+    }
+
+    private boolean isSidebarExpanded() {
+        if (model == null) {
+            return true;
+        }
+        return model.getDbSidebarState() == SidebarState.EXPANDED;
+    }
+
+    private boolean isLiveViewRunnable() {
+        return chkLiveView.isSelected()
+                && database != null
+                && database.isOpen()
+                && database.supportsLiveView()
+                && isSidebarExpanded();
+    }
+
+    private void scheduleLiveSearch(TriggerMode mode) {
+        if (!isLiveViewRunnable()) {
+            return;
+        }
+
+        Board currentBoard = (observedSession != null) ? observedSession.getCurrentBoard() : null;
+        if (currentBoard == null) {
+            return;
+        }
+
+        String posKey = buildPositionKey(currentBoard);
+        long dbRev = database.getRevision();
+        if (posKey.equals(lastLivePosKey) && dbRev == lastLiveDbRev && !liveSearchInFlight) {
+            return;
+        }
+
+        // Cancel obsolete work immediately when position changes rapidly.
+        liveCoordinator.cancel();
+        liveSearchInFlight = false;
+
+        if (mode == TriggerMode.IMMEDIATE) {
+            liveDebounceTimer.stop();
+            dispatchLiveSearch();
+        } else {
+            liveDebounceTimer.restart();
+        }
+    }
+
+    private void dispatchLiveSearch() {
+        if (!isLiveViewRunnable()) {
+            return;
+        }
+
+        Board currentBoard = (observedSession != null) ? observedSession.getCurrentBoard() : null;
+        if (currentBoard == null) {
+            return;
+        }
+
+        String posKey = buildPositionKey(currentBoard);
+        long dbRev = database.getRevision();
+        if (posKey.equals(lastLivePosKey) && dbRev == lastLiveDbRev && !liveSearchInFlight) {
+            return;
+        }
+
+        liveSearchInFlight = true;
+        titleLabel.setText(formatDatabaseTitle(database) + STATUS_FILTERING);
+        liveCoordinator.submit(database, currentBoard.makeCopy(), dbRev, posKey, this::onLiveViewResult);
+    }
+
+    private void onLiveViewResult(LiveViewCoordinator.LiveViewResult result) {
+        if (!isLiveViewRunnable()) {
+            return;
+        }
+        if (result.generation() != liveCoordinator.getGeneration()) {
+            return;
+        }
+        if (database == null || result.dbRevision() != database.getRevision()) {
+            return;
+        }
+
+        liveSearchInFlight = false;
+        lastLivePosKey = result.positionKey();
+        lastLiveDbRev = result.dbRevision();
+        tableModel.setDataDirect(result.games());
+        titleLabel.setText(formatLiveTitle(database, result.games().size()));
+        updateButtonsState();
+
+        if (tableModel.getRowCount() <= MAX_SYNC_SCAN_ROWS) {
+            syncSelection(observedSession);
+        } else {
+            table.clearSelection();
+        }
+    }
+
+    private static String buildPositionKey(Board board) {
+        String fen = board.fen();
+        int firstSpace = fen.indexOf(' ');
+        if (firstSpace < 0) {
+            return fen;
+        }
+        int secondSpace = fen.indexOf(' ', firstSpace + 1);
+        if (secondSpace < 0) {
+            return fen;
+        }
+        return fen.substring(0, secondSpace);
+    }
+
+    private static String formatLiveTitle(ChessDatabase db, int count) {
+        String base = formatDatabaseTitle(db);
+        String formattedCount = NumberFormat.getIntegerInstance().format(count);
+        String unit = (count == 1) ? " game)" : " games)";
+        return base + " (" + formattedCount + unit;
+    }
+
     private void onModelChanged(PropertyChangeEvent evt) {
-        if (!"activeDatabaseChanged".equals(evt.getPropertyName())) {
+        String prop = evt.getPropertyName();
+        boolean isDbChanged = PROP_ACTIVE_DB_CHANGED.equals(prop);
+        boolean isSidebarChanged = Model_JFXChess.PROP_DB_SIDEBAR_STATE.equals(prop);
+        if (!isDbChanged && !isSidebarChanged) {
             return;
         }
 
@@ -467,7 +681,17 @@ public class View_Database extends JPanel {
             return;
         }
 
-        setDatabase(model.getActiveDatabase());
+        if (isDbChanged) {
+            setDatabase(model.getActiveDatabase());
+            return;
+        }
+
+        if (model.getDbSidebarState() == SidebarState.COLLAPSED) {
+            stopLiveView();
+            titleLabel.setText(formatDatabaseTitle(database));
+        } else if (chkLiveView.isSelected() && isLiveViewRunnable()) {
+            scheduleLiveSearch(TriggerMode.IMMEDIATE);
+        }
     }
 
     private void onWorkspaceChanged(PropertyChangeEvent evt) {
@@ -489,6 +713,14 @@ public class View_Database extends JPanel {
 
     private void onDatabaseChanged(ChessDatabaseEvent event) {
         if (event == null || event.getDatabase() != database) {
+            return;
+        }
+
+        if (chkLiveView.isSelected() && isLiveViewRunnable()) {
+            lastLivePosKey = null;
+            lastLiveDbRev = -1L;
+            updateButtonsState();
+            scheduleLiveSearch(TriggerMode.IMMEDIATE);
             return;
         }
 
@@ -520,30 +752,37 @@ public class View_Database extends JPanel {
             observedSession.addPropertyChangeListener(sessionListener);
         }
 
-        if (!suppressSelectionSync) {
+        if (chkLiveView.isSelected() && isLiveViewRunnable()) {
+            scheduleLiveSearch(TriggerMode.DEBOUNCED);
+        }
+
+        if (!suppressSelectionSync && (!chkLiveView.isSelected() || tableModel.getRowCount() <= MAX_SYNC_SCAN_ROWS)) {
             syncSelection(observedSession);
         }
     }
 
     private void onSessionChanged(PropertyChangeEvent evt) {
-        if (!"pgnSourceChanged".equals(evt.getPropertyName())) {
-            return;
-        }
-
-        if (suppressSelectionSync) {
+        String prop = evt.getPropertyName();
+        boolean isSource = PROP_PGN_SOURCE_CHANGED.equals(prop);
+        boolean isPos = PROP_NODE_CHANGED.equals(prop) || GameSession.PROP_GAME_CHANGED.equals(prop);
+        if (!isSource && !isPos) {
             return;
         }
 
         if (!SwingUtilities.isEventDispatchThread()) {
-            SwingUtilities.invokeLater(() -> {
-                if (!suppressSelectionSync) {
-                    syncSelection(observedSession);
-                }
-            });
+            SwingUtilities.invokeLater(() -> onSessionChanged(evt));
             return;
         }
 
-        syncSelection(observedSession);
+        if (isPos && chkLiveView.isSelected() && isLiveViewRunnable()) {
+            scheduleLiveSearch(TriggerMode.DEBOUNCED);
+        }
+
+        if (isSource && !suppressSelectionSync) {
+            if (!chkLiveView.isSelected() || tableModel.getRowCount() <= MAX_SYNC_SCAN_ROWS) {
+                syncSelection(observedSession);
+            }
+        }
     }
 
     private Window resolveOwnerWindow() {
@@ -805,6 +1044,12 @@ public class View_Database extends JPanel {
 
         void setData(List<GameInfo> newEntries) {
             this.games = newEntries != null ? new ArrayList<>(newEntries) : new ArrayList<>();
+            fireTableDataChanged();
+        }
+
+        // Adopt an owned snapshot list directly without copying millions of references on EDT.
+        void setDataDirect(List<GameInfo> ownedEntries) {
+            this.games = (ownedEntries != null) ? ownedEntries : new ArrayList<>();
             fireTableDataChanged();
         }
     }

@@ -66,10 +66,12 @@ public class Scid5GameInfo extends GameInfo {
         return String.valueOf(elo);
     }
 
+    private static final int HOME_PAWN_BYTES = 8;
+
     private int storedLineCode = 0;
     private int finalMatSig = 0;
     private int homePawnCount = 0;
-    private byte[] homePawnData = null;
+    private long homePawnDataPacked = 0L;
     private int ecoCode = 0;
 
     private int commentRating = 0;
@@ -435,11 +437,41 @@ public class Scid5GameInfo extends GameInfo {
     }
 
     public byte[] getHomePawnData() {
-        return (homePawnData != null) ? homePawnData : new byte[8];
+        return unpackHpData(homePawnDataPacked);
     }
 
     public void setHomePawnData(byte[] homePawnData) {
-        this.homePawnData = homePawnData;
+        this.homePawnDataPacked = packHpData(homePawnData);
+    }
+
+    // Packed 16-nibble home-pawn departure sequence (nibble 0 at bits 60..63).
+    public long getHomePawnDataPacked() {
+        return homePawnDataPacked;
+    }
+
+    public void setHomePawnDataPacked(long packed) {
+        this.homePawnDataPacked = packed;
+    }
+
+    public static long packHpData(byte[] hpData) {
+        if (hpData == null) {
+            return 0L;
+        }
+
+        long packed = 0L;
+        int len = Math.min(hpData.length, HOME_PAWN_BYTES);
+        for (int i = 0; i < len; i++) {
+            packed |= ((long) (hpData[i] & 0xFF)) << ((7 - i) * 8);
+        }
+        return packed;
+    }
+
+    public static byte[] unpackHpData(long packed) {
+        byte[] hpData = new byte[HOME_PAWN_BYTES];
+        for (int i = 0; i < HOME_PAWN_BYTES; i++) {
+            hpData[i] = (byte) ((packed >>> ((7 - i) * 8)) & 0xFFL);
+        }
+        return hpData;
     }
 
     public int getEcoCode() {
