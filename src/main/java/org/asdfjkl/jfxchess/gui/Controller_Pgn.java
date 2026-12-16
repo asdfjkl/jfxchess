@@ -18,10 +18,13 @@
 
 package org.asdfjkl.jfxchess.gui;
 
+import org.asdfjkl.jfxchess.lib.BookBuildOptions;
+import org.asdfjkl.jfxchess.lib.BookBuildResult;
 import org.asdfjkl.jfxchess.lib.ChessDatabase;
 import org.asdfjkl.jfxchess.lib.Game;
 import org.asdfjkl.jfxchess.lib.GameInfo;
 import org.asdfjkl.jfxchess.lib.PgnReader;
+import org.asdfjkl.jfxchess.lib.PolyglotExtBuilder;
 
 import javax.swing.*;
 import javax.swing.filechooser.FileNameExtensionFilter;
@@ -37,6 +40,8 @@ import java.util.UUID;
 public class Controller_Pgn {
 
     private static final String EXPORT_DIALOG_TITLE = "Export Games";
+    private static final String BOOK_DIALOG_TITLE = "Create Opening Book";
+    private static final String DEFAULT_BOOK_FILENAME = "book.bin";
     private static final int EXPORT_OPT_SELECTION = 0;
     private static final int EXPORT_OPT_COMPLETE_DB = 1;
     private static final String[] EXPORT_SCOPE_OPTIONS = {
@@ -305,6 +310,186 @@ public class Controller_Pgn {
         try {
             exportWorker.execute();
             dlgProgress.setVisible(true);
+        } finally {
+            model.setShortcutsEnabled(true);
+        }
+    }
+
+    public void createOpeningBook(List<GameInfo> selectedGames) {
+        ChessDatabase sourceDatabase = getCurrentDatabase();
+        if (sourceDatabase == null || !sourceDatabase.isOpen()) {
+            infoDialog("There is no database open to create an opening book from.", BOOK_DIALOG_TITLE);
+            return;
+        }
+
+        List<GameInfo> gamesForBook = resolveBookGames(sourceDatabase, selectedGames);
+        if (gamesForBook == null) {
+            return;
+        }
+
+        String targetFilename = chooseBookFile();
+        if (targetFilename == null) {
+            return;
+        }
+
+        Path targetPath = Path.of(targetFilename);
+        if (Files.exists(targetPath)) {
+            int overwrite = confirmDialog(
+                    "File already exists. Overwrite?",
+                    "Confirm Overwrite",
+                    JOptionPane.YES_NO_OPTION
+            );
+            if (overwrite != JOptionPane.YES_OPTION) {
+                return;
+            }
+        }
+
+        BookBuildOptions options = queryBookOptions();
+        if (options == null) {
+            return;
+        }
+
+        ChessCreateBookWorker bookWorker = new ChessCreateBookWorker(
+                sourceDatabase,
+                gamesForBook,
+                targetPath,
+                options,
+                model.mainFrameRef,
+                this::showBookSummary
+        );
+        DialogProgress dlgProgress = new DialogProgress(model.mainFrameRef, bookWorker, "Creating Opening Book");
+        model.setShortcutsEnabled(false);
+        try {
+            bookWorker.execute();
+            dlgProgress.setVisible(true);
+        } finally {
+            model.setShortcutsEnabled(true);
+        }
+    }
+
+    private List<GameInfo> resolveBookGames(ChessDatabase sourceDatabase, List<GameInfo> selectedGames) {
+        List<GameInfo> allGames = sourceDatabase.getIndex();
+        if (allGames == null || allGames.isEmpty()) {
+            infoDialog("The open database contains no games.", BOOK_DIALOG_TITLE);
+            return null;
+        }
+
+        if (selectedGames == null || selectedGames.isEmpty()) {
+            int res = confirmDialog(
+                    "No games are selected. Use all games from the database (" + allGames.size() + ")?",
+                    BOOK_DIALOG_TITLE,
+                    JOptionPane.OK_CANCEL_OPTION
+            );
+            if (res != JOptionPane.OK_OPTION) {
+                return null;
+            }
+            return new ArrayList<>(allGames);
+        }
+
+        JRadioButton rbSelected = new JRadioButton(
+                "Use selected games (" + selectedGames.size() + ")", true
+        );
+        JRadioButton rbAll = new JRadioButton(
+                "Use all games from database (" + allGames.size() + ")"
+        );
+        ButtonGroup group = new ButtonGroup();
+        group.add(rbSelected);
+        group.add(rbAll);
+
+        JPanel panel = new JPanel();
+        panel.setLayout(new BoxLayout(panel, BoxLayout.Y_AXIS));
+        panel.add(new JLabel("Choose games to include in the opening book:"));
+        panel.add(Box.createVerticalStrut(6));
+        panel.add(rbSelected);
+        panel.add(rbAll);
+
+        int res = confirmObjectDialog(panel, BOOK_DIALOG_TITLE, JOptionPane.OK_CANCEL_OPTION);
+        if (res != JOptionPane.OK_OPTION) {
+            return null;
+        }
+        if (rbSelected.isSelected()) {
+            return new ArrayList<>(selectedGames);
+        }
+        return new ArrayList<>(allGames);
+    }
+
+    private String chooseBookFile() {
+        JFileChooser chooser = FileChooserFactory.create(model.getLastSaveDirPath());
+        FileNameExtensionFilter binFilter = new FileNameExtensionFilter(
+                "Extended Polyglot Book (*.bin)", "bin"
+        );
+        chooser.setFileFilter(binFilter);
+        chooser.setAcceptAllFileFilterUsed(false);
+        chooser.setSelectedFile(new File(chooser.getCurrentDirectory(), DEFAULT_BOOK_FILENAME));
+
+        int result;
+        model.setShortcutsEnabled(false);
+        try {
+            result = chooser.showSaveDialog(model.mainFrameRef);
+        } finally {
+            model.setShortcutsEnabled(true);
+        }
+        if (result != JFileChooser.APPROVE_OPTION) {
+            return null;
+        }
+
+        File selectedFile = chooser.getSelectedFile();
+        if (selectedFile == null) {
+            return null;
+        }
+
+        model.setLastSaveDirPath(chooser.getCurrentDirectory());
+        return PolyglotExtBuilder.normalizeBinPath(selectedFile.getAbsolutePath());
+    }
+
+    private BookBuildOptions queryBookOptions() {
+        DialogCreateBook dialog = new DialogCreateBook(model.mainFrameRef);
+        model.setShortcutsEnabled(false);
+        try {
+            dialog.setVisible(true);
+        } finally {
+            model.setShortcutsEnabled(true);
+        }
+        if (!dialog.isConfirmed()) {
+            return null;
+        }
+        return dialog.getOptions();
+    }
+
+    private void showBookSummary(BookBuildResult result) {
+        SwingUtilities.invokeLater(() -> {
+            String message = "Opening book created.\n"
+                    + "Games processed: " + result.getGamesProcessed() + "\n"
+                    + "Positions: " + result.getPositionsWritten() + "\n"
+                    + "Move entries: " + result.getEntriesWritten();
+            infoDialog(message, BOOK_DIALOG_TITLE);
+        });
+    }
+
+    private void infoDialog(String message, String title) {
+        model.setShortcutsEnabled(false);
+        try {
+            JOptionPane.showMessageDialog(
+                    model.mainFrameRef,
+                    message,
+                    title,
+                    JOptionPane.INFORMATION_MESSAGE
+            );
+        } finally {
+            model.setShortcutsEnabled(true);
+        }
+    }
+
+    private int confirmObjectDialog(Object content, String title, int optionType) {
+        model.setShortcutsEnabled(false);
+        try {
+            return JOptionPane.showConfirmDialog(
+                    model.mainFrameRef,
+                    content,
+                    title,
+                    optionType,
+                    JOptionPane.QUESTION_MESSAGE
+            );
         } finally {
             model.setShortcutsEnabled(true);
         }

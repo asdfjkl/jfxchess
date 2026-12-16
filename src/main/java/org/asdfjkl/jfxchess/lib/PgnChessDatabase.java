@@ -173,6 +173,49 @@ public class PgnChessDatabase implements ChessDatabase {
         }
     }
 
+    // Reuse one lexer and reader across the batch to avoid per-game file opens.
+    @Override
+    public void forEachGame(List<GameInfo> games,
+                            GameVisitor visitor,
+                            ProgressListener listener) throws IOException {
+        Objects.requireNonNull(games, "games");
+        Objects.requireNonNull(visitor, "visitor");
+        if (path == null) {
+            throw new IOException("PGN database is not open");
+        }
+        int total = games.size();
+        if (total == 0) {
+            if (listener != null) {
+                listener.onProgress(100);
+            }
+            return;
+        }
+
+        PgnReader reader = new PgnReader();
+        int lastPct = -1;
+        try (PgnByteLexer lexer = new PgnByteLexer(path.toFile())) {
+            for (int i = 0; i < total; i++) {
+                if (listener != null && listener.isCancelled()) {
+                    return;
+                }
+                GameInfo info = games.get(i);
+                PgnGameInfo pgnInfo = (info instanceof PgnGameInfo pgn) ? pgn : findPgnGameInfo(info);
+                if (pgnInfo == null) {
+                    throw new IllegalArgumentException("Game not found in database: " + info.getId());
+                }
+                lexer.seek(pgnInfo.getOffset());
+                visitor.visit(info, reader.readGame(lexer));
+                if (listener != null) {
+                    int pct = (int) (((long) (i + 1) * 100) / total);
+                    if (pct != lastPct) {
+                        lastPct = pct;
+                        listener.onProgress(pct);
+                    }
+                }
+            }
+        }
+    }
+
     @Override
     public GameInfo appendGame(Game game) throws IOException {
         Objects.requireNonNull(game, "game");

@@ -314,6 +314,67 @@ public class Scid5ChessDatabase implements ChessDatabase {
         return Scid5MoveDecoder.decode(blob, 0, length, scidInfo);
     }
 
+    // Reuse one .sg5 file handle and scratch buffer across the batch.
+    @Override
+    public void forEachGame(List<GameInfo> games,
+                            GameVisitor visitor,
+                            ProgressListener listener) throws IOException {
+        Objects.requireNonNull(games, "games");
+        Objects.requireNonNull(visitor, "visitor");
+        if (!open) {
+            throw new IOException("SCID5 database is not open");
+        }
+        int total = games.size();
+        if (total == 0) {
+            if (listener != null) {
+                listener.onProgress(100);
+            }
+            return;
+        }
+        if (sg5Path == null || !Files.exists(sg5Path)) {
+            throw new IOException("SCID5 game data file (.sg5) not found: " + sg5Path);
+        }
+
+        byte[] scratch = new byte[4096];
+        int lastPct = -1;
+        try (RandomAccessFile raf = new RandomAccessFile(sg5Path.toFile(), "r")) {
+            for (int i = 0; i < total; i++) {
+                if (listener != null && listener.isCancelled()) {
+                    return;
+                }
+                GameInfo info = games.get(i);
+                Scid5GameInfo scidInfo = (info instanceof Scid5GameInfo sgi)
+                        ? sgi
+                        : findEntryById(info.getId());
+                if (scidInfo == null) {
+                    throw new IOException("Game not found in database: " + info.getId());
+                }
+
+                Game game;
+                if (scidInfo.isModified() && scidInfo.getModifiedGame() != null) {
+                    game = scidInfo.getModifiedGame();
+                } else {
+                    int length = scidInfo.getSg5Length();
+                    if (length > scratch.length) {
+                        scratch = new byte[length];
+                    }
+                    raf.seek(scidInfo.getSg5Offset());
+                    raf.readFully(scratch, 0, length);
+                    game = Scid5MoveDecoder.decode(scratch, 0, length, scidInfo);
+                }
+
+                visitor.visit(info, game);
+                if (listener != null) {
+                    int pct = (int) (((long) (i + 1) * 100) / total);
+                    if (pct != lastPct) {
+                        lastPct = pct;
+                        listener.onProgress(pct);
+                    }
+                }
+            }
+        }
+    }
+
     private Scid5GameInfo findEntryById(UUID id) {
         if (id == null) return null;
         for (Scid5GameInfo entry : allEntries) {

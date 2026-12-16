@@ -28,6 +28,7 @@ import org.asdfjkl.jfxchess.gui.Controller_Board;
 import org.asdfjkl.jfxchess.gui.Controller_Engine;
 import org.asdfjkl.jfxchess.gui.Controller_Pgn;
 import org.asdfjkl.jfxchess.gui.Controller_UI;
+import org.asdfjkl.jfxchess.gui.DialogCreateBook;
 import org.asdfjkl.jfxchess.gui.DialogSave;
 import org.asdfjkl.jfxchess.gui.Engine;
 import org.asdfjkl.jfxchess.gui.ExpandableRightSidebarHost;
@@ -5895,6 +5896,299 @@ public class TestCases {
                 }
             });
         } catch (IOException ignored) {
+        }
+    }
+
+    private static void assertTrue(boolean condition, String message) {
+        if (!condition) {
+            throw new AssertionError(message);
+        }
+    }
+
+    public void polyglotExtBookBuilderTest() {
+        System.out.println("Testing extended Polyglot opening book creation...");
+
+        // 1. Filename normalization
+        assertTrue("foo.bin".equals(PolyglotExtBuilder.normalizeBinPath("foo.bin")),
+                "Existing .bin suffix must not be duplicated");
+        assertTrue("foo.BIN".equals(PolyglotExtBuilder.normalizeBinPath("foo.BIN")),
+                "Uppercase .BIN suffix must be preserved");
+        assertTrue("foo.bin".equals(PolyglotExtBuilder.normalizeBinPath("foo")),
+                "Missing .bin suffix must be appended");
+        assertTrue("foo.txt.bin".equals(PolyglotExtBuilder.normalizeBinPath("foo.txt")),
+                "Non-.bin suffix must get .bin appended");
+
+        Path tempDir = null;
+        try {
+            tempDir = Files.createTempDirectory("jfxchess-book-builder-test-");
+
+            // 6 games:
+            //   G1: 1. e4 e5 (1... c5 variation ignored) 2. Nf3 Nc6 3. Bb5 a6 4. Ba4 Nf6 5. O-O Be7 1-0, W=2600, B=2200
+            //   G2: 1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 4. O-O Nf6 5. d3 O-O 0-1, W=2400, B=2000
+            //   G3: 1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 1/2-1/2, W=2500, B=0 (missing BlackElo)
+            //   G4: 1. e4 e5 2. Nf3 Nc6 *, W=2700, B=2300 (unknown result -> must not change W/D/L %)
+            //   G5: 1. d4 d5 2. c4 e6 1-0, W=2300, B=2100
+            //   G6: 1. c4 e5 0-1, W=2100, B=2200
+            String pgn =
+                    "[Event \"T1\"]\n[White \"W1\"]\n[Black \"B1\"]\n[Result \"1-0\"]\n"
+                    + "[WhiteElo \"2600\"]\n[BlackElo \"2200\"]\n\n"
+                    + "1. e4 e5 (1... c5 2. Nf3) 2. Nf3 Nc6 3. Bb5 a6 4. Ba4 Nf6 5. O-O Be7 1-0\n\n"
+                    + "[Event \"T2\"]\n[White \"W2\"]\n[Black \"B2\"]\n[Result \"0-1\"]\n"
+                    + "[WhiteElo \"2400\"]\n[BlackElo \"2000\"]\n\n"
+                    + "1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 4. O-O Nf6 5. d3 O-O 0-1\n\n"
+                    + "[Event \"T3\"]\n[White \"W3\"]\n[Black \"B3\"]\n[Result \"1/2-1/2\"]\n"
+                    + "[WhiteElo \"2500\"]\n\n"
+                    + "1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 1/2-1/2\n\n"
+                    + "[Event \"T4\"]\n[White \"W4\"]\n[Black \"B4\"]\n[Result \"*\"]\n"
+                    + "[WhiteElo \"2700\"]\n[BlackElo \"2300\"]\n\n"
+                    + "1. e4 e5 2. Nf3 Nc6 *\n\n"
+                    + "[Event \"T5\"]\n[White \"W5\"]\n[Black \"B5\"]\n[Result \"1-0\"]\n"
+                    + "[WhiteElo \"2300\"]\n[BlackElo \"2100\"]\n\n"
+                    + "1. d4 d5 2. c4 e6 1-0\n\n"
+                    + "[Event \"T6\"]\n[White \"W6\"]\n[Black \"B6\"]\n[Result \"0-1\"]\n"
+                    + "[WhiteElo \"2100\"]\n[BlackElo \"2200\"]\n\n"
+                    + "1. c4 e5 0-1\n\n";
+
+            Path pgnPath = tempDir.resolve("games.pgn");
+            Files.writeString(pgnPath, pgn);
+
+            PgnChessDatabase pgnDb = new PgnChessDatabase();
+            pgnDb.open(pgnPath.toString());
+            pgnDb.scanGames();
+
+            // 2. Full book build (no filters)
+            Path fullBookPath = tempDir.resolve("full.bin");
+            BookBuildOptions fullOpts = new BookBuildOptions(
+                    BookBuildOptions.DepthMode.FULL,
+                    BookBuildOptions.DEFAULT_MAX_PLIES,
+                    BookBuildOptions.CountFilterMode.DISABLED,
+                    1,
+                    BookBuildOptions.PercentFilterMode.DISABLED,
+                    1
+            );
+            BookBuildResult fullRes = PolyglotExtBuilder.build(
+                    pgnDb, pgnDb.getIndex(), fullBookPath, fullOpts, null
+            );
+            assertTrue(!fullRes.isCancelled(), "Full build should complete");
+            assertTrue(fullRes.getGamesProcessed() == 6, "Should process 6 games");
+
+            byte[] rawFull = Files.readAllBytes(fullBookPath);
+            assertTrue(rawFull.length > 0 && (rawFull.length % PolyglotExtBuilder.ENTRY_SIZE_BYTES) == 0,
+                    "Book byte length must be positive multiple of 18");
+
+            // Verify unsigned ascending key sort in binary file
+            long prevKey = 0L;
+            int numEntries = rawFull.length / PolyglotExtBuilder.ENTRY_SIZE_BYTES;
+            for (int i = 0; i < numEntries; i++) {
+                long key = java.nio.ByteBuffer.wrap(rawFull, i * 18, 8).getLong();
+                if (i > 0) {
+                    assertTrue(Long.compareUnsigned(prevKey, key) <= 0,
+                            "Entries must be sorted by unsigned Zobrist key");
+                }
+                prevKey = key;
+            }
+
+            // Round-trip via PolyglotExt
+            PolyglotExt book = new PolyglotExt();
+            book.loadBook(fullBookPath.toFile());
+
+            Board start = new Board(true);
+            ArrayList<PolyglotExtEntry> startEntries = book.findEntries(start);
+            assertTrue(startEntries.size() == 3, "Startpos must have 3 moves (e4, d4, c4)");
+
+            // e4: count=4, W=1, D=1, L=1 (G4 '*' excluded from resultCount=3) -> 33/34/33; avgElo=(2600+2400+2500+2700)/4=2550
+            PolyglotExtEntry e4Entry = startEntries.get(0);
+            assertTrue("e2e4".equals(e4Entry.getMove()), "Top start move should be e2e4");
+            assertTrue(e4Entry.getPosCount() == 4, "e4 count must be 4");
+            assertTrue(e4Entry.getWins() == 33 && e4Entry.getLosses() == 33 && e4Entry.getDraws() == 34,
+                    "e4 W/D/L must be 33/34/33 (ignoring '*' game), got "
+                            + e4Entry.getWins() + "/" + e4Entry.getDraws() + "/" + e4Entry.getLosses());
+            assertTrue(e4Entry.getAvgELO() == 2550, "e4 White avgElo must be 2550, got " + e4Entry.getAvgELO());
+
+            // After 1. e4 -> only 1... e5 (variation 1... c5 ignored!)
+            // BlackElo: G1=2200, G2=2000, G3=missing(ignored), G4=2300 -> avg=(2200+2000+2300)/3=2166
+            Board afterE4 = start.makeCopy();
+            afterE4.apply(new Move("e2e4"));
+            ArrayList<PolyglotExtEntry> afterE4Entries = book.findEntries(afterE4);
+            assertTrue(afterE4Entries.size() == 1, "Variation 1... c5 must be ignored");
+            PolyglotExtEntry e5Entry = afterE4Entries.get(0);
+            assertTrue("e7e5".equals(e5Entry.getMove()), "Reply to e4 must be e7e5");
+            assertTrue(e5Entry.getPosCount() == 4, "e5 count must be 4");
+            assertTrue(e5Entry.getAvgELO() == 2166,
+                    "e5 Black avgElo must use BlackElo (2166), got " + e5Entry.getAvgELO());
+
+            // Verify white & black castling round-trip (G2: 4. O-O and 5... O-O)
+            Board beforeWhiteCastle = new Board(true);
+            for (String uci : new String[]{"e2e4", "e7e5", "g1f3", "b8c6", "f1c4", "f8c5"}) {
+                beforeWhiteCastle.apply(new Move(uci));
+            }
+            ArrayList<PolyglotExtEntry> wCastleEntries = book.findEntries(beforeWhiteCastle);
+            assertTrue(wCastleEntries.size() == 1
+                    && "e1g1".equals(wCastleEntries.get(0).getMove())
+                    && "O-O".equals(wCastleEntries.get(0).getSan()),
+                    "White kingside castle must round-trip as e1g1 / O-O");
+
+            Board beforeBlackCastle = beforeWhiteCastle.makeCopy();
+            for (String uci : new String[]{"e1g1", "g8f6", "d2d3"}) {
+                beforeBlackCastle.apply(new Move(uci));
+            }
+            ArrayList<PolyglotExtEntry> bCastleEntries = book.findEntries(beforeBlackCastle);
+            assertTrue(bCastleEntries.size() == 1
+                    && "e8g8".equals(bCastleEntries.get(0).getMove())
+                    && "O-O".equals(bCastleEntries.get(0).getSan()),
+                    "Black kingside castle must round-trip as e8g8 / O-O");
+
+            // 3. Fixed ply limit (N=2): ply 1 and 2 included, ply 3 excluded
+            Path ply2Path = tempDir.resolve("ply2.bin");
+            BookBuildOptions ply2Opts = new BookBuildOptions(
+                    BookBuildOptions.DepthMode.FIXED_PLIES,
+                    2,
+                    BookBuildOptions.CountFilterMode.DISABLED,
+                    1,
+                    BookBuildOptions.PercentFilterMode.DISABLED,
+                    1
+            );
+            PolyglotExtBuilder.build(pgnDb, pgnDb.getIndex(), ply2Path, ply2Opts, null);
+            PolyglotExt ply2Book = new PolyglotExt();
+            ply2Book.loadBook(ply2Path.toFile());
+            Board afterE4E5 = afterE4.makeCopy();
+            afterE4E5.apply(new Move("e7e5"));
+            assertTrue(ply2Book.findEntries(afterE4).size() == 1, "Ply 2 move must be included when N=2");
+            assertTrue(ply2Book.findEntries(afterE4E5).isEmpty(), "Ply 3 move must be excluded when N=2");
+
+            // 4. Count filter (<= 1 excluded): startpos keeps only e4 (4), drops d4 (1) and c4 (1)
+            Path countPath = tempDir.resolve("count.bin");
+            BookBuildOptions countOpts = new BookBuildOptions(
+                    BookBuildOptions.DepthMode.FULL,
+                    24,
+                    BookBuildOptions.CountFilterMode.EXCLUDE_AT_MOST,
+                    1,
+                    BookBuildOptions.PercentFilterMode.DISABLED,
+                    5
+            );
+            PolyglotExtBuilder.build(pgnDb, pgnDb.getIndex(), countPath, countOpts, null);
+            PolyglotExt countBook = new PolyglotExt();
+            countBook.loadBook(countPath.toFile());
+            ArrayList<PolyglotExtEntry> countStart = countBook.findEntries(start);
+            assertTrue(countStart.size() == 1 && "e2e4".equals(countStart.get(0).getMove()),
+                    "Count filter <=1 must keep only e4 at startpos");
+
+            // 5. Percent filter (<= 20% excluded): startpos total=6, d4=16.6% and c4=16.6% excluded, e4=66.6% kept
+            Path pctPath = tempDir.resolve("pct.bin");
+            BookBuildOptions pctOpts = new BookBuildOptions(
+                    BookBuildOptions.DepthMode.FULL,
+                    24,
+                    BookBuildOptions.CountFilterMode.DISABLED,
+                    1,
+                    BookBuildOptions.PercentFilterMode.EXCLUDE_AT_MOST,
+                    20
+            );
+            PolyglotExtBuilder.build(pgnDb, pgnDb.getIndex(), pctPath, pctOpts, null);
+            PolyglotExt pctBook = new PolyglotExt();
+            pctBook.loadBook(pctPath.toFile());
+            ArrayList<PolyglotExtEntry> pctStart = pctBook.findEntries(start);
+            assertTrue(pctStart.size() == 1 && "e2e4".equals(pctStart.get(0).getMove()),
+                    "Percent filter <=20% must keep only e4 at startpos");
+
+            // 6. SCID5 database batch streaming parity
+            Path scidPath = tempDir.resolve("games.si5");
+            Scid5ChessDatabase scidDb = new Scid5ChessDatabase();
+            scidDb.createNew(scidPath.toString());
+            for (GameInfo info : pgnDb.getIndex()) {
+                scidDb.appendGame(pgnDb.loadGame(info));
+            }
+            Path scidBookPath = tempDir.resolve("scid.bin");
+            PolyglotExtBuilder.build(scidDb, scidDb.getIndex(), scidBookPath, fullOpts, null);
+            byte[] rawScid = Files.readAllBytes(scidBookPath);
+            assertTrue(java.util.Arrays.equals(rawFull, rawScid),
+                    "SCID5 and PGN databases must produce byte-identical opening books");
+            scidDb.close();
+
+            // 7. Cancellation leaves no output file
+            Path cancelPath = tempDir.resolve("cancelled.bin");
+            BookBuildResult cancelRes = PolyglotExtBuilder.build(
+                    pgnDb,
+                    pgnDb.getIndex(),
+                    cancelPath,
+                    fullOpts,
+                    new ProgressListener() {
+                        @Override
+                        public void onProgress(int percent) {
+                        }
+
+                        @Override
+                        public boolean isCancelled() {
+                            return true;
+                        }
+                    }
+            );
+            assertTrue(cancelRes.isCancelled(), "Cancelled build must report CANCELLED status");
+            assertTrue(!Files.exists(cancelPath), "Cancelled build must not leave output file");
+
+            pgnDb.close();
+
+            // 8. GUI defaults & menu placement check
+            SwingUtilities.invokeAndWait(() -> {
+                DialogCreateBook dlg = new DialogCreateBook(null);
+                BookBuildOptions defaults = dlg.getOptions();
+                assertTrue(defaults.getDepthMode() == BookBuildOptions.DepthMode.FIXED_PLIES,
+                        "Default depth mode must be FIXED_PLIES");
+                assertTrue(defaults.getMaxPlies() == 24,
+                        "Default max plies must be 24");
+                assertTrue(defaults.getCountFilterMode() == BookBuildOptions.CountFilterMode.EXCLUDE_AT_MOST,
+                        "Min count checkbox must be checked by default");
+                assertTrue(defaults.getMinMoveCount() == 100,
+                        "Default min move count must be 100");
+                assertTrue(defaults.getPercentFilterMode() == BookBuildOptions.PercentFilterMode.DISABLED,
+                        "Min percent checkbox must be unchecked by default");
+                assertTrue(defaults.getMinMovePercent() == 5,
+                        "Default min percent must be 5");
+                dlg.dispose();
+
+                Model_JFXChess model = new Model_JFXChess();
+                model.setWorkspace(new Workspace());
+                View_MainFrame frame = new View_MainFrame(model);
+                try {
+                    JMenuBar bar = frame.getJMenuBar();
+                    JMenu dbMenu = null;
+                    for (int i = 0; i < bar.getMenuCount(); i++) {
+                        JMenu m = bar.getMenu(i);
+                        if (m != null && "Database".equals(m.getText())) {
+                            dbMenu = m;
+                            break;
+                        }
+                    }
+                    assertTrue(dbMenu != null, "Database menu must exist");
+                    int exportIdx = -1;
+                    int createBookIdx = -1;
+                    JMenuItem createBookItem = null;
+                    for (int i = 0; i < dbMenu.getMenuComponentCount(); i++) {
+                        Component c = dbMenu.getMenuComponent(i);
+                        if (c instanceof JMenuItem mi) {
+                            if ("Export Games...".equals(mi.getText())) {
+                                exportIdx = i;
+                            } else if ("Create Opening Book...".equals(mi.getText())) {
+                                createBookIdx = i;
+                                createBookItem = mi;
+                            }
+                        }
+                    }
+                    assertTrue(exportIdx >= 0 && createBookIdx == exportIdx + 2,
+                            "Create Opening Book... must be below Export Games... separated by a divider");
+                    assertTrue(dbMenu.getMenuComponent(exportIdx + 1) instanceof JSeparator,
+                            "Separator must appear between Export Games... and Create Opening Book...");
+                    assertTrue(createBookItem != null && createBookItem.isEnabled(),
+                            "Create Opening Book... must stay enabled when no database is open");
+                } finally {
+                    frame.dispose();
+                }
+            });
+
+            System.out.println("polyglotExtBookBuilderTest PASSED.");
+        } catch (Exception e) {
+            throw new AssertionError("polyglotExtBookBuilderTest failed: " + e.getMessage(), e);
+        } finally {
+            deleteDirQuietly(tempDir);
         }
     }
 }
