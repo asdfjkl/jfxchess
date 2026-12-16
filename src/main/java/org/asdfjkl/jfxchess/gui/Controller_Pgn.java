@@ -36,6 +36,15 @@ import java.util.UUID;
 
 public class Controller_Pgn {
 
+    private static final String EXPORT_DIALOG_TITLE = "Export Games";
+    private static final int EXPORT_OPT_SELECTION = 0;
+    private static final int EXPORT_OPT_COMPLETE_DB = 1;
+    private static final String[] EXPORT_SCOPE_OPTIONS = {
+            "Export Selection",
+            "Complete Database",
+            "Cancel"
+    };
+
     private final PgnReader reader;
     private final Model_JFXChess model;
 
@@ -252,7 +261,7 @@ public class Controller_Pgn {
         if (gamesToExport.isEmpty()) {
             JOptionPane.showMessageDialog(model.mainFrameRef,
                     "No games to export.",
-                    "Export Games",
+                    EXPORT_DIALOG_TITLE,
                     JOptionPane.INFORMATION_MESSAGE);
             return;
         }
@@ -301,21 +310,33 @@ public class Controller_Pgn {
         }
     }
 
+    // Resolve games to export: selection vs. full database, ignoring any active search filter.
     private List<GameInfo> resolveExportGames(ChessDatabase sourceDatabase, List<GameInfo> selectedGames) {
-        if (selectedGames != null && !selectedGames.isEmpty()) {
+        if (selectedGames == null || selectedGames.isEmpty()) {
+            int result = confirmDialog(
+                    "No games selected. Export complete database?",
+                    EXPORT_DIALOG_TITLE,
+                    JOptionPane.YES_NO_OPTION
+            );
+            if (result != JOptionPane.YES_OPTION) {
+                return null;
+            }
+            return sourceDatabase.getIndex();
+        }
+
+        String selectionLabel = selectedGames.size() == 1
+                ? "1 game selected."
+                : selectedGames.size() + " games selected.";
+        String message = selectionLabel + " Export selection or complete database?";
+
+        int choice = optionDialog(message, EXPORT_DIALOG_TITLE, EXPORT_SCOPE_OPTIONS);
+        if (choice == EXPORT_OPT_SELECTION) {
             return new ArrayList<>(selectedGames);
         }
-
-        boolean searchActive = sourceDatabase.isSearchActive();
-        String message = searchActive
-                ? "No game selected. Export current search results?"
-                : "No game selected. Export all games from database?";
-        int result = confirmDialog(message, "Export Games", JOptionPane.YES_NO_OPTION);
-        if (result != JOptionPane.YES_OPTION) {
-            return null;
+        if (choice == EXPORT_OPT_COMPLETE_DB) {
+            return sourceDatabase.getIndex();
         }
-
-        return searchActive ? sourceDatabase.getSearchResults() : sourceDatabase.getIndex();
+        return null;
     }
 
     private String chooseExportFilename() {
@@ -369,6 +390,24 @@ public class Controller_Pgn {
         model.setShortcutsEnabled(false);
         try {
             return JOptionPane.showConfirmDialog(model.mainFrameRef, message, title, optionType);
+        } finally {
+            model.setShortcutsEnabled(true);
+        }
+    }
+
+    private int optionDialog(String message, String title, Object[] options) {
+        model.setShortcutsEnabled(false);
+        try {
+            return JOptionPane.showOptionDialog(
+                    model.mainFrameRef,
+                    message,
+                    title,
+                    JOptionPane.YES_NO_CANCEL_OPTION,
+                    JOptionPane.QUESTION_MESSAGE,
+                    null,
+                    options,
+                    options[0]
+            );
         } finally {
             model.setShortcutsEnabled(true);
         }

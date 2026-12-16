@@ -56,12 +56,14 @@ import javax.swing.DefaultCellEditor;
 import javax.swing.Icon;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
+import javax.swing.JDialog;
 import javax.swing.JFileChooser;
 import javax.swing.JLabel;
 import javax.swing.JList;
 import javax.swing.JMenu;
 import javax.swing.JMenuBar;
 import javax.swing.JMenuItem;
+import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JPopupMenu;
 import javax.swing.JSeparator;
@@ -85,6 +87,7 @@ import java.awt.Dimension;
 import java.awt.Font;
 import java.awt.Graphics2D;
 import java.awt.Rectangle;
+import java.awt.Window;
 import java.awt.event.ActionEvent;
 import java.awt.event.MouseEvent;
 import java.awt.image.BufferedImage;
@@ -4949,6 +4952,11 @@ public class TestCases {
             verifyBatchDelete(cbhOut, 4, new int[]{0, 3}, List.of("Beta", "Gamma"));
             verifyBatchDelete(twoCbhOut, 4, new int[]{1, 2}, List.of("Alpha", "Delta"));
 
+            // 6. Verify export prompt scope resolution (selection vs. complete DB, ignoring search filters).
+            if (frame != null) {
+                verifyExportPromptFlows(controllerPgn, db);
+            }
+
             System.out.println("TEST: database export and multi-select passed");
         } catch (Exception e) {
             throw new RuntimeException("databaseExportAndMultiSelectTest failed", e);
@@ -4977,6 +4985,154 @@ public class TestCases {
                 }
             }
         }
+    }
+
+    private static void verifyExportPromptFlows(Controller_Pgn controllerPgn, ChessDatabase db) throws Exception {
+        String yesBtn = UIManager.getString("OptionPane.yesButtonText");
+        String noBtn = UIManager.getString("OptionPane.noButtonText");
+        String noSelMsg = "No games selected. Export complete database?";
+        String oneSelMsg = "1 game selected. Export selection or complete database?";
+        String twoSelMsg = "2 games selected. Export selection or complete database?";
+
+        List<GameInfo> singleSel = List.of(db.getIndex().get(0));
+        List<GameInfo> multiSel = List.of(db.getIndex().get(0), db.getIndex().get(2));
+
+        // Case b) No selection without active search.
+        List<GameInfo> allNoSearch = invokeResolveExport(controllerPgn, db, List.of(), noSelMsg, yesBtn);
+        if (allNoSearch == null || allNoSearch.size() != 4) {
+            throw new AssertionError("Confirming no-selection export must return complete database (4 games)");
+        }
+        List<GameInfo> cancelledNoSearch = invokeResolveExport(controllerPgn, db, List.of(), noSelMsg, noBtn);
+        if (cancelledNoSearch != null) {
+            throw new AssertionError("Declining no-selection export must return null");
+        }
+
+        // Case a) Selection without active search (1 game & 2 games).
+        List<GameInfo> oneOnly = invokeResolveExport(controllerPgn, db, singleSel, oneSelMsg, "Export Selection");
+        if (oneOnly == null || oneOnly.size() != 1 || !"Alpha".equals(oneOnly.get(0).getWhite())) {
+            throw new AssertionError("Export Selection with 1 game must return only that game");
+        }
+        List<GameInfo> allFromOne = invokeResolveExport(controllerPgn, db, singleSel, oneSelMsg, "Complete Database");
+        if (allFromOne == null || allFromOne.size() != 4) {
+            throw new AssertionError("Complete Database with 1 game selected must return all 4 games");
+        }
+        List<GameInfo> cancelFromOne = invokeResolveExport(controllerPgn, db, singleSel, oneSelMsg, "Cancel");
+        if (cancelFromOne != null) {
+            throw new AssertionError("Cancel with 1 game selected must return null");
+        }
+
+        List<GameInfo> twoOnly = invokeResolveExport(controllerPgn, db, multiSel, twoSelMsg, "Export Selection");
+        if (twoOnly == null || twoOnly.size() != 2
+                || !"Alpha".equals(twoOnly.get(0).getWhite())
+                || !"Gamma".equals(twoOnly.get(1).getWhite())) {
+            throw new AssertionError("Export Selection with 2 games must return those 2 games");
+        }
+
+        // Repeat with an active search filter (only 1 matching game): search filter must be ignored.
+        SearchPattern sp = new SearchPattern();
+        sp.setSearchGameData(true);
+        sp.setWhiteName("Alpha");
+        db.search(sp);
+        try {
+            if (!db.isSearchActive() || db.getSearchResults().size() != 1) {
+                throw new AssertionError("Expected active search with 1 result");
+            }
+
+            List<GameInfo> allWithSearch = invokeResolveExport(controllerPgn, db, List.of(), noSelMsg, yesBtn);
+            if (allWithSearch == null || allWithSearch.size() != 4) {
+                throw new AssertionError("No-selection export during active search must still export complete DB");
+            }
+            List<GameInfo> selWithSearch = invokeResolveExport(controllerPgn, db, singleSel, oneSelMsg, "Export Selection");
+            if (selWithSearch == null || selWithSearch.size() != 1) {
+                throw new AssertionError("Export Selection during active search must return selected games");
+            }
+            List<GameInfo> fullWithSearch = invokeResolveExport(controllerPgn, db, singleSel, oneSelMsg, "Complete Database");
+            if (fullWithSearch == null || fullWithSearch.size() != 4) {
+                throw new AssertionError("Complete Database during active search must export all 4 games");
+            }
+        } finally {
+            db.resetSearch();
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<GameInfo> invokeResolveExport(Controller_Pgn controllerPgn,
+                                                      ChessDatabase db,
+                                                      List<GameInfo> selected,
+                                                      String expectedMessage,
+                                                      String buttonToClick) throws Exception {
+        java.lang.reflect.Method method = Controller_Pgn.class.getDeclaredMethod(
+                "resolveExportGames", ChessDatabase.class, List.class);
+        method.setAccessible(true);
+
+        List<GameInfo>[] resultHolder = new List[1];
+        Throwable[] errorHolder = new Throwable[1];
+
+        SwingUtilities.invokeAndWait(() -> {
+            long deadline = System.currentTimeMillis() + 5000;
+            javax.swing.Timer responder = new javax.swing.Timer(25, null);
+            responder.addActionListener(e -> {
+                for (Window w : Window.getWindows()) {
+                    if (!(w instanceof JDialog dlg) || !dlg.isShowing()
+                            || !"Export Games".equals(dlg.getTitle())) {
+                        continue;
+                    }
+                    JOptionPane pane = findOptionPane(dlg);
+                    if (pane == null) {
+                        continue;
+                    }
+                    String actualMessage = String.valueOf(pane.getMessage());
+                    if (!expectedMessage.equals(actualMessage)) {
+                        errorHolder[0] = new AssertionError(
+                                "Unexpected export dialog message: '" + actualMessage
+                                        + "', expected: '" + expectedMessage + "'");
+                    }
+                    JButton btn = findButtonByText(dlg, buttonToClick);
+                    if (btn == null) {
+                        errorHolder[0] = new AssertionError(
+                                "Export dialog button not found: '" + buttonToClick + "'");
+                        dlg.dispose();
+                    } else {
+                        btn.doClick();
+                    }
+                    responder.stop();
+                    return;
+                }
+                if (System.currentTimeMillis() > deadline) {
+                    errorHolder[0] = new AssertionError("Timed out waiting for Export Games dialog");
+                    responder.stop();
+                }
+            });
+            responder.start();
+
+            try {
+                resultHolder[0] = (List<GameInfo>) method.invoke(controllerPgn, db, selected);
+            } catch (Throwable t) {
+                errorHolder[0] = t;
+            } finally {
+                responder.stop();
+            }
+        });
+
+        if (errorHolder[0] != null) {
+            throw new AssertionError("Export prompt verification failed", errorHolder[0]);
+        }
+        return resultHolder[0];
+    }
+
+    private static JOptionPane findOptionPane(Container root) {
+        for (Component comp : root.getComponents()) {
+            if (comp instanceof JOptionPane pane) {
+                return pane;
+            }
+            if (comp instanceof Container child) {
+                JOptionPane found = findOptionPane(child);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
     }
 
     private static void verifyBatchDelete(Path dbPath,
