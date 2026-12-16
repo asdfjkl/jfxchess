@@ -60,6 +60,36 @@ public interface ChessDatabase {
         return loadGame(indexList.get(index));
     }
 
+    // Stream games in order; implementations may reuse file handles across the batch.
+    default void forEachGame(List<GameInfo> games,
+                             GameVisitor visitor,
+                             ProgressListener listener) throws IOException {
+        Objects.requireNonNull(games, "games");
+        Objects.requireNonNull(visitor, "visitor");
+        int total = games.size();
+        if (total == 0) {
+            if (listener != null) {
+                listener.onProgress(100);
+            }
+            return;
+        }
+        int lastPct = -1;
+        for (int i = 0; i < total; i++) {
+            if (listener != null && listener.isCancelled()) {
+                return;
+            }
+            GameInfo info = games.get(i);
+            visitor.visit(info, loadGame(info));
+            if (listener != null) {
+                int pct = (int) (((long) (i + 1) * 100) / total);
+                if (pct != lastPct) {
+                    lastPct = pct;
+                    listener.onProgress(pct);
+                }
+            }
+        }
+    }
+
     GameInfo appendGame(Game game) throws IOException;
 
     void importGames(ChessDatabase sourceDatabase, List<GameInfo> gamesToImport, ProgressListener listener) throws IOException;

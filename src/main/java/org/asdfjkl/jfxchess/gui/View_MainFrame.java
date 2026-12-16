@@ -401,6 +401,14 @@ public class View_MainFrame extends JFrame
 
         databaseMenu.addSeparator();
 
+        JMenuItem jmiCreateOpeningBook = new JMenuItem("Create Opening Book...");
+        jmiCreateOpeningBook.addActionListener(
+                e -> controller_Pgn.createOpeningBook(viewDatabase.getSelectedGames())
+        );
+        databaseMenu.add(jmiCreateOpeningBook);
+
+        databaseMenu.addSeparator();
+
         jmiBrowseGames = new JMenuItem("Browse Games");
         jmiBrowseGames.addActionListener(controller_Pgn.showDatabase());
         databaseMenu.add(jmiBrowseGames);
