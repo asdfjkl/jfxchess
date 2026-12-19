@@ -375,6 +375,67 @@ public class Scid5ChessDatabase implements ChessDatabase {
         }
     }
 
+    // Fast single-threaded opening sweep reusing Scid5BlockReader and Scid5FastBookScanner.
+    @Override
+    public int forEachOpeningMove(List<GameInfo> games,
+                                  int maxPlies,
+                                  OpeningMoveVisitor visitor,
+                                  ProgressListener listener) throws IOException {
+        Objects.requireNonNull(games, "games");
+        Objects.requireNonNull(visitor, "visitor");
+        if (!open) {
+            throw new IOException("SCID5 database is not open");
+        }
+
+        int total = games.size();
+        if (total == 0) {
+            if (listener != null) {
+                listener.onProgress(100);
+            }
+            return 0;
+        }
+        if (sg5Path == null || !Files.exists(sg5Path)) {
+            throw new IOException("SCID5 game data file (.sg5) not found: " + sg5Path);
+        }
+
+        long sg5Size = Files.size(sg5Path);
+        Scid5BlockReader.ReadMode readMode = Scid5BlockReader.chooseMode(sg5Size, total);
+        Scid5FastBookScanner scanner = new Scid5FastBookScanner();
+        int processed = 0;
+        int lastPct = -1;
+
+        try (FileChannel channel = FileChannel.open(sg5Path, StandardOpenOption.READ)) {
+            Scid5BlockReader reader = new Scid5BlockReader(channel, readMode);
+
+            for (int i = 0; i < total; i++) {
+                if ((i % PHASE1_CANCEL_STRIDE) == 0 && isCancelled(listener)) {
+                    return processed;
+                }
+
+                GameInfo info = games.get(i);
+                Scid5GameInfo scidInfo = (info instanceof Scid5GameInfo sgi)
+                        ? sgi
+                        : findEntryById(info.getId());
+                if (scidInfo == null) {
+                    throw new IOException("Game not found in database: " + info.getId());
+                }
+
+                scanner.scanGame(reader, scidInfo, maxPlies, visitor);
+                processed++;
+
+                if (listener != null && ((i % PHASE1_CANCEL_STRIDE) == 0 || i == total - 1)) {
+                    int pct = (int) (((long) processed * 100L) / total);
+                    if (pct != lastPct) {
+                        lastPct = pct;
+                        listener.onProgress(pct);
+                    }
+                }
+            }
+        }
+
+        return processed;
+    }
+
     private Scid5GameInfo findEntryById(UUID id) {
         if (id == null) return null;
         for (Scid5GameInfo entry : allEntries) {

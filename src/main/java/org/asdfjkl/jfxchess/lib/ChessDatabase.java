@@ -90,6 +90,22 @@ public interface ChessDatabase {
         }
     }
 
+    // Stream main-line opening plies up to maxPlies (Integer.MAX_VALUE = unlimited).
+    // Returns the number of games processed before completion or cancellation.
+    default int forEachOpeningMove(List<GameInfo> games,
+                                   int maxPlies,
+                                   OpeningMoveVisitor visitor,
+                                   ProgressListener listener) throws IOException {
+        Objects.requireNonNull(games, "games");
+        Objects.requireNonNull(visitor, "visitor");
+        int[] processed = {0};
+        forEachGame(games, (info, game) -> {
+            processed[0]++;
+            PolyglotExtBuilder.visitGameMoves(info, game, maxPlies, visitor);
+        }, listener);
+        return processed[0];
+    }
+
     GameInfo appendGame(Game game) throws IOException;
 
     void importGames(ChessDatabase sourceDatabase, List<GameInfo> gamesToImport, ProgressListener listener) throws IOException;

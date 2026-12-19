@@ -372,7 +372,7 @@ public class Controller_Pgn {
             if (res != JOptionPane.OK_OPTION) {
                 return null;
             }
-            return new ArrayList<>(allGames);
+            return allGames;
         }
 
         JRadioButton rbSelected = new JRadioButton(
@@ -399,7 +399,7 @@ public class Controller_Pgn {
         if (rbSelected.isSelected()) {
             return new ArrayList<>(selectedGames);
         }
-        return new ArrayList<>(allGames);
+        return allGames;
     }
 
     private String chooseBookFile() {
