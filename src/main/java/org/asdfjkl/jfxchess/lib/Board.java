@@ -2050,7 +2050,7 @@ public class Board {
             if (this.canCastleBlackKing()) {
                 castle = castle ^ CONSTANTS.POLYGLOT_RANDOM_64[CONSTANTS.RANDOM_CASTLE + 2];
             }
-            if (this.canCastleBlackKing()) {
+            if (this.canCastleBlackQueen()) {
                 castle = castle ^ CONSTANTS.POLYGLOT_RANDOM_64[CONSTANTS.RANDOM_CASTLE + 3];
             }
 

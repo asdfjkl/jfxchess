@@ -1101,6 +1101,25 @@ public class TestCases {
             }
         }
 
+        // Verify asymmetric Black castling rights use distinct Polyglot castle keys.
+        Board bNone = new Board("r3k2r/8/8/8/8/8/8/R3K2R w - - 0 1");
+        Board bKingOnly = new Board("r3k2r/8/8/8/8/8/8/R3K2R w k - 0 1");
+        Board bQueenOnly = new Board("r3k2r/8/8/8/8/8/8/R3K2R w q - 0 1");
+        Board bBoth = new Board("r3k2r/8/8/8/8/8/8/R3K2R w kq - 0 1");
+        long hNone = bNone.getZobrist();
+        long hKing = bKingOnly.getZobrist();
+        long hQueen = bQueenOnly.getZobrist();
+        long hBoth = bBoth.getZobrist();
+        if ((hNone ^ CONSTANTS.POLYGLOT_RANDOM_64[CONSTANTS.RANDOM_CASTLE + 2]) != hKing) {
+            errors.add("Black kingside-only castle key mismatch");
+        }
+        if ((hNone ^ CONSTANTS.POLYGLOT_RANDOM_64[CONSTANTS.RANDOM_CASTLE + 3]) != hQueen) {
+            errors.add("Black queenside-only castle key mismatch");
+        }
+        if ((hKing ^ CONSTANTS.POLYGLOT_RANDOM_64[CONSTANTS.RANDOM_CASTLE + 3]) != hBoth) {
+            errors.add("Black both-sides castle key mismatch");
+        }
+
         if (!errors.isEmpty()) {
             System.out.println("FAIL");
             for (String err : errors) {
@@ -6102,6 +6121,110 @@ public class TestCases {
             byte[] rawScid = Files.readAllBytes(scidBookPath);
             assertTrue(java.util.Arrays.equals(rawFull, rawScid),
                     "SCID5 and PGN databases must produce byte-identical opening books");
+
+            // 6b. 2-pass Count-Min Sketch parity with combined count + percent filters
+            BookBuildOptions comboOpts = new BookBuildOptions(
+                    BookBuildOptions.DepthMode.FULL,
+                    24,
+                    BookBuildOptions.CountFilterMode.EXCLUDE_AT_MOST,
+                    1,
+                    BookBuildOptions.PercentFilterMode.EXCLUDE_AT_MOST,
+                    20
+            );
+            Path onePassPath = tempDir.resolve("onepass.bin");
+            Path twoPassPath = tempDir.resolve("twopass.bin");
+            PolyglotExtBuilder.build(scidDb, scidDb.getIndex(), onePassPath, comboOpts, null,
+                    PolyglotExtBuilder.SketchMode.FORCE_DISABLED);
+            PolyglotExtBuilder.build(scidDb, scidDb.getIndex(), twoPassPath, comboOpts, null,
+                    PolyglotExtBuilder.SketchMode.FORCE_ENABLED);
+            assertTrue(java.util.Arrays.equals(Files.readAllBytes(onePassPath), Files.readAllBytes(twoPassPath)),
+                    "2-pass CMS and 1-pass direct build must produce byte-identical output");
+
+            // 6c. Complex SCID5 fast scanner parity: O-O-O, EP capture, asymmetric castling,
+            // promotions, custom FEN, stale variationRating, and modified in-memory game.
+            String complexPgn =
+                    "[Event \"Complex1\"]\n[White \"A\"]\n[Black \"B\"]\n[WhiteElo \"2100\"]\n[BlackElo \"2050\"]\n[Result \"1-0\"]\n\n"
+                    + "1. e4 d5 2. e5 f5 3. exf6 Nxf6 4. Nc3 Nc6 5. d4 Bf5 6. Bf4 Qd7 7. Qd2 O-O-O 8. O-O-O Rg8 9. Kb1 h6 1-0\n\n"
+                    + "[Event \"Complex2\"]\n[White \"C\"]\n[Black \"D\"]\n[WhiteElo \"2300\"]\n[BlackElo \"2250\"]\n[Result \"0-1\"]\n\n"
+                    + "1. d4 d5 2. c4 e6 3. Nc3 Nf6 4. Nf3 Be7 5. Bg5 O-O 6. e3 Rb8 7. Rc1 b6 8. Bd3 Bb7 9. O-O h6 0-1\n\n"
+                    + "[Event \"Complex3\"]\n[White \"E\"]\n[Black \"F\"]\n[Result \"1/2-1/2\"]\n\n"
+                    + "1. a4 b5 2. axb5 a6 3. bxa6 Nc6 4. a7 Nb4 5. axb8=Q Ra3 6. Qxc8 Rd3 7. exd3 1/2-1/2\n\n"
+                    + "[Event \"Complex4\"]\n[White \"G\"]\n[Black \"H\"]\n[SetUp \"1\"]\n[FEN \"4k3/P7/8/8/8/8/8/4K3 w - - 0 1\"]\n[Result \"1-0\"]\n\n"
+                    + "1. a8=N Kd7 2. Nb6+ Kc6 1-0\n\n"
+                    + "[Event \"Complex5\"]\n[White \"I\"]\n[Black \"J\"]\n[Result \"1-0\"]\n\n"
+                    + "1. e4 (1. d4 d5) 1... e5 2. Nf3 Nc6 1-0\n\n";
+            Path complexPgnPath = tempDir.resolve("complex.pgn");
+            Files.writeString(complexPgnPath, complexPgn);
+            PgnChessDatabase complexPgnDb = new PgnChessDatabase();
+            complexPgnDb.open(complexPgnPath.toString());
+            complexPgnDb.scanGames();
+
+            Path complexScidPath = tempDir.resolve("complex.si5");
+            Scid5ChessDatabase complexScidDb = new Scid5ChessDatabase();
+            complexScidDb.createNew(complexScidPath.toString());
+            for (GameInfo info : complexPgnDb.getIndex()) {
+                complexScidDb.appendGame(complexPgnDb.loadGame(info));
+            }
+            // Force stale variationRating == 0 on game 5 to exercise mid-stream fallback.
+            Scid5GameInfo varGameInfo = (Scid5GameInfo) complexScidDb.getIndex().get(4);
+            varGameInfo.setVariationRating(0);
+
+            Path complexPgnBin = tempDir.resolve("complex_pgn.bin");
+            Path complexScidBin = tempDir.resolve("complex_scid.bin");
+            PolyglotExtBuilder.build(complexPgnDb, complexPgnDb.getIndex(), complexPgnBin, fullOpts, null);
+            PolyglotExtBuilder.build(complexScidDb, complexScidDb.getIndex(), complexScidBin, fullOpts, null);
+            assertTrue(java.util.Arrays.equals(Files.readAllBytes(complexPgnBin), Files.readAllBytes(complexScidBin)),
+                    "Complex SCID5 fast scanner must match PGN/Board reference byte-for-byte");
+
+            // Also verify modified in-memory SCID5 game uses modified Game tree.
+            Scid5GameInfo modInfo = (Scid5GameInfo) complexScidDb.getIndex().get(0);
+            Game modGame = new Game();
+            modGame.setHeader("Result", "1-0");
+            Board modRoot = new Board(true);
+            modGame.getRootNode().setBoard(modRoot);
+            GameNode modChild = new GameNode();
+            Move g4Move = new Move("g2g4");
+            Board afterG4 = modRoot.makeCopy();
+            afterG4.apply(g4Move);
+            modChild.setBoard(afterG4);
+            modChild.setMove(g4Move);
+            modChild.setParent(modGame.getRootNode());
+            modGame.getRootNode().addVariation(modChild);
+            modInfo.setModified(true);
+            modInfo.setModifiedGame(modGame);
+            Path modBin = tempDir.resolve("complex_mod.bin");
+            PolyglotExtBuilder.build(complexScidDb, List.of(modInfo), modBin, fullOpts, null);
+            PolyglotExt modBook = new PolyglotExt();
+            modBook.loadBook(modBin.toFile());
+            ArrayList<PolyglotExtEntry> modEntries = modBook.findEntries(start);
+            assertTrue(modEntries.size() == 1 && "g2g4".equals(modEntries.get(0).getMove()),
+                    "Modified in-memory SCID5 game must override .sg5 blob");
+
+            // 6d. PositionCountSketch width boundaries (BYTE, SHORT, INT)
+            PositionCountSketch byteSketch = new PositionCountSketch(3, 10);
+            PositionCountSketch shortSketch = new PositionCountSketch(300, 10);
+            PositionCountSketch intSketch = new PositionCountSketch(70_000, 10);
+            long kHot = 0x123456789ABCDEF0L;
+            long kCold = 0x0FEDCBA987654321L;
+            for (int i = 0; i < 4; i++) {
+                byteSketch.add(kHot);
+            }
+            byteSketch.add(kCold);
+            assertTrue(byteSketch.mayExceedMin(kHot), "BYTE sketch must pass key above threshold");
+            assertTrue(!byteSketch.mayExceedMin(kCold), "BYTE sketch must reject single occurrence");
+            for (int i = 0; i < 301; i++) {
+                shortSketch.add(kHot);
+            }
+            assertTrue(shortSketch.mayExceedMin(kHot), "SHORT sketch must pass key above threshold");
+            assertTrue(!shortSketch.mayExceedMin(kCold), "SHORT sketch must reject absent key");
+            for (int i = 0; i < 70_001; i++) {
+                intSketch.add(kHot);
+            }
+            assertTrue(intSketch.mayExceedMin(kHot), "INT sketch must pass key above threshold");
+            assertTrue(!intSketch.mayExceedMin(kCold), "INT sketch must reject absent key");
+
+            complexScidDb.close();
+            complexPgnDb.close();
             scidDb.close();
 
             // 7. Cancellation leaves no output file

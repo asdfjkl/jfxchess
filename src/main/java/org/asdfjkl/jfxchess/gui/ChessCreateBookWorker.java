@@ -52,7 +52,8 @@ public class ChessCreateBookWorker extends SwingWorker<BookBuildResult, Void> {
                                  Component parentComponent,
                                  Consumer<BookBuildResult> onSuccess) {
         this.sourceDatabase = sourceDatabase;
-        this.games = games != null ? new ArrayList<>(games) : new ArrayList<>();
+        // Callers pass an owned snapshot list; avoid copying millions of GameInfo refs.
+        this.games = (games != null) ? games : new ArrayList<>();
         this.targetPath = targetPath;
         this.options = options;
         this.parentComponent = parentComponent;

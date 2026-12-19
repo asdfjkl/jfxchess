@@ -44,11 +44,15 @@ public final class PolyglotExtBuilder {
     private static final int MAX_PERCENT = 100;
     private static final int MAX_ELO = 32767;
 
+    private static final int PROGRESS_SKETCH_END = 35;
     private static final int PROGRESS_SWEEP_END = 80;
     private static final int PROGRESS_FILTER_END = 85;
     private static final int PROGRESS_SORT_END = 90;
     private static final int PROGRESS_WRITE_RANGE = 10;
     private static final int PROGRESS_DONE = 100;
+
+    private static final int CMS_MIN_GAMES = 25_000;
+    private static final int CMS_MIN_COUNT = 2;
 
     private static final int PROMO_KNIGHT = 1;
     private static final int PROMO_BISHOP = 2;
@@ -62,6 +66,12 @@ public final class PolyglotExtBuilder {
     private static final int KING_START_FILE = 4;
     private static final int WHITE_BACK_RANK = 0;
     private static final int BLACK_BACK_RANK = 7;
+    private static final int ROOK_KINGSIDE_FILE = 7;
+    private static final int ROOK_QUEENSIDE_FILE = 0;
+    private static final int MAILBOX_STRIDE = 10;
+    private static final int MAILBOX_ROW_OFFSET = 2;
+    private static final int MAILBOX_FILE_OFFSET = 1;
+    private static final int BOARD_DIM = 8;
 
     private static final String HEADER_RESULT = "Result";
     private static final String HEADER_WHITE_ELO = "WhiteElo";
@@ -69,18 +79,11 @@ public final class PolyglotExtBuilder {
     private static final String RESULT_WHITE_WIN = "1-0";
     private static final String RESULT_DRAW = "1/2-1/2";
     private static final String RESULT_BLACK_WIN = "0-1";
-    private static final String NULL_UCI = "0000";
 
-    private enum GameOutcome {
-        WHITE_WIN,
-        DRAW,
-        BLACK_WIN,
-        UNKNOWN
-    }
-
-    private enum CastleKind {
-        NORMAL,
-        CASTLE
+    enum SketchMode {
+        AUTO,
+        FORCE_ENABLED,
+        FORCE_DISABLED
     }
 
     private static final class KeyedEntry {
@@ -110,59 +113,140 @@ public final class PolyglotExtBuilder {
                                         Path outputPath,
                                         BookBuildOptions options,
                                         ProgressListener listener) throws IOException {
+        return build(database, games, outputPath, options, listener, SketchMode.AUTO);
+    }
+
+    static BookBuildResult build(ChessDatabase database,
+                                 List<GameInfo> games,
+                                 Path outputPath,
+                                 BookBuildOptions options,
+                                 ProgressListener listener,
+                                 SketchMode sketchMode) throws IOException {
         Objects.requireNonNull(database, "database");
         Objects.requireNonNull(games, "games");
         Objects.requireNonNull(outputPath, "outputPath");
         Objects.requireNonNull(options, "options");
+        Objects.requireNonNull(sketchMode, "sketchMode");
 
         HashMap<Long, ArrayList<BookEntry>> bookMap = new HashMap<>();
-        int[] processed = {0};
-
-        sweepGames(database, games, options, bookMap, processed, listener);
+        int processed = sweepGames(database, games, options, bookMap, listener, sketchMode);
         if (isCancelled(listener)) {
-            return new BookBuildResult(BookBuildResult.Status.CANCELLED, processed[0], 0, 0);
+            return new BookBuildResult(BookBuildResult.Status.CANCELLED, processed, 0, 0);
         }
 
         ArrayList<KeyedEntry> filtered = filterEntries(bookMap, options, listener);
         bookMap.clear();
         if (isCancelled(listener)) {
-            return new BookBuildResult(BookBuildResult.Status.CANCELLED, processed[0], 0, 0);
+            return new BookBuildResult(BookBuildResult.Status.CANCELLED, processed, 0, 0);
         }
         reportProgress(listener, PROGRESS_FILTER_END);
 
         sortEntries(filtered);
         if (isCancelled(listener)) {
-            return new BookBuildResult(BookBuildResult.Status.CANCELLED, processed[0], 0, 0);
+            return new BookBuildResult(BookBuildResult.Status.CANCELLED, processed, 0, 0);
         }
         reportProgress(listener, PROGRESS_SORT_END);
 
         int uniquePositions = countUniqueKeys(filtered);
         boolean written = writeBookFile(outputPath, filtered, listener);
         if (!written) {
-            return new BookBuildResult(BookBuildResult.Status.CANCELLED, processed[0], 0, 0);
+            return new BookBuildResult(BookBuildResult.Status.CANCELLED, processed, 0, 0);
         }
 
         reportProgress(listener, PROGRESS_DONE);
         return new BookBuildResult(
                 BookBuildResult.Status.COMPLETED,
-                processed[0],
+                processed,
                 uniquePositions,
                 filtered.size()
         );
     }
 
-    private static void sweepGames(ChessDatabase database,
-                                   List<GameInfo> games,
-                                   BookBuildOptions options,
-                                   HashMap<Long, ArrayList<BookEntry>> bookMap,
-                                   int[] processed,
-                                   ProgressListener listener) throws IOException {
+    private static int sweepGames(ChessDatabase database,
+                                  List<GameInfo> games,
+                                  BookBuildOptions options,
+                                  HashMap<Long, ArrayList<BookEntry>> bookMap,
+                                  ProgressListener listener,
+                                  SketchMode sketchMode) throws IOException {
+        int maxPlies = resolveMaxPlies(options);
+        if (!shouldUseSketch(games.size(), options, sketchMode)) {
+            ProgressListener passProgress = scaleProgress(listener, 0, PROGRESS_SWEEP_END);
+            return database.forEachOpeningMove(
+                    games,
+                    maxPlies,
+                    (zobrist, polyMove, resultCode, elo) ->
+                            recordMove(bookMap, zobrist, polyMove, resultCode, elo),
+                    passProgress
+            );
+        }
+
+        // Pass 1: fixed-memory Count-Min Sketch to discard low-frequency positions.
+        PositionCountSketch sketch = createSketch(options, sketchMode);
+        ProgressListener pass1Progress = scaleProgress(listener, 0, PROGRESS_SKETCH_END);
+        int pass1Processed = database.forEachOpeningMove(
+                games,
+                maxPlies,
+                (zobrist, polyMove, resultCode, elo) -> sketch.add(zobrist),
+                pass1Progress
+        );
+        if (isCancelled(listener)) {
+            return pass1Processed;
+        }
+
+        // Pass 2: exact move aggregation for positions whose count may exceed minCount.
+        ProgressListener pass2Progress = scaleProgress(listener, PROGRESS_SKETCH_END, PROGRESS_SWEEP_END);
+        return database.forEachOpeningMove(
+                games,
+                maxPlies,
+                (zobrist, polyMove, resultCode, elo) -> {
+                    if (sketch.mayExceedMin(zobrist)) {
+                        recordMove(bookMap, zobrist, polyMove, resultCode, elo);
+                    }
+                },
+                pass2Progress
+        );
+    }
+
+    private static boolean shouldUseSketch(int gameCount,
+                                           BookBuildOptions options,
+                                           SketchMode sketchMode) {
+        if (sketchMode == SketchMode.FORCE_DISABLED) {
+            return false;
+        }
+        if (options.getCountFilterMode() != BookBuildOptions.CountFilterMode.EXCLUDE_AT_MOST) {
+            return false;
+        }
+        if (sketchMode == SketchMode.FORCE_ENABLED) {
+            return options.getMinMoveCount() >= 1;
+        }
+        return gameCount >= CMS_MIN_GAMES && options.getMinMoveCount() >= CMS_MIN_COUNT;
+    }
+
+    private static PositionCountSketch createSketch(BookBuildOptions options, SketchMode sketchMode) {
+        if (sketchMode == SketchMode.FORCE_ENABLED) {
+            return new PositionCountSketch(options.getMinMoveCount(), 16);
+        }
+        return new PositionCountSketch(options.getMinMoveCount());
+    }
+
+    private static int resolveMaxPlies(BookBuildOptions options) {
+        if (options.getDepthMode() == BookBuildOptions.DepthMode.FIXED_PLIES) {
+            return options.getMaxPlies();
+        }
+        return Integer.MAX_VALUE;
+    }
+
+    private static ProgressListener scaleProgress(ProgressListener listener, int startPct, int endPct) {
+        if (listener == null) {
+            return null;
+        }
+        int span = endPct - startPct;
         int[] lastReported = {-1};
-        ProgressListener sweepProgress = new ProgressListener() {
+        return new ProgressListener() {
             @Override
             public void onProgress(int percent) {
-                int scaled = (Math.max(0, Math.min(PROGRESS_DONE, percent)) * PROGRESS_SWEEP_END)
-                        / PROGRESS_DONE;
+                int clamped = Math.max(0, Math.min(PROGRESS_DONE, percent));
+                int scaled = startPct + ((clamped * span) / PROGRESS_DONE);
                 if (scaled != lastReported[0]) {
                     lastReported[0] = scaled;
                     reportProgress(listener, scaled);
@@ -174,37 +258,35 @@ public final class PolyglotExtBuilder {
                 return PolyglotExtBuilder.isCancelled(listener);
             }
         };
-
-        database.forEachGame(games, (info, game) -> {
-            processed[0]++;
-            if (game == null || game.getRootNode() == null) {
-                return;
-            }
-            processGame(info, game, options, bookMap);
-        }, sweepProgress);
     }
 
-    private static void processGame(GameInfo info,
-                                    Game game,
-                                    BookBuildOptions options,
-                                    HashMap<Long, ArrayList<BookEntry>> bookMap) {
-        GameOutcome outcome = resolveOutcome(info, game);
+    // Traverse main line of a decoded Game (used by default ChessDatabase impl and fallbacks).
+    static void visitGameMoves(GameInfo info,
+                               Game game,
+                               int maxPlies,
+                               OpeningMoveVisitor visitor) {
+        visitGameMoves(info, game, 1, maxPlies, visitor);
+    }
+
+    static void visitGameMoves(GameInfo info,
+                               Game game,
+                               int startPly,
+                               int maxPlies,
+                               OpeningMoveVisitor visitor) {
+        if (game == null || game.getRootNode() == null) {
+            return;
+        }
+
+        int resultCode = resolveResultCode(info, game);
         int whiteElo = resolveElo(game.getHeader(HEADER_WHITE_ELO),
                 info != null ? info.getWhiteElo() : "");
         int blackElo = resolveElo(game.getHeader(HEADER_BLACK_ELO),
                 info != null ? info.getBlackElo() : "");
 
-        boolean fixedLimit = options.getDepthMode() == BookBuildOptions.DepthMode.FIXED_PLIES;
-        int maxPlies = options.getMaxPlies();
-
         GameNode node = game.getRootNode();
         int ply = 1;
 
-        while (node != null && node.hasChild()) {
-            if (fixedLimit && ply > maxPlies) {
-                break;
-            }
-
+        while (node != null && node.hasChild() && ply <= maxPlies) {
             GameNode child = node.getVariation(0);
             Move move = child.getMove();
             Board board = node.getBoard();
@@ -212,14 +294,14 @@ public final class PolyglotExtBuilder {
                 break;
             }
 
-            int polyMove = encodePolyMove(board, move);
-            if (polyMove < 0) {
-                break;
+            if (ply >= startPly) {
+                int polyMove = encodePolyMove(board, move);
+                if (polyMove < 0) {
+                    break;
+                }
+                int elo = (board.turn == CONSTANTS.WHITE) ? whiteElo : blackElo;
+                visitor.onMove(board.getZobrist(), polyMove, resultCode, elo);
             }
-
-            int elo = (board.turn == CONSTANTS.WHITE) ? whiteElo : blackElo;
-            long zobrist = board.getZobrist();
-            recordMove(bookMap, zobrist, polyMove, outcome, elo);
 
             node = child;
             ply++;
@@ -229,7 +311,7 @@ public final class PolyglotExtBuilder {
     private static void recordMove(HashMap<Long, ArrayList<BookEntry>> bookMap,
                                    long zobrist,
                                    int polyMove,
-                                   GameOutcome outcome,
+                                   int resultCode,
                                    int elo) {
         ArrayList<BookEntry> entries = bookMap.get(zobrist);
         if (entries == null) {
@@ -251,7 +333,7 @@ public final class PolyglotExtBuilder {
             entry.eloCount++;
         }
 
-        applyOutcome(entry, outcome);
+        applyResultCode(entry, resultCode);
     }
 
     private static BookEntry findEntry(ArrayList<BookEntry> entries, int polyMove) {
@@ -264,14 +346,14 @@ public final class PolyglotExtBuilder {
         return null;
     }
 
-    private static void applyOutcome(BookEntry entry, GameOutcome outcome) {
-        if (outcome == GameOutcome.WHITE_WIN) {
+    private static void applyResultCode(BookEntry entry, int resultCode) {
+        if (resultCode == CONSTANTS.RES_WHITE_WINS) {
             entry.whiteWinCount++;
             entry.resultCount++;
-        } else if (outcome == GameOutcome.DRAW) {
+        } else if (resultCode == CONSTANTS.RES_DRAW) {
             entry.drawCount++;
             entry.resultCount++;
-        } else if (outcome == GameOutcome.BLACK_WIN) {
+        } else if (resultCode == CONSTANTS.RES_BLACK_WINS) {
             entry.whiteLossCount++;
             entry.resultCount++;
         }
@@ -442,53 +524,41 @@ public final class PolyglotExtBuilder {
         }
     }
 
-    // Encode move to 16-bit Polyglot format (king castles use rook destination square).
+    // Encode move to 16-bit Polyglot format without UCI string allocation.
     static int encodePolyMove(Board board, Move move) {
-        String uci = move.getUci();
-        if (uci == null || uci.length() < 4 || NULL_UCI.equals(uci)) {
+        if (move == null || move.isNullMove) {
             return -1;
         }
 
-        CastleKind castleKind = detectCastle(board, uci);
-        return uciToPoly(uci, castleKind);
-    }
+        int fromFile = (move.from % MAILBOX_STRIDE) - MAILBOX_FILE_OFFSET;
+        int fromRow = (move.from / MAILBOX_STRIDE) - MAILBOX_ROW_OFFSET;
+        int toFile = (move.to % MAILBOX_STRIDE) - MAILBOX_FILE_OFFSET;
+        int toRow = (move.to / MAILBOX_STRIDE) - MAILBOX_ROW_OFFSET;
 
-    private static CastleKind detectCastle(Board board, String uci) {
-        if (uci.equals("e1g1") || uci.equals("e1c1")) {
-            if (board.getPieceAt(KING_START_FILE, WHITE_BACK_RANK) == CONSTANTS.WHITE_KING) {
-                return CastleKind.CASTLE;
-            }
-        }
-        if (uci.equals("e8g8") || uci.equals("e8c8")) {
-            if (board.getPieceAt(KING_START_FILE, BLACK_BACK_RANK) == CONSTANTS.BLACK_KING) {
-                return CastleKind.CASTLE;
-            }
-        }
-        return CastleKind.NORMAL;
-    }
-
-    private static int uciToPoly(String uci, CastleKind castleKind) {
-        String polyUci = uci;
-        if (castleKind == CastleKind.CASTLE) {
-            if (polyUci.equals("e1g1")) {
-                polyUci = "e1h1";
-            } else if (polyUci.equals("e1c1")) {
-                polyUci = "e1a1";
-            } else if (polyUci.equals("e8g8")) {
-                polyUci = "e8h8";
-            } else if (polyUci.equals("e8c8")) {
-                polyUci = "e8a8";
-            }
-        }
-
-        int fromFile = polyUci.charAt(0) - 'a';
-        int fromRow = polyUci.charAt(1) - '1';
-        int toFile = polyUci.charAt(2) - 'a';
-        int toRow = polyUci.charAt(3) - '1';
-
-        if (fromFile < 0 || fromFile > 7 || fromRow < 0 || fromRow > 7
-                || toFile < 0 || toFile > 7 || toRow < 0 || toRow > 7) {
+        if (fromFile < 0 || fromFile >= BOARD_DIM || fromRow < 0 || fromRow >= BOARD_DIM
+                || toFile < 0 || toFile >= BOARD_DIM || toRow < 0 || toRow >= BOARD_DIM) {
             return -1;
+        }
+
+        // Polyglot encodes king castles as king-to-rook destination square.
+        if (move.from == CONSTANTS.E1
+                && board.getPieceAt(KING_START_FILE, WHITE_BACK_RANK) == CONSTANTS.WHITE_KING) {
+            if (move.to == CONSTANTS.G1) {
+                toFile = ROOK_KINGSIDE_FILE;
+                toRow = WHITE_BACK_RANK;
+            } else if (move.to == CONSTANTS.C1) {
+                toFile = ROOK_QUEENSIDE_FILE;
+                toRow = WHITE_BACK_RANK;
+            }
+        } else if (move.from == CONSTANTS.E8
+                && board.getPieceAt(KING_START_FILE, BLACK_BACK_RANK) == CONSTANTS.BLACK_KING) {
+            if (move.to == CONSTANTS.G8) {
+                toFile = ROOK_KINGSIDE_FILE;
+                toRow = BLACK_BACK_RANK;
+            } else if (move.to == CONSTANTS.C8) {
+                toFile = ROOK_QUEENSIDE_FILE;
+                toRow = BLACK_BACK_RANK;
+            }
         }
 
         int encoded = toFile
@@ -496,61 +566,54 @@ public final class PolyglotExtBuilder {
                 + (fromFile << POLY_FROM_FILE_SHIFT)
                 + (fromRow << POLY_FROM_ROW_SHIFT);
 
-        if (polyUci.length() == 5) {
-            char promo = Character.toLowerCase(polyUci.charAt(4));
-            if (promo == 'n') {
-                encoded += (PROMO_KNIGHT << POLY_PROMO_SHIFT);
-            } else if (promo == 'b') {
-                encoded += (PROMO_BISHOP << POLY_PROMO_SHIFT);
-            } else if (promo == 'r') {
-                encoded += (PROMO_ROOK << POLY_PROMO_SHIFT);
-            } else if (promo == 'q') {
-                encoded += (PROMO_QUEEN << POLY_PROMO_SHIFT);
-            }
+        if (move.promotionPiece == CONSTANTS.KNIGHT) {
+            encoded += (PROMO_KNIGHT << POLY_PROMO_SHIFT);
+        } else if (move.promotionPiece == CONSTANTS.BISHOP) {
+            encoded += (PROMO_BISHOP << POLY_PROMO_SHIFT);
+        } else if (move.promotionPiece == CONSTANTS.ROOK) {
+            encoded += (PROMO_ROOK << POLY_PROMO_SHIFT);
+        } else if (move.promotionPiece == CONSTANTS.QUEEN) {
+            encoded += (PROMO_QUEEN << POLY_PROMO_SHIFT);
         }
 
         return encoded;
     }
 
-    private static GameOutcome resolveOutcome(GameInfo info, Game game) {
-        GameOutcome fromHeader = parseOutcome(game.getHeader(HEADER_RESULT));
-        if (fromHeader != GameOutcome.UNKNOWN) {
+    private static int resolveResultCode(GameInfo info, Game game) {
+        int fromHeader = parseResultCode(game.getHeader(HEADER_RESULT));
+        if (fromHeader != CONSTANTS.RES_UNDEF) {
             return fromHeader;
         }
         if (info != null) {
-            GameOutcome fromInfo = parseOutcome(info.getResult());
-            if (fromInfo != GameOutcome.UNKNOWN) {
+            int fromInfo = parseResultCode(info.getResult());
+            if (fromInfo != CONSTANTS.RES_UNDEF) {
                 return fromInfo;
             }
         }
         int resConst = game.getResult();
-        if (resConst == CONSTANTS.RES_WHITE_WINS) {
-            return GameOutcome.WHITE_WIN;
+        if (resConst == CONSTANTS.RES_WHITE_WINS
+                || resConst == CONSTANTS.RES_DRAW
+                || resConst == CONSTANTS.RES_BLACK_WINS) {
+            return resConst;
         }
-        if (resConst == CONSTANTS.RES_DRAW) {
-            return GameOutcome.DRAW;
-        }
-        if (resConst == CONSTANTS.RES_BLACK_WINS) {
-            return GameOutcome.BLACK_WIN;
-        }
-        return GameOutcome.UNKNOWN;
+        return CONSTANTS.RES_UNDEF;
     }
 
-    private static GameOutcome parseOutcome(String value) {
+    static int parseResultCode(String value) {
         if (value == null) {
-            return GameOutcome.UNKNOWN;
+            return CONSTANTS.RES_UNDEF;
         }
         String trimmed = value.trim();
         if (RESULT_WHITE_WIN.equals(trimmed)) {
-            return GameOutcome.WHITE_WIN;
+            return CONSTANTS.RES_WHITE_WINS;
         }
         if (RESULT_DRAW.equals(trimmed)) {
-            return GameOutcome.DRAW;
+            return CONSTANTS.RES_DRAW;
         }
         if (RESULT_BLACK_WIN.equals(trimmed)) {
-            return GameOutcome.BLACK_WIN;
+            return CONSTANTS.RES_BLACK_WINS;
         }
-        return GameOutcome.UNKNOWN;
+        return CONSTANTS.RES_UNDEF;
     }
 
     private static int resolveElo(String headerVal, String infoVal) {
