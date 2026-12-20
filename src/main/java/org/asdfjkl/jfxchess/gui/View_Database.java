@@ -21,13 +21,17 @@ package org.asdfjkl.jfxchess.gui;
 import org.asdfjkl.jfxchess.lib.Board;
 import org.asdfjkl.jfxchess.lib.ChessDatabase;
 import org.asdfjkl.jfxchess.lib.ChessDatabaseEvent;
+import org.asdfjkl.jfxchess.lib.Game;
 import org.asdfjkl.jfxchess.lib.GameInfo;
+import org.asdfjkl.jfxchess.lib.PgnPrinter;
+import org.asdfjkl.jfxchess.lib.PlayerSide;
 import org.asdfjkl.jfxchess.lib.SearchPattern;
 
 import javax.swing.*;
 import javax.swing.table.AbstractTableModel;
 import javax.swing.table.TableColumn;
 import java.awt.*;
+import java.awt.datatransfer.StringSelection;
 import java.awt.event.ActionEvent;
 import java.awt.event.KeyEvent;
 import java.awt.event.MouseAdapter;
@@ -82,6 +86,7 @@ public class View_Database extends JPanel {
     private final Model_JFXChess model;
     private final Workspace workspace;
     private final Controller_Pgn controllerPgn;
+    private Controller_Report controllerReport;
 
     private final GameTableModel tableModel;
     private final DatabaseTable table;
@@ -173,6 +178,10 @@ public class View_Database extends JPanel {
 
     public String getHeaderTitle() {
         return titleLabel.getText();
+    }
+
+    public void setControllerReport(Controller_Report controllerReport) {
+        this.controllerReport = controllerReport;
     }
 
     public GameInfo getSelectedGame() {
@@ -346,6 +355,20 @@ public class View_Database extends JPanel {
                     openSelectedGames();
                 }
             }
+
+            @Override
+            public void mousePressed(MouseEvent e) {
+                if (e.isPopupTrigger()) {
+                    showRowContextMenu(e);
+                }
+            }
+
+            @Override
+            public void mouseReleased(MouseEvent e) {
+                if (e.isPopupTrigger()) {
+                    showRowContextMenu(e);
+                }
+            }
         });
 
         InputMap im = table.getInputMap(JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT);
@@ -377,6 +400,117 @@ public class View_Database extends JPanel {
         } finally {
             suppressSelectionSync = false;
         }
+    }
+
+    private void showRowContextMenu(MouseEvent e) {
+        if (database == null || !database.isOpen()) {
+            return;
+        }
+        int row = table.rowAtPoint(e.getPoint());
+        if (row < 0) {
+            return;
+        }
+        if (!table.isRowSelected(row)) {
+            table.setRowSelectionInterval(row, row);
+        }
+        JPopupMenu menu = buildRowContextMenu(getSelectedGames());
+        if (menu != null) {
+            menu.show(e.getComponent(), e.getX(), e.getY());
+        }
+    }
+
+    // Build context menu for selected game rows; exposed for automated GUI tests.
+    public JPopupMenu buildRowContextMenu(List<GameInfo> selected) {
+        if (database == null || !database.isOpen() || selected == null || selected.isEmpty()) {
+            return null;
+        }
+
+        JPopupMenu menu = new JPopupMenu();
+        boolean single = (selected.size() == 1);
+        GameInfo first = selected.get(0);
+
+        JMenuItem miOpen = new JMenuItem(single ? "Open Game" : "Open Games (" + selected.size() + ")");
+        miOpen.addActionListener(e -> openSelectedGames());
+        menu.add(miOpen);
+
+        if (single && controllerReport != null) {
+            String whiteName = formatMenuPlayer(first.getWhite());
+            String blackName = formatMenuPlayer(first.getBlack());
+            if (!whiteName.isEmpty() || !blackName.isEmpty()) {
+                menu.addSeparator();
+            }
+            if (!whiteName.isEmpty()) {
+                JMenuItem miWhite = new JMenuItem("Player Report: " + whiteName);
+                miWhite.addActionListener(e -> controllerReport.openReportForGame(first, PlayerSide.WHITE));
+                menu.add(miWhite);
+            }
+            if (!blackName.isEmpty()) {
+                JMenuItem miBlack = new JMenuItem("Player Report: " + blackName);
+                miBlack.addActionListener(e -> controllerReport.openReportForGame(first, PlayerSide.BLACK));
+                menu.add(miBlack);
+            }
+        }
+
+        menu.addSeparator();
+
+        if (single) {
+            JMenuItem miCopy = new JMenuItem("Copy PGN to Clipboard");
+            miCopy.addActionListener(e -> copyGameToClipboard(first));
+            menu.add(miCopy);
+        }
+
+        if (controllerPgn != null) {
+            JMenuItem miExport = new JMenuItem(single ? "Export Game..." : "Export Selected Games...");
+            miExport.addActionListener(e -> controllerPgn.exportGames(selected));
+            menu.add(miExport);
+
+            JMenuItem miBook = new JMenuItem("Create Opening Book from Selection...");
+            miBook.addActionListener(e -> controllerPgn.createOpeningBook(selected));
+            menu.add(miBook);
+        }
+
+        menu.addSeparator();
+
+        JMenuItem miDelete = new JMenuItem(single ? "Delete Game" : "Delete Selected Games");
+        miDelete.setEnabled(!database.isReadOnly());
+        miDelete.addActionListener(e -> deleteSelectedGames());
+        menu.add(miDelete);
+
+        return menu;
+    }
+
+    private void copyGameToClipboard(GameInfo info) {
+        if (database == null || info == null) {
+            return;
+        }
+        try {
+            Game g = database.loadGame(info);
+            if (g == null) {
+                return;
+            }
+            String pgn = new PgnPrinter().printGame(g);
+            Toolkit.getDefaultToolkit().getSystemClipboard()
+                    .setContents(new StringSelection(pgn), null);
+        } catch (Exception ex) {
+            ex.printStackTrace();
+            JOptionPane.showMessageDialog(
+                    resolveOwnerWindow(),
+                    "Error copying game to clipboard: " + ex.getMessage(),
+                    "Copy PGN",
+                    JOptionPane.ERROR_MESSAGE
+            );
+        }
+    }
+
+    private static String formatMenuPlayer(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty() || "?".equals(trimmed)) {
+            return "";
+        }
+        return trimmed;
     }
 
     private void deleteSelectedGames() {

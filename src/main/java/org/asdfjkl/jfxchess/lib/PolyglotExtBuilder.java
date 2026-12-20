@@ -116,6 +116,45 @@ public final class PolyglotExtBuilder {
         return build(database, games, outputPath, options, listener, SketchMode.AUTO);
     }
 
+    // Write an EmbeddedOpeningBook directly to an 18-byte Extended Polyglot (.bin) file.
+    public static BookBuildResult writeEmbeddedBook(EmbeddedOpeningBook book,
+                                                    Path outputPath,
+                                                    ProgressListener listener) throws IOException {
+        Objects.requireNonNull(book, "book");
+        Objects.requireNonNull(outputPath, "outputPath");
+
+        List<EmbeddedOpeningBook.Entry> src = book.getEntries();
+        ArrayList<KeyedEntry> keyed = new ArrayList<>(src.size());
+        for (int i = 0; i < src.size(); i++) {
+            EmbeddedOpeningBook.Entry item = src.get(i);
+            BookEntry be = new BookEntry();
+            be.move = item.getPolyMove();
+            be.posCount = item.getCount();
+            be.whiteWinCount = item.getWhiteWins();
+            be.drawCount = item.getDraws();
+            be.whiteLossCount = item.getBlackWins();
+            be.resultCount = item.getResultCount();
+            be.eloSum = item.getEloSum();
+            be.eloCount = item.getEloCount();
+            keyed.add(new KeyedEntry(item.getZobrist(), be));
+        }
+
+        sortEntries(keyed);
+        int uniquePositions = countUniqueKeys(keyed);
+        boolean written = writeBookFile(outputPath, keyed, listener);
+        if (!written) {
+            return new BookBuildResult(BookBuildResult.Status.CANCELLED, 0, 0, 0);
+        }
+
+        reportProgress(listener, PROGRESS_DONE);
+        return new BookBuildResult(
+                BookBuildResult.Status.COMPLETED,
+                0,
+                uniquePositions,
+                keyed.size()
+        );
+    }
+
     static BookBuildResult build(ChessDatabase database,
                                  List<GameInfo> games,
                                  Path outputPath,
