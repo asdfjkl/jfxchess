@@ -1,0 +1,583 @@
+/* JFXChess - A Chess Graphical User Interface
+ * Copyright (C) 2020-2026 Dominik Klein
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public License
+ * as published by the Free Software Foundation; either version 2
+ * of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program; if not, write to the Free Software
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+ */
+
+package org.asdfjkl.jfxchess.lib;
+
+import org.asdfjkl.jfxchess.gui.Controller_Pgn;
+import org.asdfjkl.jfxchess.gui.Controller_Report;
+import org.asdfjkl.jfxchess.gui.Model_JFXChess;
+import org.asdfjkl.jfxchess.gui.ReportDocxExporter;
+import org.asdfjkl.jfxchess.gui.ReportPdfExporter;
+import org.asdfjkl.jfxchess.gui.View_Database;
+import org.asdfjkl.jfxchess.gui.View_PlayerReport;
+import org.openpdf.text.pdf.PdfReader;
+
+import javax.swing.JButton;
+import javax.swing.JMenuItem;
+import javax.swing.JPopupMenu;
+import javax.swing.SwingUtilities;
+import javax.xml.parsers.DocumentBuilderFactory;
+import java.awt.Component;
+import java.awt.Container;
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+
+// End-to-end automated regression tests for Player Report stats, ECO, books, 4 DB formats, JSON, DOCX, PDF, and UI.
+public final class TestPlayerReport {
+
+    private TestPlayerReport() {
+    }
+
+    public static void runAll() {
+        statsAndMathTest();
+        ecoAndBooksTest();
+        allFourFormatsConsistencyTest();
+        jsonRoundTripAndDbDeletionTest();
+        docxAndPdfExportTest();
+        guiContextMenuAndViewTest();
+    }
+
+    public static void statsAndMathTest() {
+        System.out.println("Testing PlayerReport stats, FIDE Rp, buckets, recent form, and alias merge...");
+        Path tempDir = null;
+        try {
+            tempDir = Files.createTempDirectory("jfxchess_pr_stats_");
+            Path pgnPath = tempDir.resolve("stats.pgn");
+
+            String pgn = ""
+                    + "[Event \"Cup A\"]\n[Site \"Berlin\"]\n[Date \"2021.03.10\"]\n[Round \"1\"]\n"
+                    + "[White \"Alpha, Test\"]\n[Black \"OppOne, A\"]\n[Result \"1-0\"]\n"
+                    + "[WhiteElo \"2100\"]\n[BlackElo \"1950\"]\n[WhiteTitle \"FM\"]\n[WhiteFideId \"1234567\"]\n"
+                    + "[WhiteCountry \"GER\"]\n\n"
+                    + "1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 1-0\n\n"
+
+                    + "[Event \"Cup A\"]\n[Site \"Berlin\"]\n[Date \"2022.06.15\"]\n[Round \"2\"]\n"
+                    + "[White \"OppTwo, B\"]\n[Black \"Alpha, Test\"]\n[Result \"1/2-1/2\"]\n"
+                    + "[WhiteElo \"2250\"]\n[BlackElo \"2150\"]\n[BlackTitle \"IM\"]\n[BlackFideId \"1234567\"]\n"
+                    + "[BlackCountry \"GER\"]\n\n"
+                    + "1. d4 d5 2. c4 e6 3. Nc3 Nf6 1/2-1/2\n\n"
+
+                    // Alias spelling variant ("Test Alpha") + unfinished game (*)
+                    + "[Event \"Open B\"]\n[Site \"Munich\"]\n[Date \"2025.09.20\"]\n[Round \"1\"]\n"
+                    + "[White \"Test Alpha\"]\n[Black \"OppOne, A\"]\n[Result \"0-1\"]\n"
+                    + "[WhiteElo \"2280\"]\n[BlackElo \"2420\"]\n\n"
+                    + "1. d4 Nf6 2. c4 e6 3. Nc3 d5 0-1\n\n"
+
+                    + "[Event \"Open B\"]\n[Site \"Munich\"]\n[Date \"2025.09.21\"]\n[Round \"2\"]\n"
+                    + "[White \"Unrated, Player\"]\n[Black \"Alpha, Test\"]\n[Result \"*\"]\n"
+                    + "[BlackElo \"2270\"]\n\n"
+                    + "1. e4 c5 *\n\n";
+
+            Files.writeString(pgnPath, pgn, StandardCharsets.UTF_8);
+
+            PgnChessDatabase db = new PgnChessDatabase(pgnPath.toString());
+            try {
+                db.scanGames();
+                PlayerDirectory dir = db.scanPlayers(null);
+                assertTrue(dir.filter("alpha").size() == 2, "Expected 2 alias entries for 'alpha'");
+
+                // Merge both aliases into one report
+                List<PlayerSummary> aliases = dir.filter("alpha");
+                PlayerReport report = PlayerReportBuilder.build(
+                        db, aliases, 40, 2026, null);
+
+                assertEquals(4, report.getTotalGames(), "Total games across merged aliases");
+                assertEquals(3, report.getDecidedGames(), "Decided games excludes '*'");
+                assertEquals(1, report.getUnfinishedGames(), "Unfinished game count");
+                assertEquals(1, report.getWins(), "Wins");
+                assertEquals(1, report.getDraws(), "Draws");
+                assertEquals(1, report.getLosses(), "Losses");
+                assertTrue(Math.abs(report.getScorePct() - 50.0) < 0.01, "Score % should be 50.0");
+
+                assertEquals(2100, report.getFirstElo(), "First Elo");
+                assertEquals(2280, report.getPeakElo(), "Peak Elo");
+                assertEquals(2025, report.getPeakEloYear(), "Peak Elo year");
+                assertEquals(2270, report.getLatestElo(), "Latest Elo (2025.09.21)");
+                assertEquals(2207, report.getAvgOppElo(), "Avg opponent Elo (1950+2250+2420)/3");
+                assertEquals(2207, report.getPerfRating(), "50% score -> Rp equals AvgOppElo");
+                assertEquals(PlayerReport.PerfBound.EXACT, report.getPerfBound(), "Exact perf bound");
+
+                assertEquals("IM", report.getTitle(), "Latest title IM");
+                assertEquals("1234567", report.getFideId(), "FIDE ID");
+                assertEquals("GER", report.getCountry(), "Country");
+                assertEquals(PlayerReport.ActivityStatus.ACTIVE, report.getActivityStatus(), "Active in 2026");
+
+                // Inactive check with referenceYear 2029
+                PlayerReport inactive = PlayerReportBuilder.build(db, aliases, 40, 2029, null);
+                assertEquals(PlayerReport.ActivityStatus.INACTIVE, inactive.getActivityStatus(),
+                        "Inactive when last game > 2 years ago");
+
+                // FIDE extreme performance checks (100% and 0%)
+                assertEquals(PlayerReport.PerfBound.UPPER_PLUS_800,
+                        PlayerReportBuilder.computePerfBound(3.0, 3), "100% bound");
+                assertEquals(2800, PlayerReportBuilder.computeFidePerf(3.0, 3, 2000.0), "100% +800");
+                assertEquals(PlayerReport.PerfBound.LOWER_MINUS_800,
+                        PlayerReportBuilder.computePerfBound(0.0, 3), "0% bound");
+                assertEquals(1200, PlayerReportBuilder.computeFidePerf(0.0, 3, 2000.0), "0% -800");
+
+                // Rating buckets trimmed to 1800-1999 .. 2400-2599 plus Unrated
+                List<PlayerReport.RatingBucket> buckets = report.getRatingBuckets();
+                assertEquals("1800-1999", buckets.get(0).getLabel(), "First non-empty bucket");
+                assertEquals("Unrated", buckets.get(buckets.size() - 1).getLabel(), "Trailing Unrated");
+
+                // Recent form chronological order: 2021 (WIN), 2022 (DRAW), 2025 (LOSS)
+                assertEquals(3, report.getRecentGames().size(), "Recent decided games count");
+                assertEquals(PlayerReport.GameOutcome.WIN, report.getRecentGames().get(0).getOutcome(), "Oldest recent");
+                assertEquals(PlayerReport.GameOutcome.LOSS, report.getRecentGames().get(2).getOutcome(), "Latest recent");
+
+                // Top opponent OppOne, A played twice
+                assertEquals("OppOne, A", report.getTopOpponents().get(0).getName(), "Top opponent");
+                assertEquals(2, report.getTopOpponents().get(0).getGames(), "Top opponent games");
+            } finally {
+                db.close();
+            }
+            System.out.println("  statsAndMathTest PASSED.");
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        } finally {
+            deleteDir(tempDir);
+        }
+    }
+
+    public static void ecoAndBooksTest() {
+        System.out.println("Testing ECO Zobrist transposition matching & White/Black opening books...");
+        Path tempDir = null;
+        try {
+            EcoClassifier eco = EcoClassifier.getInstance();
+            assertTrue(eco.lineCount() > 3000, "EcoClassifier should load > 3000 openings, got " + eco.lineCount());
+
+            tempDir = Files.createTempDirectory("jfxchess_pr_eco_");
+            Path pgnPath = tempDir.resolve("eco_books.pgn");
+
+            // Notice: NO ECO headers at all; two QGD move orders transpose to identical Zobrist!
+            String pgn = ""
+                    + "[Event \"T1\"]\n[Date \"2025.01.01\"]\n[White \"Hero, One\"]\n[Black \"Villain, A\"]\n"
+                    + "[Result \"1-0\"]\n[WhiteElo \"2400\"]\n[BlackElo \"2350\"]\n\n"
+                    + "1. d4 d5 2. c4 e6 3. Nc3 Nf6 1-0\n\n"
+
+                    + "[Event \"T1\"]\n[Date \"2025.01.02\"]\n[White \"Hero, One\"]\n[Black \"Villain, B\"]\n"
+                    + "[Result \"1/2-1/2\"]\n[WhiteElo \"2410\"]\n[BlackElo \"2390\"]\n\n"
+                    + "1. d4 Nf6 2. c4 e6 3. Nc3 d5 1/2-1/2\n\n"
+
+                    + "[Event \"T1\"]\n[Date \"2025.01.03\"]\n[White \"Villain, A\"]\n[Black \"Hero, One\"]\n"
+                    + "[Result \"0-1\"]\n[WhiteElo \"2360\"]\n[BlackElo \"2420\"]\n\n"
+                    + "1. e4 c5 2. Nf3 d6 3. d4 cxd4 4. Nxd4 Nf6 5. Nc3 a6 0-1\n\n";
+
+            Files.writeString(pgnPath, pgn, StandardCharsets.UTF_8);
+
+            PgnChessDatabase db = new PgnChessDatabase(pgnPath.toString());
+            try {
+                db.scanGames();
+                PlayerSummary hero = PlayerSummary.forTarget(PlayerSummary.NO_PLAYER_ID, "Hero, One");
+                PlayerReport report = PlayerReportBuilder.build(db, List.of(hero), 40, 2026, null);
+
+                List<PlayerReport.OpeningStat> whiteFam = report.getOpenings(
+                        PlayerSide.WHITE, PlayerReport.OpeningGrouping.FAMILY);
+                assertEquals(1, whiteFam.size(), "Both QGD transpositions merge into 1 family");
+                assertEquals(2, whiteFam.get(0).getGames(), "2 transposed QGD games");
+                assertTrue(whiteFam.get(0).getFamily().contains("Queen's Gambit"),
+                        "Expected Queen's Gambit family, got " + whiteFam.get(0).getFamily());
+
+                List<PlayerReport.OpeningStat> blackVar = report.getOpenings(
+                        PlayerSide.BLACK, PlayerReport.OpeningGrouping.VARIATION);
+                assertEquals(1, blackVar.size(), "1 Sicilian Najdorf game");
+                assertTrue(blackVar.get(0).getName().contains("Najdorf"),
+                        "Expected Najdorf variation, got " + blackVar.get(0).getName());
+
+                // First-move breakdown
+                assertEquals("d4", report.getWhiteFirstMoves().get(0).getSan(), "White 1st move d4");
+                assertEquals(2, report.getWhiteFirstMoves().get(0).getGames(), "2 d4 games");
+                assertEquals("c5", report.getBlackVsE4().get(0).getSan(), "Black reply c5 vs e4");
+
+                // Write White & Black books to .bin and verify via PolyglotExt
+                Path whiteBin = tempDir.resolve("hero_white.bin");
+                Path blackBin = tempDir.resolve("hero_black.bin");
+                PolyglotExtBuilder.writeEmbeddedBook(report.getWhiteBook(), whiteBin, null);
+                PolyglotExtBuilder.writeEmbeddedBook(report.getBlackBook(), blackBin, null);
+
+                PolyglotExt wBook = new PolyglotExt();
+                wBook.loadBook(whiteBin.toFile());
+                Board start = new Board(true);
+                List<PolyglotExtEntry> startMovesW = wBook.findEntries(start);
+                assertEquals(1, startMovesW.size(), "White book root has only 1.d4");
+                assertEquals("d2d4", startMovesW.get(0).getMove(), "White book root move d2d4");
+                assertEquals(2L, startMovesW.get(0).getPosCount(), "1.d4 played twice");
+
+                // Opponent replies after 1.d4 MUST also be in White book (d5 and Nf6)!
+                Board afterD4 = start.makeCopy();
+                afterD4.apply(new Move("d2d4"));
+                List<PolyglotExtEntry> oppReplies = wBook.findEntries(afterD4);
+                assertEquals(2, oppReplies.size(), "White book includes both opponent replies 1...d5 and 1...Nf6");
+
+                // Black book includes White's 1.e4 AND Hero's 1...c5 reply!
+                PolyglotExt bBook = new PolyglotExt();
+                bBook.loadBook(blackBin.toFile());
+                List<PolyglotExtEntry> startMovesB = bBook.findEntries(start);
+                assertEquals(1, startMovesB.size(), "Black book root has opponent's 1.e4");
+                assertEquals("e2e4", startMovesB.get(0).getMove(), "Opponent played e2e4");
+                Board afterE4 = start.makeCopy();
+                afterE4.apply(new Move("e2e4"));
+                List<PolyglotExtEntry> heroReplies = bBook.findEntries(afterE4);
+                assertEquals(1, heroReplies.size(), "Black book has Hero's reply 1...c5");
+                assertEquals("c7c5", heroReplies.get(0).getMove(), "Hero replied c7c5");
+            } finally {
+                db.close();
+            }
+            System.out.println("  ecoAndBooksTest PASSED.");
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        } finally {
+            deleteDir(tempDir);
+        }
+    }
+
+    public static void allFourFormatsConsistencyTest() {
+        System.out.println("Testing identical PlayerReport across PGN, SI5, CBH, and 2CBH...");
+        Path tempDir = null;
+        try {
+            tempDir = Files.createTempDirectory("jfxchess_pr_formats_");
+            PgnReader reader = new PgnReader();
+            List<Game> games = List.of(
+                    reader.readGame("[Event \"E1\"]\n[Site \"Vienna\"]\n[Date \"2024.04.10\"]\n[Round \"1\"]\n"
+                            + "[White \"Keller, Max\"]\n[Black \"Bauer, Leo\"]\n[Result \"1-0\"]\n"
+                            + "[WhiteElo \"2310\"]\n[BlackElo \"2240\"]\n\n1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 1-0\n"),
+                    reader.readGame("[Event \"E1\"]\n[Site \"Vienna\"]\n[Date \"2024.04.11\"]\n[Round \"2\"]\n"
+                            + "[White \"Bauer, Leo\"]\n[Black \"Keller, Max\"]\n[Result \"1/2-1/2\"]\n"
+                            + "[WhiteElo \"2240\"]\n[BlackElo \"2315\"]\n\n1. d4 d5 2. c4 c6 1/2-1/2\n"),
+                    reader.readGame("[Event \"E2\"]\n[Site \"Prague\"]\n[Date \"2025.02.05\"]\n[Round \"1\"]\n"
+                            + "[White \"Novak, Jan\"]\n[Black \"Keller, Max\"]\n[Result \"0-1\"]\n"
+                            + "[WhiteElo \"2190\"]\n[BlackElo \"2330\"]\n\n1. e4 c5 2. Nf3 d6 3. d4 cxd4 0-1\n")
+            );
+
+            Path[] dbPaths = {
+                    tempDir.resolve("test.pgn"),
+                    tempDir.resolve("test.si5"),
+                    tempDir.resolve("test.cbh"),
+                    tempDir.resolve("test.2cbh")
+            };
+
+            PlayerReport baseline = null;
+            for (Path dbPath : dbPaths) {
+                ChessDatabase created = ChessDatabase.createDatabase(dbPath.toString());
+                try {
+                    for (Game g : games) {
+                        created.appendGame(g);
+                    }
+                } finally {
+                    created.close();
+                }
+
+                ChessDatabase reopened = ChessDatabase.openDatabase(dbPath.toString());
+                try {
+                    reopened.scanGames();
+                    PlayerDirectory dir = reopened.scanPlayers(null);
+                    List<PlayerSummary> hits = dir.filter("keller max");
+                    assertEquals(1, hits.size(), "Expected 1 Keller entry in " + dbPath.getFileName());
+                    assertEquals(3, hits.get(0).getGameCount(), "3 games in directory for " + dbPath.getFileName());
+
+                    // Verify right-click playerFromGame helper too
+                    PlayerSummary fromRow = reopened.playerFromGame(reopened.getIndex().get(0), PlayerSide.WHITE);
+                    assertTrue(fromRow != null && "Keller, Max".equals(fromRow.getName()),
+                            "playerFromGame WHITE should resolve Keller, Max in " + dbPath.getFileName());
+
+                    PlayerReport r = PlayerReportBuilder.build(reopened, List.of(fromRow), 40, 2026, null);
+                    assertEquals(3, r.getTotalGames(), "Total games in " + dbPath.getFileName());
+                    assertEquals(2, r.getWins(), "Wins in " + dbPath.getFileName());
+                    assertEquals(1, r.getDraws(), "Draws in " + dbPath.getFileName());
+                    assertEquals(2330, r.getPeakElo(), "Peak Elo in " + dbPath.getFileName());
+                    assertEquals(2330, r.getLatestElo(), "Latest Elo in " + dbPath.getFileName());
+
+                    if (baseline == null) {
+                        baseline = r;
+                    } else {
+                        assertEquals(baseline.getPerfRating(), r.getPerfRating(),
+                                "Perf rating parity for " + dbPath.getFileName());
+                        assertEquals(baseline.getWhiteBook().getEntries().size(),
+                                r.getWhiteBook().getEntries().size(),
+                                "White book entry count parity for " + dbPath.getFileName());
+                        assertEquals(baseline.getBlackBook().getEntries().size(),
+                                r.getBlackBook().getEntries().size(),
+                                "Black book entry count parity for " + dbPath.getFileName());
+                        assertEquals(baseline.getEloHistory().size(), r.getEloHistory().size(),
+                                "Elo history points parity for " + dbPath.getFileName());
+                    }
+                } finally {
+                    reopened.close();
+                }
+            }
+            System.out.println("  allFourFormatsConsistencyTest PASSED.");
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        } finally {
+            deleteDir(tempDir);
+        }
+    }
+
+    public static void jsonRoundTripAndDbDeletionTest() {
+        System.out.println("Testing JSON round-trip, high-bit Zobrist fidelity, and DB-deleted book export...");
+        Path tempDir = null;
+        try {
+            tempDir = Files.createTempDirectory("jfxchess_pr_json_");
+            Path pgnPath = tempDir.resolve("ephemeral.pgn");
+            String pgn = "[Event \"Nordic Open\"]\n[Date \"2024.08.01\"]\n"
+                    + "[White \"Carlsen, Magnus \u00D8en\"]\n[Black \"\u0160ari\u0107, Ivan\"]\n"
+                    + "[Result \"1-0\"]\n[WhiteElo \"2830\"]\n[BlackElo \"2660\"]\n"
+                    + "[WhiteTitle \"GM\"]\n[WhiteFideId \"1503014\"]\n[WhiteCountry \"NOR\"]\n\n"
+                    + "1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 4. O-O Nf6 1-0\n\n";
+            Files.writeString(pgnPath, pgn, StandardCharsets.UTF_8);
+
+            PlayerReport original;
+            PgnChessDatabase db = new PgnChessDatabase(pgnPath.toString());
+            try {
+                db.scanGames();
+                PlayerSummary target = db.playerFromGame(db.getIndex().get(0), PlayerSide.WHITE);
+                original = PlayerReportBuilder.build(db, List.of(target), 40, 2026, null);
+            } finally {
+                db.close();
+            }
+
+            // Export reference book BEFORE deleting source DB
+            Path origBin = tempDir.resolve("orig_white.bin");
+            PolyglotExtBuilder.writeEmbeddedBook(original.getWhiteBook(), origBin, null);
+
+            // Save JSON and DELETE source DB completely!
+            Path jsonPath = tempDir.resolve("report.jpr.json");
+            PlayerReportJsonCodec.writeFile(original, jsonPath);
+            Files.delete(pgnPath);
+            assertTrue(!Files.exists(pgnPath), "Source database must be deleted");
+
+            // Reload from JSON and verify complete fidelity + independent .bin export
+            PlayerReport reloaded = PlayerReportJsonCodec.readFile(jsonPath);
+            assertEquals("Carlsen, Magnus \u00D8en", reloaded.getPlayerName(), "Unicode player name preserved");
+            assertEquals("GM", reloaded.getTitle(), "Title preserved");
+            assertEquals("NOR", reloaded.getCountry(), "Country preserved");
+            assertEquals("1503014", reloaded.getFideId(), "FIDE ID preserved");
+            assertEquals(original.getTotalGames(), reloaded.getTotalGames(), "Total games");
+            assertEquals(original.getPeakElo(), reloaded.getPeakElo(), "Peak Elo");
+            assertEquals(original.getWhiteBook().getEntries().size(),
+                    reloaded.getWhiteBook().getEntries().size(), "Embedded book entries preserved");
+
+            Path reloadedBin = tempDir.resolve("reloaded_white.bin");
+            PolyglotExtBuilder.writeEmbeddedBook(reloaded.getWhiteBook(), reloadedBin, null);
+            assertTrue(Arrays.equals(Files.readAllBytes(origBin), Files.readAllBytes(reloadedBin)),
+                    "Exported .bin from reloaded JSON must be byte-identical after DB deletion");
+
+            // Explicitly test unsigned high-bit Zobrist (> 2^53) hex round-trip
+            long highBitKey = 0xFEDCBA9876543210L;
+            String hex = EmbeddedOpeningBook.toZobristHex(highBitKey);
+            assertEquals("fedcba9876543210", hex, "16-char unsigned hex");
+            assertEquals(highBitKey, EmbeddedOpeningBook.parseZobristHex(hex), "Exact 64-bit unsigned parse");
+
+            System.out.println("  jsonRoundTripAndDbDeletionTest PASSED.");
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        } finally {
+            deleteDir(tempDir);
+        }
+    }
+
+    public static void docxAndPdfExportTest() {
+        System.out.println("Testing pure-JDK DOCX (XML well-formedness + PNG) and OpenPDF 3.x PDF export...");
+        Path tempDir = null;
+        try {
+            tempDir = Files.createTempDirectory("jfxchess_pr_export_");
+            Path pgnPath = tempDir.resolve("export_src.pgn");
+            String pgn = "[Event \"Cup & <Final>\"]\n[Date \"2023.05.10\"]\n"
+                    + "[White \"\u0160ari\u0107, Ivan\"]\n[Black \"M\u00FCller, Hans\"]\n"
+                    + "[Result \"1-0\"]\n[WhiteElo \"2650\"]\n[BlackElo \"2500\"]\n[WhiteTitle \"GM\"]\n\n"
+                    + "1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 1-0\n\n"
+                    + "[Event \"Cup 2\"]\n[Date \"2025.07.12\"]\n"
+                    + "[White \"M\u00FCller, Hans\"]\n[Black \"\u0160ari\u0107, Ivan\"]\n"
+                    + "[Result \"1/2-1/2\"]\n[WhiteElo \"2520\"]\n[BlackElo \"2680\"]\n\n"
+                    + "1. d4 d5 2. c4 e6 1/2-1/2\n\n";
+            Files.writeString(pgnPath, pgn, StandardCharsets.UTF_8);
+
+            PlayerReport report;
+            PgnChessDatabase db = new PgnChessDatabase(pgnPath.toString());
+            try {
+                db.scanGames();
+                PlayerSummary target = db.playerFromGame(db.getIndex().get(0), PlayerSide.WHITE);
+                report = PlayerReportBuilder.build(db, List.of(target), 40, 2026, null);
+            } finally {
+                db.close();
+            }
+
+            // 1. Export & validate DOCX
+            Path docxPath = tempDir.resolve("saric_report.docx");
+            ReportDocxExporter.export(report, docxPath);
+            assertTrue(Files.exists(docxPath) && Files.size(docxPath) > 5000, "DOCX file created");
+
+            Map<String, byte[]> zipEntries = new HashMap<>();
+            try (ZipInputStream zis = new ZipInputStream(Files.newInputStream(docxPath))) {
+                ZipEntry ze;
+                while ((ze = zis.getNextEntry()) != null) {
+                    zipEntries.put(ze.getName(), zis.readAllBytes());
+                }
+            }
+            String[] requiredParts = {
+                    "[Content_Types].xml", "_rels/.rels", "docProps/core.xml",
+                    "word/_rels/document.xml.rels", "word/styles.xml",
+                    "word/document.xml", "word/media/elo_chart.png"
+            };
+            DocumentBuilderFactory dbf = DocumentBuilderFactory.newInstance();
+            dbf.setNamespaceAware(true);
+            for (String part : requiredParts) {
+                byte[] data = zipEntries.get(part);
+                assertTrue(data != null && data.length > 0, "Missing OOXML part: " + part);
+                if (part.endsWith(".xml") || part.endsWith(".rels")) {
+                    dbf.newDocumentBuilder().parse(new ByteArrayInputStream(data));
+                }
+            }
+            byte[] png = zipEntries.get("word/media/elo_chart.png");
+            assertTrue(png[0] == (byte) 0x89 && png[1] == 'P' && png[2] == 'N' && png[3] == 'G',
+                    "Embedded DOCX chart must be a valid PNG");
+            String docXml = new String(zipEntries.get("word/document.xml"), StandardCharsets.UTF_8);
+            assertTrue(docXml.contains("\u0160ari\u0107, Ivan"), "DOCX contains Unicode player name");
+            assertTrue(docXml.contains("Ruy Lopez"), "DOCX contains classified opening name");
+
+            // 2. Export & validate PDF via OpenPDF PdfReader
+            Path pdfPath = tempDir.resolve("saric_report.pdf");
+            ReportPdfExporter.export(report, pdfPath);
+            byte[] pdfBytes = Files.readAllBytes(pdfPath);
+            assertTrue(pdfBytes.length > 5000, "PDF file has content");
+            assertEquals("%PDF-", new String(pdfBytes, 0, 5, StandardCharsets.US_ASCII), "PDF magic header");
+            PdfReader reader = new PdfReader(pdfBytes);
+            try {
+                assertTrue(reader.getNumberOfPages() >= 1, "PDF has >= 1 page");
+            } finally {
+                reader.close();
+            }
+
+            System.out.println("  docxAndPdfExportTest PASSED.");
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        } finally {
+            deleteDir(tempDir);
+        }
+    }
+
+    public static void guiContextMenuAndViewTest() {
+        System.out.println("Testing View_Database context menu and View_PlayerReport pinned bottom bar...");
+        Path tempDir = null;
+        try {
+            tempDir = Files.createTempDirectory("jfxchess_pr_gui_");
+            Path pgnPath = tempDir.resolve("gui.pgn");
+            Files.writeString(pgnPath,
+                    "[Event \"Test\"]\n[Date \"2025.01.01\"]\n[White \"White, Alice\"]\n[Black \"Black, Bob\"]\n"
+                            + "[Result \"1-0\"]\n[WhiteElo \"2100\"]\n[BlackElo \"2050\"]\n\n1. e4 e5 1-0\n",
+                    StandardCharsets.UTF_8);
+
+            PgnChessDatabase db = new PgnChessDatabase(pgnPath.toString());
+            try {
+                db.scanGames();
+                PlayerReport report = PlayerReportBuilder.build(
+                        db, List.of(db.playerFromGame(db.getIndex().get(0), PlayerSide.WHITE)),
+                        40, 2026, null);
+
+                SwingUtilities.invokeAndWait(() -> {
+                    Model_JFXChess model = new Model_JFXChess();
+                    Controller_Pgn ctrlPgn = new Controller_Pgn(model);
+                    Controller_Report ctrlReport = new Controller_Report(model);
+                    View_Database dbView = new View_Database(db, ctrlPgn);
+                    dbView.setControllerReport(ctrlReport);
+
+                    JPopupMenu popup = dbView.buildRowContextMenu(List.of(db.getIndex().get(0)));
+                    assertTrue(popup != null, "Context menu should be created for selected row");
+                    List<String> itemTexts = new ArrayList<>();
+                    for (Component c : popup.getComponents()) {
+                        if (c instanceof JMenuItem mi) {
+                            itemTexts.add(mi.getText());
+                        }
+                    }
+                    assertTrue(itemTexts.contains("Player Report: White, Alice"), "White report menu item");
+                    assertTrue(itemTexts.contains("Player Report: Black, Bob"), "Black report menu item");
+                    assertTrue(itemTexts.contains("Copy PGN to Clipboard"), "Copy PGN menu item");
+
+                    View_PlayerReport view = new View_PlayerReport(report, new View_PlayerReport.ActionHandler() {
+                        @Override public void onExportDocx() {}
+                        @Override public void onExportPdf() {}
+                        @Override public void onSaveBook(PlayerSide side) {}
+                        @Override public void onSaveReport() {}
+                    });
+                    List<String> btnLabels = new ArrayList<>();
+                    collectButtonLabels(view, btnLabels);
+                    assertTrue(btnLabels.contains("Export DOCX..."), "Export DOCX button present");
+                    assertTrue(btnLabels.contains("Export PDF..."), "Export PDF button present");
+                    assertTrue(btnLabels.contains("Save White Book..."), "Save White Book button present");
+                    assertTrue(btnLabels.contains("Save Black Book..."), "Save Black Book button present");
+                    assertTrue(btnLabels.contains("Save Report..."), "Save Report button present");
+                    assertTrue(!btnLabels.contains("Filter in DB"), "No Filter in DB button");
+                });
+            } finally {
+                db.close();
+            }
+            System.out.println("  guiContextMenuAndViewTest PASSED.");
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        } finally {
+            deleteDir(tempDir);
+        }
+    }
+
+    private static void collectButtonLabels(Container container, List<String> out) {
+        for (Component c : container.getComponents()) {
+            if (c instanceof JButton b && b.getText() != null) {
+                out.add(b.getText());
+            } else if (c instanceof Container child) {
+                collectButtonLabels(child, out);
+            }
+        }
+    }
+
+    private static void deleteDir(Path dir) {
+        if (dir == null || !Files.exists(dir)) {
+            return;
+        }
+        try (var stream = Files.walk(dir)) {
+            stream.sorted((a, b) -> b.compareTo(a)).forEach(p -> {
+                try {
+                    Files.deleteIfExists(p);
+                } catch (IOException ignored) {
+                }
+            });
+        } catch (IOException ignored) {
+        }
+    }
+
+    private static void assertTrue(boolean cond, String msg) {
+        if (!cond) {
+            throw new AssertionError(msg);
+        }
+    }
+
+    private static void assertEquals(Object expected, Object actual, String msg) {
+        if (expected == null ? actual != null : !expected.equals(actual)) {
+            throw new AssertionError(msg + " | expected=" + expected + " actual=" + actual);
+        }
+    }
+}

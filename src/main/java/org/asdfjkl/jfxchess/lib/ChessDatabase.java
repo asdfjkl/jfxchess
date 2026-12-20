@@ -163,6 +163,28 @@ public interface ChessDatabase {
         return false;
     }
 
+    // Resolve a player lookup target from a game row without exposing format-specific IDs.
+    default PlayerSummary playerFromGame(GameInfo info, PlayerSide side) {
+        if (info == null || side == null) {
+            return null;
+        }
+        String name = (side == PlayerSide.WHITE) ? info.getWhite() : info.getBlack();
+        if (PlayerDirectoryScanner.isBlankPlayer(name)) {
+            return null;
+        }
+        return PlayerSummary.forTarget(PlayerSummary.NO_PLAYER_ID, name.trim());
+    }
+
+    // Build a searchable summary directory of all players in this open database.
+    default PlayerDirectory scanPlayers(ProgressListener listener) {
+        return PlayerDirectoryScanner.scanByNames(getIndex(), getRevision(), listener);
+    }
+
+    // Return all games where any target player appeared as White or Black.
+    default List<GameInfo> findPlayerGames(List<PlayerSummary> targets) {
+        return PlayerDirectoryScanner.filterByNames(getIndex(), targets);
+    }
+
     static ChessDatabase openDatabase(String filename) throws IOException {
         Objects.requireNonNull(filename, "filename");
         String lower = filename.toLowerCase();

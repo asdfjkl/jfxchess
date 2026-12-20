@@ -38,6 +38,7 @@ public class View_MainFrame extends JFrame
     private final Controller_UI controller_UI;
     private final Controller_Engine controller_Engine;
     private final Controller_Pgn controller_Pgn;
+    private final Controller_Report controller_Report;
     private final Workspace workspace;
 
     private static final int RAIL_ICON_SIZE_BASE = 16;
@@ -56,6 +57,7 @@ public class View_MainFrame extends JFrame
     private JMenuItem jmiDbClose;
     private JMenuItem jmiImportGames;
     private JMenuItem jmiExportGames;
+    private JMenuItem jmiPlayerReport;
     private JMenuItem jmiBrowseGames;
     private JMenuItem jmiNextGameinDatabase;
     private JMenuItem jmiPreviousGameinDatabase;
@@ -91,13 +93,19 @@ public class View_MainFrame extends JFrame
 
         addWindowListener(new WindowAdapter() {
             public void windowClosing(WindowEvent e) {
+                if (!controller_Report.confirmExit(View_MainFrame.this)) {
+                    return;
+                }
                 model.save();
+                dispose();
+                System.exit(0);
             }
         });
 
         controller_UI = new Controller_UI(model);
         controller_Engine = new Controller_Engine(model);
         controller_Pgn = new Controller_Pgn(model);
+        controller_Report = new Controller_Report(model);
 
         KeyboardFocusManager.getCurrentKeyboardFocusManager()
                 .addKeyEventDispatcher(e -> {
@@ -106,6 +114,12 @@ public class View_MainFrame extends JFrame
                         return false;
                     }
                     if (e.getID() != KeyEvent.KEY_PRESSED) {
+                        return false;
+                    }
+                    Window activeWin = KeyboardFocusManager
+                            .getCurrentKeyboardFocusManager()
+                            .getActiveWindow();
+                    if (activeWin != null && activeWin != View_MainFrame.this) {
                         return false;
                     }
                     KeyStroke ks = KeyStroke.getKeyStrokeForEvent(e);
@@ -133,7 +147,7 @@ public class View_MainFrame extends JFrame
         icons.add(new ImageIcon(App.class.getResource("/icons/app_icon@3x.png")).getImage());
 
         setTitle("JFXChess");
-        setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
+        setDefaultCloseOperation(JFrame.DO_NOTHING_ON_CLOSE);
         setSize(1000, 700);
         setLocationRelativeTo(null);
         setIconImages(icons);
@@ -409,6 +423,16 @@ public class View_MainFrame extends JFrame
 
         databaseMenu.addSeparator();
 
+        jmiPlayerReport = new JMenuItem("Player Report...");
+        jmiPlayerReport.addActionListener(e -> controller_Report.openPlayerSelector());
+        databaseMenu.add(jmiPlayerReport);
+
+        JMenuItem jmiOpenSavedReport = new JMenuItem("Open Saved Report...");
+        jmiOpenSavedReport.addActionListener(e -> controller_Report.openSavedReport());
+        databaseMenu.add(jmiOpenSavedReport);
+
+        databaseMenu.addSeparator();
+
         jmiBrowseGames = new JMenuItem("Browse Games");
         jmiBrowseGames.addActionListener(controller_Pgn.showDatabase());
         databaseMenu.add(jmiBrowseGames);
@@ -561,6 +585,7 @@ public class View_MainFrame extends JFrame
         mainContent.add(tabContentPanel, BorderLayout.CENTER);
 
         viewDatabase = new View_Database(model, workspace, controller_Pgn);
+        viewDatabase.setControllerReport(controller_Report);
 
         int railIconSize = HighDPIHelper.scaleUI(RAIL_ICON_SIZE_BASE);
         FlatSVGIcon railIcon = new FlatSVGIcon("icons/database.svg", railIconSize, railIconSize);
@@ -761,6 +786,9 @@ public class View_MainFrame extends JFrame
             if (sidebarHost != null) {
                 sidebarHost.updateDetachedUI();
             }
+            if (controller_Report != null) {
+                controller_Report.updateLookAndFeel();
+            }
 
             invalidate();
             validate();
@@ -910,6 +938,12 @@ public class View_MainFrame extends JFrame
         if (jmiExportGames != null) {
             jmiExportGames.setEnabled(hasDb);
         }
+        if (jmiPlayerReport != null) {
+            jmiPlayerReport.setEnabled(hasDb);
+        }
+        if (controller_Report != null) {
+            controller_Report.invalidateCache();
+        }
         if (jmiBrowseGames != null) {
             jmiBrowseGames.setEnabled(hasDb);
         }
@@ -956,6 +990,10 @@ public class View_MainFrame extends JFrame
 
     public Controller_Engine getControllerEngine() {
         return controller_Engine;
+    }
+
+    public Controller_Report getControllerReport() {
+        return controller_Report;
     }
 
 }

@@ -2044,6 +2044,128 @@ public class CbhChessDatabase implements ChessDatabase {
         return revision;
     }
 
+    @Override
+    public PlayerSummary playerFromGame(GameInfo info, PlayerSide side) {
+        if (info == null || side == null) {
+            return null;
+        }
+        if (info instanceof CbhGameInfo cgi) {
+            int id = (side == PlayerSide.WHITE) ? cgi.getWhiteId() : cgi.getBlackId();
+            String name = (side == PlayerSide.WHITE) ? cgi.getWhite() : cgi.getBlack();
+            if (PlayerDirectoryScanner.isBlankPlayer(name)) {
+                return null;
+            }
+            return PlayerSummary.forTarget(id, name.trim());
+        }
+        return ChessDatabase.super.playerFromGame(info, side);
+    }
+
+    @Override
+    public PlayerDirectory scanPlayers(ProgressListener listener) {
+        int playerCount = namebase.getPlayerCount();
+        int total = entries.size();
+        if (playerCount <= 0 || total == 0) {
+            if (listener != null) {
+                listener.onProgress(100);
+            }
+            return new PlayerDirectory(revision, List.of());
+        }
+
+        int[] counts = new int[playerCount];
+        int[] peakElos = new int[playerCount];
+        int[] latestElos = new int[playerCount];
+        int[] latestEloDates = new int[playerCount];
+        int[] lastDates = new int[playerCount];
+
+        for (int i = 0; i < total; i++) {
+            if ((i % 4096) == 0) {
+                if (listener != null && listener.isCancelled()) {
+                    return new PlayerDirectory(revision, List.of());
+                }
+                if (listener != null) {
+                    listener.onProgress((int) (((long) i * 60L) / total));
+                }
+            }
+            CbhGameInfo g = entries.get(i);
+            int date = CbCommon.toScidPackedDate(g.getPackedDate());
+            PlayerDirectoryScanner.updateIndexedStats(
+                    g.getWhiteId(), g.getWhiteEloVal(), date,
+                    counts, peakElos, latestElos, latestEloDates, lastDates
+            );
+            PlayerDirectoryScanner.updateIndexedStats(
+                    g.getBlackId(), g.getBlackEloVal(), date,
+                    counts, peakElos, latestElos, latestEloDates, lastDates
+            );
+        }
+
+        ArrayList<PlayerSummary> rows = new ArrayList<>();
+        for (int id = 0; id < playerCount; id++) {
+            if ((id % 4096) == 0) {
+                if (listener != null && listener.isCancelled()) {
+                    return new PlayerDirectory(revision, List.of());
+                }
+                if (listener != null) {
+                    listener.onProgress(60 + (int) (((long) id * 40L) / playerCount));
+                }
+            }
+            if (counts[id] <= 0) {
+                continue;
+            }
+            String name = namebase.getPlayer(id);
+            if (PlayerDirectoryScanner.isBlankPlayer(name)) {
+                continue;
+            }
+            rows.add(new PlayerSummary(
+                    id,
+                    name.trim(),
+                    counts[id],
+                    peakElos[id],
+                    latestElos[id],
+                    PlayerDirectoryScanner.extractYear(lastDates[id])
+            ));
+        }
+
+        if (listener != null && !listener.isCancelled()) {
+            listener.onProgress(100);
+        }
+        return new PlayerDirectory(revision, rows);
+    }
+
+    @Override
+    public List<GameInfo> findPlayerGames(List<PlayerSummary> targets) {
+        if (targets == null || targets.isEmpty()) {
+            return new ArrayList<>();
+        }
+        int playerCount = namebase.getPlayerCount();
+        boolean[] idMask = PlayerDirectoryScanner.buildIdMask(targets, playerCount);
+        Set<String> fallbackNames = new HashSet<>();
+        for (PlayerSummary target : targets) {
+            if (target != null && target.getPlayerId() < 0 && !target.getName().isBlank()) {
+                fallbackNames.add(target.getName().trim());
+            }
+        }
+
+        ArrayList<GameInfo> hits = new ArrayList<>();
+        for (int i = 0; i < entries.size(); i++) {
+            CbhGameInfo g = entries.get(i);
+            int wid = g.getWhiteId();
+            int bid = g.getBlackId();
+            boolean hitById = idMask != null
+                    && ((wid >= 0 && wid < idMask.length && idMask[wid])
+                    || (bid >= 0 && bid < idMask.length && idMask[bid]));
+            if (hitById) {
+                hits.add(g);
+                continue;
+            }
+            if (!fallbackNames.isEmpty()
+                    && (fallbackNames.contains(g.getWhite().trim())
+                    || fallbackNames.contains(g.getBlack().trim()))) {
+                hits.add(g);
+            }
+        }
+        return hits;
+    }
+
     private void publish(ChessDatabaseEvent event) {
         for (ChessDatabaseListener listener : List.copyOf(listeners)) {
             listener.onDatabaseChanged(event);

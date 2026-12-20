@@ -125,6 +125,7 @@ public class Main {
                 selectedTests.put("splashAssetPackagingTest", cases::splashAssetPackagingTest);
                 selectedTests.put("fileChooserDoubleClickTest", cases::fileChooserDoubleClickTest);
                 selectedTests.put("polyglotExtBookBuilderTest", cases::polyglotExtBookBuilderTest);
+                selectedTests.put("playerReportTestSuite", TestPlayerReport::runAll);
             }
 
             if (runAll || runScid) {
@@ -267,6 +268,9 @@ public class Main {
         } else if ("polyglot-ext-book-builder-test".equals(firstArg)) {
             new TestCases().polyglotExtBookBuilderTest();
             System.exit(0);
+        } else if ("player-report-test".equals(firstArg)) {
+            TestPlayerReport.runAll();
+            System.exit(0);
         } else {
             boolean printOutput = true;
             if (args.length > 1 && "noout".equals(args[1])) {
@@ -350,6 +354,7 @@ public class Main {
         tests.put("splashAssetPackagingTest", cases::splashAssetPackagingTest);
         tests.put("fileChooserDoubleClickTest", cases::fileChooserDoubleClickTest);
         tests.put("polyglotExtBookBuilderTest", cases::polyglotExtBookBuilderTest);
+        tests.put("playerReportTestSuite", TestPlayerReport::runAll);
 
         // CBH / 2CBH tests
         tests.put("syntheticCbhStandardAndFeaturesTest", TestCbhSupport::syntheticCbhStandardAndFeaturesTest);

@@ -728,4 +728,57 @@ final class TwoCbhNamebase implements AutoCloseable {
         }
         return mask;
     }
+
+    // Sequentially stream Slot 0 (.2lid) and decode names only for needed player IDs.
+    String[] readPlayerNames(boolean[] needed, ProgressListener listener) throws IOException {
+        long countLong = getEntryCount(0);
+        if (channel == null || bucketStride <= 0 || countLong <= 0 || needed == null) {
+            return new String[0];
+        }
+        int count = (int) Math.min(countLong, needed.length);
+        String[] names = new String[count];
+        int chunkRecords = 1024;
+        long chunkSpan = chunkRecords * bucketStride;
+        byte[] chunk = new byte[(int) Math.min(chunkSpan, fileSize)];
+
+        for (int startId = 0; startId < count; startId += chunkRecords) {
+            if (listener != null && listener.isCancelled()) {
+                return names;
+            }
+            int batch = Math.min(chunkRecords, count - startId);
+            boolean batchHasNeeded = false;
+            for (int i = 0; i < batch; i++) {
+                if (needed[startId + i]) {
+                    batchHasNeeded = true;
+                    break;
+                }
+            }
+            if (!batchHasNeeded) {
+                continue;
+            }
+            long batchStart = (long) headerSize + ((long) startId * bucketStride);
+            if (batchStart >= fileSize) {
+                break;
+            }
+            int bytesToRead = (int) Math.min((long) batch * bucketStride, fileSize - batchStart);
+            int read = readUpToAt(channel, batchStart, chunk, 0, bytesToRead);
+            for (int i = 0; i < batch; i++) {
+                int id = startId + i;
+                if (!needed[id]) {
+                    continue;
+                }
+                long rel = (long) i * bucketStride + slotOffsets[0];
+                if (rel + 8 > read) {
+                    break;
+                }
+                int avail = (int) Math.min(slotSizes[0], read - rel);
+                names[id] = decodePlayerFromSlot(chunk, (int) rel, avail);
+            }
+            if (listener != null && count > 0) {
+                int pct = 20 + (int) (((long) (startId + batch) * 80L) / count);
+                listener.onProgress(Math.min(99, pct));
+            }
+        }
+        return names;
+    }
 }
