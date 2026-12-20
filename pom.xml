@@ -6,7 +6,7 @@
 
     <groupId>org.asdfjkl</groupId>
     <artifactId>jfxchess</artifactId>
-    <version>5.0</version>
+    <version>26.12.0</version>
 
     <properties>
         <maven.compiler.release>21</maven.compiler.release>

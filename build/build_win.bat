@@ -32,7 +32,7 @@ call %MAVEN_BIN% clean package
 REM copy output
 copy target\jfxchess-jar-with-dependencies.jar %JAR_DIR%
 cd %BUILD_DIR%
-jpackage --java-options '-splash:$APPDIR/splash.png' --type app-image -n jfxchess -i jar --main-jar jfxchess-jar-with-dependencies.jar -d output --icon jfxchess.ico
+jpackage --java-options '-splash:$APPDIR/splash.png' --type app-image -n jfxchess --app-version 26.12.0 -i jar --main-jar jfxchess-jar-with-dependencies.jar -d output --icon jfxchess.ico
 copy jfxchess.ico %OUTPUT_DIR%
 xcopy engine /s /i %OUTPUT_ENGINE_DIR%
 xcopy book /s /i %OUTPUT_BOOK_DIR%

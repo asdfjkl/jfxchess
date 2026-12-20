@@ -120,6 +120,7 @@ public class Main {
                 selectedTests.put("bookViewLayoutTest", cases::bookViewLayoutTest);
                 selectedTests.put("tabBarScalingAndIconTest", cases::tabBarScalingAndIconTest);
                 selectedTests.put("splashAssetPackagingTest", cases::splashAssetPackagingTest);
+                selectedTests.put("versionSyncTest", cases::versionSyncTest);
                 selectedTests.put("fileChooserDoubleClickTest", cases::fileChooserDoubleClickTest);
                 selectedTests.put("polyglotExtBookBuilderTest", cases::polyglotExtBookBuilderTest);
                 selectedTests.put("playerReportTestSuite", TestPlayerReport::runAll);
@@ -236,6 +237,9 @@ public class Main {
         } else if ("splash-asset-packaging-test".equals(firstArg)) {
             new TestCases().splashAssetPackagingTest();
             System.exit(0);
+        } else if ("version-sync-test".equals(firstArg)) {
+            new TestCases().versionSyncTest();
+            System.exit(0);
         } else if ("scid5-buffered-search-test".equals(firstArg)) {
             new TestCases().scid5BufferedSearchTest();
             System.exit(0);
@@ -336,6 +340,7 @@ public class Main {
         tests.put("bookViewLayoutTest", cases::bookViewLayoutTest);
         tests.put("tabBarScalingAndIconTest", cases::tabBarScalingAndIconTest);
         tests.put("splashAssetPackagingTest", cases::splashAssetPackagingTest);
+        tests.put("versionSyncTest", cases::versionSyncTest);
         tests.put("fileChooserDoubleClickTest", cases::fileChooserDoubleClickTest);
         tests.put("polyglotExtBookBuilderTest", cases::polyglotExtBookBuilderTest);
         tests.put("playerReportTestSuite", TestPlayerReport::runAll);

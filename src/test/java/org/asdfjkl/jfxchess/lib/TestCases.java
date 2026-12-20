@@ -4457,6 +4457,66 @@ public class TestCases {
         }
     }
 
+    // Verify AppVersion formatting, Model_JFXChess.getVersion(), and packaging version sync.
+    public void versionSyncTest() {
+        System.out.println("TEST: AppVersion formatting and packaging version sync");
+
+        final int majorScale = 10000;
+        final int minorScale = 100;
+        final int exitOk = 0;
+        final String checkFlag = "--check";
+
+        String expectedVersion = AppVersion.MAJOR + "." + AppVersion.MINOR + "." + AppVersion.PATCH;
+        if (!expectedVersion.equals(AppVersion.VERSION)) {
+            throw new AssertionError("AppVersion.VERSION mismatch: expected "
+                    + expectedVersion + ", got " + AppVersion.VERSION);
+        }
+
+        String expectedMsix = expectedVersion + ".0";
+        if (!expectedMsix.equals(AppVersion.MSIX_VERSION)) {
+            throw new AssertionError("AppVersion.MSIX_VERSION mismatch: expected "
+                    + expectedMsix + ", got " + AppVersion.MSIX_VERSION);
+        }
+
+        int expectedPrefs = AppVersion.MAJOR * majorScale + AppVersion.MINOR * minorScale + AppVersion.PATCH;
+        if (AppVersion.PREFS_VERSION != expectedPrefs) {
+            throw new AssertionError("AppVersion.PREFS_VERSION mismatch: expected "
+                    + expectedPrefs + ", got " + AppVersion.PREFS_VERSION);
+        }
+
+        Model_JFXChess model = new Model_JFXChess();
+        if (!AppVersion.VERSION.equals(model.getVersion())) {
+            throw new AssertionError("Model_JFXChess.getVersion() mismatch: expected "
+                    + AppVersion.VERSION + ", got " + model.getVersion());
+        }
+
+        // When executed from repo root, run build/SyncVersion.java --check against all targets.
+        Path syncScript = Path.of("build", "SyncVersion.java");
+        if (Files.isRegularFile(syncScript)) {
+            String javaBin = ProcessHandle.current().info().command().orElse("java");
+            try {
+                Process process = new ProcessBuilder(javaBin, syncScript.toString(), checkFlag)
+                        .redirectErrorStream(true)
+                        .start();
+                String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+                int exitCode = process.waitFor();
+                if (exitCode != exitOk) {
+                    throw new AssertionError("SyncVersion --check failed (exit " + exitCode + "):\n" + output);
+                }
+            } catch (IOException | InterruptedException e) {
+                if (e instanceof InterruptedException) {
+                    Thread.currentThread().interrupt();
+                }
+                throw new RuntimeException("versionSyncTest failed", e);
+            }
+        }
+
+        System.out.println("  version=" + AppVersion.VERSION
+                + ", msix=" + AppVersion.MSIX_VERSION
+                + ", prefs=" + AppVersion.PREFS_VERSION
+                + ", all packaging targets synced ... pass");
+    }
+
     public void databaseSidebarBehaviorTest() {
         System.out.println("TEST: database sidebar behavior, toolbar order, and selection sync");
         Path tempPath = null;
