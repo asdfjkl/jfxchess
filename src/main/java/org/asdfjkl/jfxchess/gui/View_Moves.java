@@ -166,6 +166,9 @@ public class View_Moves extends JEditorPane implements PropertyChangeListener {
         JMenuItem removeAnnotation = new JMenuItem("Remove Annotations");
         contextMenu.add(removeAnnotation);
         contextMenu.addSeparator();
+        JMenuItem removeBoardMarkings = new JMenuItem("Remove Board Markings");
+        contextMenu.add(removeBoardMarkings);
+        contextMenu.addSeparator();
 
         JMenuItem moveVariantUp = new JMenuItem("Move Variant Up");
         JMenuItem moveVariantDown = new JMenuItem("Move Variant Down");
@@ -178,8 +181,12 @@ public class View_Moves extends JEditorPane implements PropertyChangeListener {
         contextMenu.addSeparator();
 
         JMenuItem deleteAllComments = new JMenuItem("Delete All Comments");
+        JMenuItem deleteAllAnnotations = new JMenuItem("Delete All Annotations");
+        JMenuItem deleteAllBoardMarkings = new JMenuItem("Delete All Board Markings");
         JMenuItem deleteAllVariants = new JMenuItem("Delete All Variants");
         contextMenu.add(deleteAllComments);
+        contextMenu.add(deleteAllAnnotations);
+        contextMenu.add(deleteAllBoardMarkings);
         contextMenu.add(deleteAllVariants);
 
         contextMenu.show(e.getComponent(), e.getX(), e.getY());
@@ -202,6 +209,7 @@ public class View_Moves extends JEditorPane implements PropertyChangeListener {
         advantageBlack.addActionListener(controller_UI.addPosAnnotation(nodeId, CONSTANTS.NAG_BLACK_DECISIVE_ADVANTAGE));
         noPosAnnotation.addActionListener(controller_UI.removePosAnnotations(nodeId));
         removeAnnotation.addActionListener(controller_UI.removeMoveAndPosAnnotations(nodeId));
+        removeBoardMarkings.addActionListener(controller_UI.removeBoardMarkings(nodeId));
 
         moveVariantUp.addActionListener(controller_UI.moveVariantUp(nodeId));
         moveVariantDown.addActionListener(controller_UI.moveVariantDown(nodeId));
@@ -209,6 +217,8 @@ public class View_Moves extends JEditorPane implements PropertyChangeListener {
         deleteFromHere.addActionListener(controller_UI.deleteFromHere(nodeId));
 
         deleteAllComments.addActionListener(controller_UI.deleteAllComments());
+        deleteAllAnnotations.addActionListener(controller_UI.deleteAllAnnotations());
+        deleteAllBoardMarkings.addActionListener(controller_UI.deleteAllBoardMarkings());
         deleteAllVariants.addActionListener(controller_UI.deleteAllVariants());
 
     }

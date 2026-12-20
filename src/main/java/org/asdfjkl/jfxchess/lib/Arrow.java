@@ -1,5 +1,5 @@
 /* JFXChess - A Chess Graphical User Interface
- * Copyright (C) 2020-2025 Dominik Klein
+ * Copyright (C) 2020-2026 Dominik Klein
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -18,26 +18,43 @@
 
 package org.asdfjkl.jfxchess.lib;
 
+import java.util.Objects;
+
 public class Arrow {
 
     public int xFrom = 0;
     public int yFrom = 0;
     public int xTo = 0;
     public int yTo = 0;
+    public BoardMarkupColor color = BoardMarkupColor.GREEN;
+
+    public Arrow() {
+    }
+
+    public Arrow(int xFrom, int yFrom, int xTo, int yTo, BoardMarkupColor color) {
+        this.xFrom = xFrom;
+        this.yFrom = yFrom;
+        this.xTo = xTo;
+        this.yTo = yTo;
+        this.color = (color != null) ? color : BoardMarkupColor.GREEN;
+    }
+
+    public boolean sameEndpoints(Arrow other) {
+        return other != null
+                && other.xFrom == xFrom && other.yFrom == yFrom
+                && other.xTo == xTo && other.yTo == yTo;
+    }
 
     @Override
     public boolean equals(Object o) {
-
-        if (o instanceof Arrow) {
-            Arrow other = (Arrow) o;
-            if (other.xFrom == xFrom && other.yFrom == yFrom
-                    && other.xTo == xTo && other.yTo == yTo) {
-                return true;
-            } else {
-                return false;
-            }
-        } else {
+        if (!(o instanceof Arrow other)) {
             return false;
         }
+        return sameEndpoints(other) && other.color == color;
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(xFrom, yFrom, xTo, yTo, color);
     }
 }

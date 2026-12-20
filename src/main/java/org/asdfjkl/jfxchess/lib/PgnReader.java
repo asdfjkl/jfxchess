@@ -209,7 +209,8 @@ public class PgnReader {
                 // Look ahead for optional trailing comment or next game
                 while ((tkn = lexer.nextToken()) != PgnByteLexer.TOKEN_EOF) {
                     if (tkn == PgnByteLexer.TOKEN_COMMENT) {
-                        currentNode.setComment(lexer.getComment());
+                        BoardMarkupCodec.applyComment(currentNode, lexer.getComment(),
+                                BoardMarkupCodec.CommentDialect.PGN);
                     } else if (tkn == PgnByteLexer.TOKEN_TAG) {
                         lexer.pushBackToken();
                         break;
@@ -237,7 +238,8 @@ public class PgnReader {
             } else if (tkn == PgnByteLexer.TOKEN_NAG) {
                 currentNode.addNag(lexer.getNag());
             } else if (tkn == PgnByteLexer.TOKEN_COMMENT) {
-                currentNode.setComment(lexer.getComment());
+                BoardMarkupCodec.applyComment(currentNode, lexer.getComment(),
+                        BoardMarkupCodec.CommentDialect.PGN);
             }
 
             tkn = lexer.nextToken();

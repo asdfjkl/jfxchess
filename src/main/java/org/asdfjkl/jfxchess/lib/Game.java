@@ -1,5 +1,5 @@
 /* JFXChess - A Chess Graphical User Interface
- * Copyright (C) 2020-2025 Dominik Klein
+ * Copyright (C) 2020-2026 Dominik Klein
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -329,6 +329,17 @@ public class Game {
     }
 
     public void removeAllAnnotations() { this.removeAllAnnotationsRec(this.getRootNode()); }
+
+    private void removeBoardMarkupsRec(GameNode node) {
+        node.clearBoardMarkups();
+        for (GameNode var_i : node.getVariations()) {
+            this.removeBoardMarkupsRec(var_i);
+        }
+    }
+
+    public void removeAllBoardMarkups() {
+        this.removeBoardMarkupsRec(this.getRootNode());
+    }
 
     public void resetWithNewRootBoard(Board newRootBoard) {
         GameNode oldRoot = this.getRootNode();

@@ -379,6 +379,12 @@ public class Controller_UI {
         };
     }
 
+    public ActionListener removeBoardMarkings(int nodeId) {
+        return e -> {
+            model.removeBoardMarkings(nodeId);
+        };
+    }
+
     public ActionListener moveVariantUp(int nodeId) {
         return e -> {
             model.moveVariantUp(nodeId);
@@ -406,6 +412,18 @@ public class Controller_UI {
     public ActionListener deleteAllComments() {
         return e -> {
             model.deleteAllComments();
+        };
+    }
+
+    public ActionListener deleteAllAnnotations() {
+        return e -> {
+            model.deleteAllAnnotations();
+        };
+    }
+
+    public ActionListener deleteAllBoardMarkings() {
+        return e -> {
+            model.deleteAllBoardMarkings();
         };
     }
 

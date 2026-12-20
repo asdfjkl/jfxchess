@@ -131,11 +131,12 @@ public class Scid5MoveEncoder {
         int[] flagsHolder = new int[]{result.flags};
         int[] homePawnMask = new int[]{0xFFFF};
 
-        // Root node comments and NAGs
+        // Root node comments, board markups, and NAGs
         GameNode root = game.getRootNode();
-        if (root.getComment() != null && !root.getComment().isEmpty()) {
+        String rootComment = BoardMarkupCodec.formatComment(root);
+        if (!rootComment.isEmpty()) {
             movesStream.write(0x0C);
-            comments.add(root.getComment());
+            comments.add(rootComment);
             stats[0]++;
         }
         for (int nag : root.getNags()) {
@@ -322,10 +323,11 @@ public class Scid5MoveEncoder {
             stats[2]++; // nag count
         }
 
-        // Comment on this node
-        if (node.getComment() != null && !node.getComment().isEmpty()) {
+        // Comment and board markups on this node
+        String nodeComment = BoardMarkupCodec.formatComment(node);
+        if (!nodeComment.isEmpty()) {
             movesStream.write(0x0C);
-            comments.add(node.getComment());
+            comments.add(nodeComment);
             stats[0]++; // comment count
         }
     }
@@ -518,7 +520,8 @@ public class Scid5MoveEncoder {
         private final int[] flagsHolder = new int[1];
         private final int[] homePawnMask = new int[]{0xFFFF};
         private final ScidPosition scidPos = new ScidPosition();
-        private final ArrayDeque<ScidPosition> varStack = new ArrayDeque<>();
+        private final ScidPosition prevScidPos = new ScidPosition();
+        private final ArrayDeque<ScidPosition[]> varStack = new ArrayDeque<>();
         private boolean hasCustomStart = false;
         private String customFen = null;
         private ScidPosition endPos = null;
@@ -534,6 +537,7 @@ public class Scid5MoveEncoder {
             flagsHolder[0] = 0;
             homePawnMask[0] = 0xFFFF;
             scidPos.stdStart();
+            prevScidPos.copyFrom(scidPos);
             varStack.clear();
             hasCustomStart = false;
             customFen = null;
@@ -576,6 +580,7 @@ public class Scid5MoveEncoder {
             } else {
                 scidPos.stdStart();
             }
+            prevScidPos.copyFrom(scidPos);
 
             encodeExtraTagsFromMap(headers, tagsStream);
             return true;
@@ -583,6 +588,7 @@ public class Scid5MoveEncoder {
 
         @Override
         public boolean onMove(Board board, Move move, int ply, boolean isMainline) {
+            prevScidPos.copyFrom(scidPos);
             encodeMove(move, scidPos, movesStream, hpDepartures, homePawnMask, flagsHolder, isMainline);
             if (isMainline) {
                 stats[3]++; // mainline plies
@@ -595,14 +601,17 @@ public class Scid5MoveEncoder {
         public void onStartVariation() {
             stats[1]++; // variation count
             movesStream.write(0x0D);
-            varStack.push(scidPos.copy());
+            varStack.push(new ScidPosition[]{scidPos.copy(), prevScidPos.copy()});
+            scidPos.copyFrom(prevScidPos);
         }
 
         @Override
         public void onEndVariation() {
             movesStream.write(0x0E);
             if (!varStack.isEmpty()) {
-                scidPos.copyFrom(varStack.pop());
+                ScidPosition[] saved = varStack.pop();
+                scidPos.copyFrom(saved[0]);
+                prevScidPos.copyFrom(saved[1]);
             }
         }
 

@@ -1,5 +1,5 @@
 /* JFXChess - A Chess Graphical User Interface
- * Copyright (C) 2020-2025 Dominik Klein
+ * Copyright (C) 2020-2026 Dominik Klein
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -50,16 +50,53 @@ public class GameNode {
     }
 
     public void addOrRemoveArrow(Arrow arrow) {
-        if(arrows == null) {
+        if (arrow == null) {
+            return;
+        }
+        if (arrows == null) {
             arrows = new ArrayList<Arrow>();
             arrows.add(arrow);
-        } else {
-            if(!arrows.contains(arrow)) {
-                arrows.add(arrow);
-            } else {
-                int idx = arrows.indexOf(arrow);
-                arrows.remove(idx);
+            return;
+        }
+
+        // Same endpoints + same color toggles off; different color replaces in place.
+        for (int i = 0; i < arrows.size(); i++) {
+            Arrow existing = arrows.get(i);
+            if (!existing.sameEndpoints(arrow)) {
+                continue;
             }
+            if (existing.color == arrow.color) {
+                arrows.remove(i);
+            } else {
+                arrows.set(i, arrow);
+            }
+            return;
+        }
+        arrows.add(arrow);
+    }
+
+    public void putArrow(Arrow arrow) {
+        if (arrow == null) {
+            return;
+        }
+        if (arrows == null) {
+            arrows = new ArrayList<Arrow>();
+            arrows.add(arrow);
+            return;
+        }
+
+        for (int i = 0; i < arrows.size(); i++) {
+            if (arrows.get(i).sameEndpoints(arrow)) {
+                arrows.set(i, arrow);
+                return;
+            }
+        }
+        arrows.add(arrow);
+    }
+
+    public void clearArrows() {
+        if (arrows != null) {
+            arrows.clear();
         }
     }
 
@@ -71,17 +108,65 @@ public class GameNode {
     }
 
     public void addOrRemoveColoredField(ColoredField coloredField) {
-        if(coloredFields == null) {
+        if (coloredField == null) {
+            return;
+        }
+        if (coloredFields == null) {
             coloredFields = new ArrayList<ColoredField>();
             coloredFields.add(coloredField);
-        } else {
-            if(!coloredFields.contains(coloredField)) {
-                coloredFields.add(coloredField);
+            return;
+        }
+
+        // Same square + same color toggles off; different color replaces in place.
+        for (int i = 0; i < coloredFields.size(); i++) {
+            ColoredField existing = coloredFields.get(i);
+            if (!existing.sameSquare(coloredField)) {
+                continue;
+            }
+            if (existing.color == coloredField.color) {
+                coloredFields.remove(i);
             } else {
-                int idx = coloredFields.indexOf(coloredField);
-                coloredFields.remove(idx);
+                coloredFields.set(i, coloredField);
+            }
+            return;
+        }
+        coloredFields.add(coloredField);
+    }
+
+    public void putColoredField(ColoredField coloredField) {
+        if (coloredField == null) {
+            return;
+        }
+        if (coloredFields == null) {
+            coloredFields = new ArrayList<ColoredField>();
+            coloredFields.add(coloredField);
+            return;
+        }
+
+        for (int i = 0; i < coloredFields.size(); i++) {
+            if (coloredFields.get(i).sameSquare(coloredField)) {
+                coloredFields.set(i, coloredField);
+                return;
             }
         }
+        coloredFields.add(coloredField);
+    }
+
+    public void clearColoredFields() {
+        if (coloredFields != null) {
+            coloredFields.clear();
+        }
+    }
+
+    public void clearBoardMarkups() {
+        clearColoredFields();
+        clearArrows();
+    }
+
+    public boolean hasBoardMarkups() {
+        boolean hasFields = coloredFields != null && !coloredFields.isEmpty();
+        boolean hasArrows = arrows != null && !arrows.isEmpty();
+        return hasFields || hasArrows;
     }
 
 
