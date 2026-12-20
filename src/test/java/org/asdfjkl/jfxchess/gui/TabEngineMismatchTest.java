@@ -29,6 +29,14 @@ import java.util.List;
 
 public class TabEngineMismatchTest {
 
+    public static void runAll() {
+        testEngineAssociationMismatch();
+        testEngineOutputViewCrossTabLeakage();
+        testEngineLabelConfusion();
+        testEngineListenerDroppedOnTabSwitch();
+        testButtonStatesMismatch();
+    }
+
     public static void main(String[] args) {
         System.out.println("================================================================================");
         System.out.println("           Tab - Engine - EngineOutputView Invariant Verification Tests          ");
@@ -37,41 +45,9 @@ public class TabEngineMismatchTest {
         boolean allPassed = true;
 
         try {
-            testEngineAssociationMismatch();
+            runAll();
         } catch (Throwable t) {
-            System.err.println("Test 1 FAILED: " + t.getMessage());
-            t.printStackTrace(System.err);
-            allPassed = false;
-        }
-
-        try {
-            testEngineOutputViewCrossTabLeakage();
-        } catch (Throwable t) {
-            System.err.println("Test 2 FAILED: " + t.getMessage());
-            t.printStackTrace(System.err);
-            allPassed = false;
-        }
-
-        try {
-            testEngineLabelConfusion();
-        } catch (Throwable t) {
-            System.err.println("Test 3 FAILED: " + t.getMessage());
-            t.printStackTrace(System.err);
-            allPassed = false;
-        }
-
-        try {
-            testEngineListenerDroppedOnTabSwitch();
-        } catch (Throwable t) {
-            System.err.println("Test 4 FAILED: " + t.getMessage());
-            t.printStackTrace(System.err);
-            allPassed = false;
-        }
-
-        try {
-            testButtonStatesMismatch();
-        } catch (Throwable t) {
-            System.err.println("Test 5 FAILED: " + t.getMessage());
+            System.err.println("Invariant test FAILED: " + t.getMessage());
             t.printStackTrace(System.err);
             allPassed = false;
         }

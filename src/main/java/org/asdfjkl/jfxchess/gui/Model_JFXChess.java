@@ -67,6 +67,8 @@ public class Model_JFXChess {
     private static final String PREF_DB_SIDEBAR_WIDTH = "DB_SIDEBAR_WIDTH";
     private static final String PREF_DIVIDER_HORIZONTAL_RATIO = "DIVIDER_HORIZONTAL_RATIO";
     private static final String PREF_DIVIDER_VERTICAL_RATIO = "DIVIDER_VERTICAL_RATIO";
+    private static final String DEFAULT_PREFS_NODE = "/org/asdfjkl/jfxchess";
+    private static final String PREFS_NODE_PROPERTY = "jfxchess.prefs.node";
     private static final int DEFAULT_DB_SIDEBAR_WIDTH = 420;
 
     private GameSession gameSession;
@@ -867,9 +869,17 @@ private boolean shortcutsEnabled = true;
         setDbSidebarWidth(DEFAULT_DB_SIDEBAR_WIDTH);
     }
 
+    private static Preferences resolvePrefsNode() {
+        String customNode = System.getProperty(PREFS_NODE_PROPERTY);
+        if (customNode != null && !customNode.isBlank()) {
+            return Preferences.userRoot().node(customNode);
+        }
+        return Preferences.userRoot().node(DEFAULT_PREFS_NODE);
+    }
+
     public void save() {
 
-        prefs = Preferences.userRoot().node("/org/asdfjkl/jfxchess");
+        prefs = resolvePrefsNode();
 
         // Version
         prefs.putInt("modelVersion",modelVersion);
@@ -1006,7 +1016,7 @@ private boolean shortcutsEnabled = true;
 
     public void restorePreferencesAndSessions() {
 
-        prefs = Preferences.userRoot().node("/org/asdfjkl/jfxchess");
+        prefs = resolvePrefsNode();
         int mVersion = prefs.getInt("modelVersion", 0);
 
         // only restore if modelVersion fits - otherwise

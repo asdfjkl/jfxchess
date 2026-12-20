@@ -368,10 +368,10 @@ public class Board {
         }
         this.undoAvailable = false;
         this.lastMoveWasNull = false;
+        this.initPieceList();
         if(!this.isConsistent()) {
             throw new IllegalArgumentException("fen: board position from supplied fen is inconsistent in "+fen);
         }
-        this.initPieceList();
 
         this.zobristInitialized = false;
         this.posHashInitialized = false;

@@ -24,6 +24,7 @@ import javax.swing.*;
 import java.awt.event.ActionListener;
 import java.beans.PropertyChangeEvent;
 import java.beans.PropertyChangeListener;
+import java.io.File;
 import java.text.DecimalFormat;
 import java.text.NumberFormat;
 import java.time.LocalDate;
@@ -142,7 +143,18 @@ public class Controller_Engine implements PropertyChangeListener {
         }
         session.setActiveEngine(activeEngine);
         stopEngine(session);
-        sendCommand(session, "start " + activeEngine.getPath());
+
+        // Fail fast if engine binary path is blank or missing on disk (avoids 1.5s UI stall).
+        String enginePath = activeEngine.getPath();
+        if (enginePath == null || enginePath.isBlank()) {
+            return;
+        }
+        File engineFile = new File(enginePath);
+        if (engineFile.isAbsolute() && !engineFile.isFile()) {
+            return;
+        }
+
+        sendCommand(session, "start " + enginePath);
         int countMs = 0;
         do {
             try {

@@ -122,6 +122,11 @@ public class View_Moves extends JEditorPane implements PropertyChangeListener {
     }
 
     private void showContextMenu(MouseEvent e, int nodeId) {
+        buildContextMenu(nodeId).show(e.getComponent(), e.getX(), e.getY());
+    }
+
+    // Build move context menu for a node; package-private for GUI regression tests.
+    JPopupMenu buildContextMenu(int nodeId) {
         JPopupMenu contextMenu = new JPopupMenu();
 
         JMenuItem addEditComment = new JMenuItem("Add/Edit Comment");
@@ -189,8 +194,6 @@ public class View_Moves extends JEditorPane implements PropertyChangeListener {
         contextMenu.add(deleteAllBoardMarkings);
         contextMenu.add(deleteAllVariants);
 
-        contextMenu.show(e.getComponent(), e.getX(), e.getY());
-
         addEditComment.addActionListener(controller_UI.editComment());
         deleteComment.addActionListener(controller_UI.deleteComment(nodeId));
         blunder.addActionListener(controller_UI.addMoveAnnotation(nodeId, CONSTANTS.NAG_BLUNDER));
@@ -201,7 +204,7 @@ public class View_Moves extends JEditorPane implements PropertyChangeListener {
         brilliantMove.addActionListener(controller_UI.addMoveAnnotation(nodeId, CONSTANTS.NAG_BRILLIANT_MOVE));
         noMoveAnnotation.addActionListener(controller_UI.removeMoveAnnotations(nodeId));
 
-        unclear.addActionListener(controller_UI.addPosAnnotation(nodeId, CONSTANTS.NAG_DRAWISH_POSITION));
+        unclear.addActionListener(controller_UI.addPosAnnotation(nodeId, CONSTANTS.NAG_UNCLEAR_POSITION));
         drawish.addActionListener(controller_UI.addPosAnnotation(nodeId, CONSTANTS.NAG_DRAWISH_POSITION));
         slightAdvantageWhite.addActionListener(controller_UI.addPosAnnotation(nodeId, CONSTANTS.NAG_WHITE_SLIGHT_ADVANTAGE));
         slightAdvantageBlack.addActionListener(controller_UI.addPosAnnotation(nodeId, CONSTANTS.NAG_BLACK_SLIGHT_ADVANTAGE));
@@ -221,6 +224,7 @@ public class View_Moves extends JEditorPane implements PropertyChangeListener {
         deleteAllBoardMarkings.addActionListener(controller_UI.deleteAllBoardMarkings());
         deleteAllVariants.addActionListener(controller_UI.deleteAllVariants());
 
+        return contextMenu;
     }
 
 

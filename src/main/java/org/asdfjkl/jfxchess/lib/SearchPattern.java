@@ -264,23 +264,25 @@ public class SearchPattern {
         if(!site.isEmpty() && !(pgnGameInfo.getSite().toLowerCase().contains(site.toLowerCase()))) {
             return false;
         }
-        int year = -1;
-        String[] dateSplit = pgnGameInfo.getDate().split("\\.");
-        if(dateSplit.length > 0 && dateSplit[0].length() == 4) {
-            try {
-                year = Integer.parseInt(dateSplit[0]);
-            } catch (NumberFormatException e) {
+        if (checkYear) {
+            int year = -1;
+            String[] dateSplit = pgnGameInfo.getDate().split("\\.");
+            if (dateSplit.length > 0 && dateSplit[0].length() == 4) {
+                try {
+                    year = Integer.parseInt(dateSplit[0]);
+                } catch (NumberFormatException e) {
+                }
             }
-        }
-        if(dateSplit.length >= 3 && dateSplit[2].length() == 4) {
-            try {
-                year = Integer.parseInt(dateSplit[2]);
-            } catch (NumberFormatException e) {
+            if (dateSplit.length >= 3 && dateSplit[2].length() == 4) {
+                try {
+                    year = Integer.parseInt(dateSplit[2]);
+                } catch (NumberFormatException e) {
+                }
             }
-        }
-        if(year > 0) {
-            if(year < minYear || year > maxYear) {
-                return false;
+            if (year > 0) {
+                if (year < minYear || year > maxYear) {
+                    return false;
+                }
             }
         }
         if(!ignoreNameColor) {
@@ -345,10 +347,10 @@ public class SearchPattern {
         }
         if(checkElo == SEARCH_ONE_ELO) {
             boolean matchesEloCondition = false;
-            if(whiteElo > 0 && whiteElo > minElo && whiteElo < maxElo) {
+            if(whiteElo > 0 && whiteElo >= minElo && whiteElo <= maxElo) {
                 matchesEloCondition = true;
             }
-            if(blackElo > 0 && blackElo > minElo && blackElo < maxElo) {
+            if(blackElo > 0 && blackElo >= minElo && blackElo <= maxElo) {
                 matchesEloCondition = true;
             }
             if(!matchesEloCondition) {
@@ -358,10 +360,10 @@ public class SearchPattern {
         if(checkElo == SEARCH_BOTH_ELO) {
             boolean matchesWhiteEloCondition = false;
             boolean matchesBlackEloCondition = false;
-            if(whiteElo > 0 && whiteElo > minElo && whiteElo < maxElo) {
+            if(whiteElo > 0 && whiteElo >= minElo && whiteElo <= maxElo) {
                 matchesWhiteEloCondition = true;
             }
-            if(blackElo > 0 && blackElo > minElo && blackElo < maxElo) {
+            if(blackElo > 0 && blackElo >= minElo && blackElo <= maxElo) {
                 matchesBlackEloCondition = true;
             }
             if(!(matchesWhiteEloCondition && matchesBlackEloCondition)) {
@@ -380,7 +382,7 @@ public class SearchPattern {
             if(whiteElo > 0 && blackElo > 0) {
                 avgElo = (whiteElo + blackElo)/ 2;
             }
-            if(avgElo > minElo && avgElo < maxElo) {
+            if(avgElo >= minElo && avgElo <= maxElo) {
                 matchesAverageEloCondition = true;
             }
             if(!matchesAverageEloCondition) {
