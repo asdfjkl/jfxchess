@@ -257,7 +257,7 @@ public class DialogSetupPosition extends JDialog implements SetupPositionListene
             jcbWhite000.setSelected(false);
             jcbBlack00.setSelected(false);
             jcbBlack000.setSelected(false);
-            btnOk.setEnabled(true);
+            btnOk.setEnabled(viewSetupPosition.isConsistent());
         });
 
         btnCurrentPosition.addActionListener(e -> {

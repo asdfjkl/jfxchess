@@ -210,7 +210,7 @@ public class EngineOption {
             }
 
             if (optionString2ndPart.contains("type combo")) {
-                type = EN_OPT_TYPE_STRING;
+                type = EN_OPT_TYPE_COMBO;
                 for (int i = 0; i < opts.length; i++) {
                     if (opts[i].equals("default") && i + 1 < opts.length) {
                         comboDefault = opts[i + 1];
@@ -248,7 +248,7 @@ public class EngineOption {
             case EN_OPT_TYPE_SPIN:
                 return "option name " + name + " type spin default " + spinDefault + " min " + spinMin + " max " + spinMax;
             case EN_OPT_TYPE_STRING:
-                return "option name " + name + " type string default " + stringValue;
+                return "option name " + name + " type string default " + stringDefault;
             default:
                 return "";
         }

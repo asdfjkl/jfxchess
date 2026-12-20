@@ -103,6 +103,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
+import java.util.prefs.Preferences;
 
 public class TestCases {
 
@@ -303,7 +304,6 @@ public class TestCases {
         if (!testPerft("8/3K4/2p5/p2b2r1/5k2/8/8/1q6 b - - 1 67", 0, 1, 50)) allPassed = false;
         if (!testPerft("8/3K4/2p5/p2b2r1/5k2/8/8/1q6 b - - 1 67", 1, 2, 279)) allPassed = false;
 
-        if (!testPerft("rnbqkb1r/ppppp1pp/7n/4Pp2/8/8/PPPP1PPP/RNBQKBNR w KQkq f6 0 3", 4, 5, 11139762)) allPassed = false;
         if (!testPerft("rnbqkb1r/ppppp1pp/7n/4Pp2/8/8/PPPP1PPP/RNBQKBNR w KQkq f6 0 3", 4, 5, 11139762)) allPassed = false;
 
         if (!testPerft("rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8", 0, 1, 44)) allPassed = false;
@@ -1205,21 +1205,20 @@ public class TestCases {
 
     public void pgnMiddleGReadWriteCompareTest() {
 
-        System.out.println("TEST: scanning test_pgn_06.pgn, writing to temp.pgn via PgnChessDatabase and comparing");
+        System.out.println("TEST: scanning test_pgn_06.pgn, writing to temp PGN via PgnChessDatabase and comparing");
         String pgnFile = getPgnPath("test_pgn_06.pgn");
 
-        File tempFile = new File("temp.pgn");
-        tempFile.deleteOnExit();
-
+        Path tempPath = null;
         boolean readWriteSuccess = true;
+        PgnChessDatabase srcDb = new PgnChessDatabase();
+        PgnChessDatabase destDb = new PgnChessDatabase();
 
         try {
-            PgnChessDatabase srcDb = new PgnChessDatabase();
+            tempPath = Files.createTempFile("jfxchess_pgn_rw_", ".pgn");
             srcDb.open(pgnFile);
             srcDb.scanGames();
 
-            PgnChessDatabase destDb = new PgnChessDatabase();
-            destDb.createNew(tempFile.getAbsolutePath());
+            destDb.createNew(tempPath.toAbsolutePath().toString());
 
             for (GameInfo info : srcDb.getIndex()) {
                 Game g = srcDb.loadGame(info);
@@ -1229,17 +1228,29 @@ public class TestCases {
             System.out.println("FAIL: IOException during read/write: " + e.getMessage());
             e.printStackTrace();
             readWriteSuccess = false;
+        } finally {
+            closeQuietly(srcDb);
+            closeQuietly(destDb);
         }
 
-        if (!readWriteSuccess) {
-            throw new RuntimeException("pgnMiddleGReadWriteCompareTest read/write failed");
-        }
+        try {
+            if (!readWriteSuccess) {
+                throw new RuntimeException("pgnMiddleGReadWriteCompareTest read/write failed");
+            }
 
-        if (comparePgnFiles(pgnFile, tempFile.getAbsolutePath())) {
-            System.out.println("testing test_pgn_06.pgn read, write and compare ... pass");
-        } else {
-            System.out.println("testing test_pgn_06.pgn read, write and compare ... FAIL");
-            throw new RuntimeException("pgnMiddleGReadWriteCompareTest comparison failed");
+            if (comparePgnFiles(pgnFile, tempPath.toAbsolutePath().toString())) {
+                System.out.println("testing test_pgn_06.pgn read, write and compare ... pass");
+            } else {
+                System.out.println("testing test_pgn_06.pgn read, write and compare ... FAIL");
+                throw new RuntimeException("pgnMiddleGReadWriteCompareTest comparison failed");
+            }
+        } finally {
+            if (tempPath != null) {
+                try {
+                    Files.deleteIfExists(tempPath);
+                } catch (IOException ignored) {
+                }
+            }
         }
     }
 
@@ -1416,6 +1427,10 @@ public class TestCases {
 
     public void databaseLifecycleAndPersistenceTest() {
         System.out.println("TEST: Database lifecycle, detachment and persistence (PGN and SCID5)");
+        final String prefsProp = "jfxchess.prefs.node";
+        String prevPrefsNode = System.getProperty(prefsProp);
+        String testPrefsNode = "/org/asdfjkl/jfxchess_test/lifecycle_" + UUID.randomUUID();
+        System.setProperty(prefsProp, testPrefsNode);
         Path path = null;
         try {
             path = Files.createTempFile("jfxchess-db-lifecycle-", ".pgn");
@@ -1495,20 +1510,22 @@ public class TestCases {
             GameInfo currentInfo1 = database.getIndex().get(0);
             s1.setPgnSourceReference(new PgnSourceReference(database.getPath(), currentInfo1.getId(), database.getRevision()));
 
-            // Test DialogSave button enablement
-            DialogSave dlgAttached = new DialogSave(null, true);
-            JButton btnReplaceAttached = (JButton) dlgAttached.getContentPane().getComponent(0);
-            if (!btnReplaceAttached.isEnabled()) {
-                throw new AssertionError("Save (Replace) must be enabled when attached");
-            }
-            dlgAttached.dispose();
+            // Test DialogSave button enablement when GUI display is available
+            if (!java.awt.GraphicsEnvironment.isHeadless()) {
+                DialogSave dlgAttached = new DialogSave(null, true);
+                JButton btnReplaceAttached = (JButton) dlgAttached.getContentPane().getComponent(0);
+                if (!btnReplaceAttached.isEnabled()) {
+                    throw new AssertionError("Save (Replace) must be enabled when attached");
+                }
+                dlgAttached.dispose();
 
-            DialogSave dlgDetached = new DialogSave(null, false);
-            JButton btnReplaceDetached = (JButton) dlgDetached.getContentPane().getComponent(0);
-            if (btnReplaceDetached.isEnabled()) {
-                throw new AssertionError("Save (Replace) must be disabled when detached");
+                DialogSave dlgDetached = new DialogSave(null, false);
+                JButton btnReplaceDetached = (JButton) dlgDetached.getContentPane().getComponent(0);
+                if (btnReplaceDetached.isEnabled()) {
+                    throw new AssertionError("Save (Replace) must be disabled when detached");
+                }
+                dlgDetached.dispose();
             }
-            dlgDetached.dispose();
 
             // Test persistence on save()
             model.save();
@@ -1620,6 +1637,9 @@ public class TestCases {
             if (scidRestoredS1.getPgnSourceReference() == null) {
                 throw new AssertionError("Restored SCID5 session should be linked to database index");
             }
+            closeQuietly(scidRestore.getActiveDatabase());
+            closeQuietly(modelRestore.getActiveDatabase());
+            closeQuietly(modelRestoreMod.getActiveDatabase());
 
             // Clean up SCID5 temp files
             try {
@@ -1633,6 +1653,15 @@ public class TestCases {
         } catch (Exception exception) {
             throw new AssertionError("Database lifecycle and persistence test failed", exception);
         } finally {
+            try {
+                Preferences.userRoot().node(testPrefsNode).removeNode();
+            } catch (Exception ignored) {
+            }
+            if (prevPrefsNode == null) {
+                System.clearProperty(prefsProp);
+            } else {
+                System.setProperty(prefsProp, prevPrefsNode);
+            }
             if (path != null) {
                 try {
                     Files.deleteIfExists(path);
@@ -4916,6 +4945,7 @@ public class TestCases {
                 GameSession alphaTab = findSessionByWhite(model.getWorkspace(), "Alpha");
                 GameSession betaTab = findSessionByWhite(model.getWorkspace(), "Beta");
                 model.getWorkspace().setActiveSession(alphaTab);
+                model.setGameSession(alphaTab);
                 controllerPgn.goToNextGameInDatabase().actionPerformed(null);
                 if (model.getWorkspace().getActiveSession() != betaTab) {
                     throw new AssertionError("Next Game into an already-open game must focus existing tab");
@@ -4923,6 +4953,8 @@ public class TestCases {
                 assertNoDuplicateGameTabs(model.getWorkspace());
 
                 // Navigate from Beta (index 1) to Prev (index 0, Alpha - already open in another tab).
+                model.getWorkspace().setActiveSession(betaTab);
+                model.setGameSession(betaTab);
                 controllerPgn.goToPrevGameInDatabase().actionPerformed(null);
                 if (model.getWorkspace().getActiveSession() != alphaTab) {
                     throw new AssertionError("Prev Game into an already-open game must focus existing tab");
@@ -6310,62 +6342,64 @@ public class TestCases {
 
             pgnDb.close();
 
-            // 8. GUI defaults & menu placement check
-            SwingUtilities.invokeAndWait(() -> {
-                DialogCreateBook dlg = new DialogCreateBook(null);
-                BookBuildOptions defaults = dlg.getOptions();
-                assertTrue(defaults.getDepthMode() == BookBuildOptions.DepthMode.FIXED_PLIES,
-                        "Default depth mode must be FIXED_PLIES");
-                assertTrue(defaults.getMaxPlies() == 24,
-                        "Default max plies must be 24");
-                assertTrue(defaults.getCountFilterMode() == BookBuildOptions.CountFilterMode.EXCLUDE_AT_MOST,
-                        "Min count checkbox must be checked by default");
-                assertTrue(defaults.getMinMoveCount() == 100,
-                        "Default min move count must be 100");
-                assertTrue(defaults.getPercentFilterMode() == BookBuildOptions.PercentFilterMode.DISABLED,
-                        "Min percent checkbox must be unchecked by default");
-                assertTrue(defaults.getMinMovePercent() == 5,
-                        "Default min percent must be 5");
-                dlg.dispose();
+            // 8. GUI defaults & menu placement check (skipped in headless environments)
+            if (!java.awt.GraphicsEnvironment.isHeadless()) {
+                SwingUtilities.invokeAndWait(() -> {
+                    DialogCreateBook dlg = new DialogCreateBook(null);
+                    BookBuildOptions defaults = dlg.getOptions();
+                    assertTrue(defaults.getDepthMode() == BookBuildOptions.DepthMode.FIXED_PLIES,
+                            "Default depth mode must be FIXED_PLIES");
+                    assertTrue(defaults.getMaxPlies() == 24,
+                            "Default max plies must be 24");
+                    assertTrue(defaults.getCountFilterMode() == BookBuildOptions.CountFilterMode.EXCLUDE_AT_MOST,
+                            "Min count checkbox must be checked by default");
+                    assertTrue(defaults.getMinMoveCount() == 100,
+                            "Default min move count must be 100");
+                    assertTrue(defaults.getPercentFilterMode() == BookBuildOptions.PercentFilterMode.DISABLED,
+                            "Min percent checkbox must be unchecked by default");
+                    assertTrue(defaults.getMinMovePercent() == 5,
+                            "Default min percent must be 5");
+                    dlg.dispose();
 
-                Model_JFXChess model = new Model_JFXChess();
-                model.setWorkspace(new Workspace());
-                View_MainFrame frame = new View_MainFrame(model);
-                try {
-                    JMenuBar bar = frame.getJMenuBar();
-                    JMenu dbMenu = null;
-                    for (int i = 0; i < bar.getMenuCount(); i++) {
-                        JMenu m = bar.getMenu(i);
-                        if (m != null && "Database".equals(m.getText())) {
-                            dbMenu = m;
-                            break;
-                        }
-                    }
-                    assertTrue(dbMenu != null, "Database menu must exist");
-                    int exportIdx = -1;
-                    int createBookIdx = -1;
-                    JMenuItem createBookItem = null;
-                    for (int i = 0; i < dbMenu.getMenuComponentCount(); i++) {
-                        Component c = dbMenu.getMenuComponent(i);
-                        if (c instanceof JMenuItem mi) {
-                            if ("Export Games...".equals(mi.getText())) {
-                                exportIdx = i;
-                            } else if ("Create Opening Book...".equals(mi.getText())) {
-                                createBookIdx = i;
-                                createBookItem = mi;
+                    Model_JFXChess model = new Model_JFXChess();
+                    model.setWorkspace(new Workspace());
+                    View_MainFrame frame = new View_MainFrame(model);
+                    try {
+                        JMenuBar bar = frame.getJMenuBar();
+                        JMenu dbMenu = null;
+                        for (int i = 0; i < bar.getMenuCount(); i++) {
+                            JMenu m = bar.getMenu(i);
+                            if (m != null && "Database".equals(m.getText())) {
+                                dbMenu = m;
+                                break;
                             }
                         }
+                        assertTrue(dbMenu != null, "Database menu must exist");
+                        int exportIdx = -1;
+                        int createBookIdx = -1;
+                        JMenuItem createBookItem = null;
+                        for (int i = 0; i < dbMenu.getMenuComponentCount(); i++) {
+                            Component c = dbMenu.getMenuComponent(i);
+                            if (c instanceof JMenuItem mi) {
+                                if ("Export Games...".equals(mi.getText())) {
+                                    exportIdx = i;
+                                } else if ("Create Opening Book...".equals(mi.getText())) {
+                                    createBookIdx = i;
+                                    createBookItem = mi;
+                                }
+                            }
+                        }
+                        assertTrue(exportIdx >= 0 && createBookIdx == exportIdx + 2,
+                                "Create Opening Book... must be below Export Games... separated by a divider");
+                        assertTrue(dbMenu.getMenuComponent(exportIdx + 1) instanceof JSeparator,
+                                "Separator must appear between Export Games... and Create Opening Book...");
+                        assertTrue(createBookItem != null && createBookItem.isEnabled(),
+                                "Create Opening Book... must stay enabled when no database is open");
+                    } finally {
+                        frame.dispose();
                     }
-                    assertTrue(exportIdx >= 0 && createBookIdx == exportIdx + 2,
-                            "Create Opening Book... must be below Export Games... separated by a divider");
-                    assertTrue(dbMenu.getMenuComponent(exportIdx + 1) instanceof JSeparator,
-                            "Separator must appear between Export Games... and Create Opening Book...");
-                    assertTrue(createBookItem != null && createBookItem.isEnabled(),
-                            "Create Opening Book... must stay enabled when no database is open");
-                } finally {
-                    frame.dispose();
-                }
-            });
+                });
+            }
 
             System.out.println("polyglotExtBookBuilderTest PASSED.");
         } catch (Exception e) {

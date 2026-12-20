@@ -113,6 +113,7 @@ public class EngineInfo {
 
         pvList.clear();
         pvSan.clear();
+        pvUci.clear();
         score.clear();
         mate.clear();
         seesMate.clear();
@@ -124,6 +125,7 @@ public class EngineInfo {
 
         for(int i=0;i<Model_JFXChess.MAX_PV;i++ ) {
             pvSan.add("");
+            pvUci.add("");
             score.add(0);
             mate.add(0);
             seesMate.add(false);

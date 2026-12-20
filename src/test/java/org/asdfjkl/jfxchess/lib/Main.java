@@ -18,6 +18,9 @@
 
 package org.asdfjkl.jfxchess.lib;
 
+import org.asdfjkl.jfxchess.gui.TabEngineMismatchTest;
+import org.asdfjkl.jfxchess.gui.TestGuiAndEngineRegressions;
+
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -36,12 +39,14 @@ public class Main {
         }
 
         boolean runAll = false;
+        boolean runFast = false;
         boolean runLogic = false;
         boolean runPgn = false;
         boolean runSession = false;
-        boolean runPerft = false;
         boolean runScid = false;
         boolean runCbh = false;
+        boolean runGuiWindow = false;
+        boolean runPerft = false;
         boolean hasOption = false;
 
         for (String arg : args) {
@@ -50,6 +55,9 @@ public class Main {
                 return;
             } else if ("--all-tests".equals(arg) || "--all".equals(arg) || "run-all-tests".equals(arg)) {
                 runAll = true;
+                hasOption = true;
+            } else if ("--fast-tests".equals(arg) || "--build-tests".equals(arg)) {
+                runFast = true;
                 hasOption = true;
             } else if ("--logic-tests".equals(arg) || "--logic".equals(arg)) {
                 runLogic = true;
@@ -60,326 +68,261 @@ public class Main {
             } else if ("--run-session-tests".equals(arg) || "--session-tests".equals(arg) || "--session".equals(arg)) {
                 runSession = true;
                 hasOption = true;
-            } else if ("--perft".equals(arg)) {
-                runPerft = true;
-                hasOption = true;
             } else if ("--scid-tests".equals(arg) || "--scid".equals(arg) || "--scid5-tests".equals(arg)) {
                 runScid = true;
                 hasOption = true;
             } else if ("--cbh-tests".equals(arg) || "--cbh".equals(arg)) {
                 runCbh = true;
                 hasOption = true;
+            } else if ("--gui-window-tests".equals(arg)) {
+                runGuiWindow = true;
+                hasOption = true;
+            } else if ("--perft".equals(arg)) {
+                runPerft = true;
+                hasOption = true;
             }
         }
 
         if (hasOption) {
-            TestCases cases = new TestCases();
-            Map<String, Runnable> selectedTests = new LinkedHashMap<>();
+            boolean includeLogic = runAll || runFast || runLogic;
+            boolean includePgn = runAll || runFast || runPgn;
+            boolean includeSession = runAll || runFast || runSession;
+            boolean includeScid = runAll || runFast || runScid;
+            boolean includeCbh = runAll || runFast || runCbh;
+            boolean includeGuiWindow = runAll || runGuiWindow;
+            boolean includePerft = runAll || runPerft;
 
-            if (runAll || runLogic) {
-                selectedTests.put("fenTest", cases::fenTest);
-                selectedTests.put("runBitSetTest", cases::runBitSetTest);
-                selectedTests.put("runSanTest", cases::runSanTest);
-                selectedTests.put("targetedSanDisambiguationTest", cases::targetedSanDisambiguationTest);
-                selectedTests.put("sanResolverRobustnessAndNeverCrashTest", cases::sanResolverRobustnessAndNeverCrashTest);
-                selectedTests.put("runZobristTest", cases::runZobristTest);
-                selectedTests.put("gameTreeVariationManipulationTest", cases::gameTreeVariationManipulationTest);
-                selectedTests.put("uciPositionGenerationCustomFenTest", cases::uciPositionGenerationCustomFenTest);
-            }
+            Map<String, Runnable> selectedTests = collectTests(
+                    includeLogic, includePgn, includeSession,
+                    includeScid, includeCbh, includeGuiWindow, includePerft
+            );
 
-            if (runAll || runPgn) {
-                selectedTests.put("runPgnPrintTest", cases::runPgnPrintTest);
-                selectedTests.put("readGamesByStringTest", cases::readGamesByStringTest);
-                selectedTests.put("pgnReadGameTest", cases::pgnReadGameTest);
-                selectedTests.put("pgnReadMiddleGTest", cases::pgnReadMiddleGTest);
-                selectedTests.put("pgnScanTest", cases::pgnScanTest);
-                selectedTests.put("pgnReadSingleEntryTestOpenClose", cases::pgnReadSingleEntryTestOpenClose);
-                selectedTests.put("pgnReadSingleEntryTestSeekWithinRAF", cases::pgnReadSingleEntryTestSeekWithinRAF);
-                selectedTests.put("pgnReadAllMillBaseTest", cases::pgnReadAllMillBaseTest);
-                selectedTests.put("runPosHashTest", cases::runPosHashTest);
-                selectedTests.put("pgnMoveAmbiguityUTFTest", cases::pgnMoveAmbiguityUTFTest);
-                selectedTests.put("pgnMiddleGReadWriteCompareTest", cases::pgnMiddleGReadWriteCompareTest);
-                selectedTests.put("pgnGameInfoSurnameExtractionTest", cases::pgnGameInfoSurnameExtractionTest);
-                selectedTests.put("corruptedPgnSafeRecoveryTest", cases::corruptedPgnSafeRecoveryTest);
-                selectedTests.put("boardMarkupPersistenceTest", TestBoardMarkupPersistence::runAll);
-            }
-
-            if (runAll || runSession) {
-                selectedTests.put("workspaceSessionIsolationTest", cases::workspaceSessionIsolationTest);
-                selectedTests.put("pgnDocumentSessionSynchronizationTest", cases::pgnDocumentSessionSynchronizationTest);
-                selectedTests.put("workspaceCrossSessionSyncAndStaleTest", cases::workspaceCrossSessionSyncAndStaleTest);
-                selectedTests.put("chessDatabaseSessionSynchronizationTest", cases::chessDatabaseSessionSynchronizationTest);
-                selectedTests.put("databaseLifecycleAndPersistenceTest", cases::databaseLifecycleAndPersistenceTest);
-                selectedTests.put("browserTabBehaviorTest", cases::browserTabBehaviorTest);
-                selectedTests.put("databaseMenuActionStateTest", cases::databaseMenuActionStateTest);
-                selectedTests.put("databaseSidebarBehaviorTest", cases::databaseSidebarBehaviorTest);
-                selectedTests.put("databaseExportAndMultiSelectTest", cases::databaseExportAndMultiSelectTest);
-                selectedTests.put("gameTabLayoutRestoreTest", cases::gameTabLayoutRestoreTest);
-                selectedTests.put("databaseSequentialNavigationTest", cases::databaseSequentialNavigationTest);
-                selectedTests.put("databasePositionSearchTest", SearchPositionTest::runAll);
-                selectedTests.put("liveViewUiBehaviorTest", cases::liveViewUiBehaviorTest);
-                selectedTests.put("bookSanDisplayTest", cases::bookSanDisplayTest);
-                selectedTests.put("highDpiScaleSplitTest", cases::highDpiScaleSplitTest);
-                selectedTests.put("wdlRendererTest", cases::wdlRendererTest);
-                selectedTests.put("bookViewLayoutTest", cases::bookViewLayoutTest);
-                selectedTests.put("tabBarScalingAndIconTest", cases::tabBarScalingAndIconTest);
-                selectedTests.put("splashAssetPackagingTest", cases::splashAssetPackagingTest);
-                selectedTests.put("versionSyncTest", cases::versionSyncTest);
-                selectedTests.put("fileChooserDoubleClickTest", cases::fileChooserDoubleClickTest);
-                selectedTests.put("polyglotExtBookBuilderTest", cases::polyglotExtBookBuilderTest);
-                selectedTests.put("playerReportTestSuite", TestPlayerReport::runAll);
-            }
-
-            if (runAll || runScid) {
-                selectedTests.put("scid5ReadSampleDatabaseIndexTest", cases::scid5ReadSampleDatabaseIndexTest);
-                selectedTests.put("scid5LoadGamesTest", cases::scid5LoadGamesTest);
-                selectedTests.put("scid5RoundTripEncodeDecodeTest", cases::scid5RoundTripEncodeDecodeTest);
-                selectedTests.put("scid5WriteOperationsTest", cases::scid5WriteOperationsTest);
-                selectedTests.put("scid5SearchTest", cases::scid5SearchTest);
-                selectedTests.put("scid5BufferedSearchTest", cases::scid5BufferedSearchTest);
-                selectedTests.put("databaseImportGamesTest", cases::databaseImportGamesTest);
-            }
-
-            if (runAll || runCbh) {
-                selectedTests.put("syntheticCbhStandardAndFeaturesTest", TestCbhSupport::syntheticCbhStandardAndFeaturesTest);
-                selectedTests.put("syntheticTwoCbhAnd2LidEdgeCasesTest", TestCbhSupport::syntheticTwoCbhAnd2LidEdgeCasesTest);
-                selectedTests.put("syntheticCbhAndTwoCbhToScid5RoundTripTest", TestCbhSupport::syntheticCbhAndTwoCbhToScid5RoundTripTest);
-                selectedTests.put("readOnlyGuiGuardsAndWorkspaceTest", TestCbhSupport::readOnlyGuiGuardsAndWorkspaceTest);
-                selectedTests.put("cbhWriteOperationsAndRoundTripTest", TestCbhSupport::cbhWriteOperationsAndRoundTripTest);
-                selectedTests.put("twoCbhWriteOperationsAndRoundTripTest", TestCbhSupport::twoCbhWriteOperationsAndRoundTripTest);
-                selectedTests.put("cbhAndTwoCbhCrossFormatImportTest", TestCbhSupport::cbhAndTwoCbhCrossFormatImportTest);
-                selectedTests.put("cbhAndTwoCbhWorkspaceSessionSyncTest", TestCbhSupport::cbhAndTwoCbhWorkspaceSessionSyncTest);
-            }
-
-            if (runAll || runPerft) {
-                selectedTests.put("runPerfT", cases::runPerfT);
-            }
-
-            String suiteName;
-            if (runAll) {
-                suiteName = "All Tests";
-            } else {
-                ArrayList<String> parts = new ArrayList<>();
-                if (runLogic) parts.add("Logic Tests");
-                if (runPgn) parts.add("PGN Tests");
-                if (runSession) parts.add("Session Tests");
-                if (runScid) parts.add("SCID5 Tests");
-                if (runCbh) {
-                    parts.add("CBH/2CBH Tests");
-                }
-                if (runPerft) parts.add("Perft Tests");
-                suiteName = String.join(", ", parts);
-            }
+            String suiteName = formatSuiteName(
+                    runAll, runFast, runLogic, runPgn,
+                    runSession, runScid, runCbh, runGuiWindow, runPerft
+            );
 
             boolean success = runTests(suiteName, selectedTests);
-            if (!success) {
-                System.exit(1);
-            }
+            System.exit(success ? 0 : 1);
+        }
+
+        // Legacy single-test argument triggers or PGN file dump
+        String firstArg = args[0];
+        if (runSingleNamedTest(firstArg)) {
             System.exit(0);
         }
 
-        // Support legacy single-test argument triggers or file execution
-        String firstArg = args[0];
-        if ("database-lifecycle-test".equals(firstArg)) {
-            new TestCases().databaseLifecycleAndPersistenceTest();
-            System.exit(0);
-        } else if ("workspace-session-isolation-test".equals(firstArg)) {
-            new TestCases().workspaceSessionIsolationTest();
-            System.exit(0);
-        } else if ("pgn-document-session-synchronization-test".equals(firstArg)) {
-            new TestCases().pgnDocumentSessionSynchronizationTest();
-            System.exit(0);
-        } else if ("chess-database-test".equals(firstArg)) {
-            new TestCases().chessDatabaseSessionSynchronizationTest();
-            System.exit(0);
-        } else if ("pgn-game-info-surname-test".equals(firstArg)) {
-            new TestCases().pgnGameInfoSurnameExtractionTest();
-            System.exit(0);
-        } else if ("browser-tab-behavior-test".equals(firstArg)) {
-            new TestCases().browserTabBehaviorTest();
-            System.exit(0);
-        } else if ("database-menu-action-state-test".equals(firstArg)) {
-            new TestCases().databaseMenuActionStateTest();
-            System.exit(0);
-        } else if ("database-sidebar-test".equals(firstArg)) {
-            new TestCases().databaseSidebarBehaviorTest();
-            System.exit(0);
-        } else if ("database-export-multiselect-test".equals(firstArg)) {
-            new TestCases().databaseExportAndMultiSelectTest();
-            System.exit(0);
-        } else if ("game-tab-layout-restore-test".equals(firstArg)) {
-            new TestCases().gameTabLayoutRestoreTest();
-            System.exit(0);
-        } else if ("game-tree-variation-test".equals(firstArg)) {
-            new TestCases().gameTreeVariationManipulationTest();
-            System.exit(0);
-        } else if ("workspace-cross-session-sync-test".equals(firstArg)) {
-            new TestCases().workspaceCrossSessionSyncAndStaleTest();
-            System.exit(0);
-        } else if ("database-sequential-nav-test".equals(firstArg)) {
-            new TestCases().databaseSequentialNavigationTest();
-            System.exit(0);
-        } else if ("database-position-search-test".equals(firstArg)) {
-            SearchPositionTest.runAll();
-            System.exit(0);
-        } else if ("uci-position-custom-fen-test".equals(firstArg)) {
-            new TestCases().uciPositionGenerationCustomFenTest();
-            System.exit(0);
-        } else if ("targeted-san-test".equals(firstArg)) {
-            new TestCases().targetedSanDisambiguationTest();
-            System.exit(0);
-        } else if ("san-robustness-test".equals(firstArg)) {
-            new TestCases().sanResolverRobustnessAndNeverCrashTest();
-            System.exit(0);
-        } else if ("corrupted-pgn-test".equals(firstArg)) {
-            new TestCases().corruptedPgnSafeRecoveryTest();
-            System.exit(0);
-        } else if ("database-import-games-test".equals(firstArg)) {
-            new TestCases().databaseImportGamesTest();
-            System.exit(0);
-        } else if ("cbh-tests".equals(firstArg)) {
-            TestCbhSupport.runAll();
-            System.exit(0);
-        } else if ("book-san-test".equals(firstArg)) {
-            new TestCases().bookSanDisplayTest();
-            System.exit(0);
-        } else if ("high-dpi-scale-split-test".equals(firstArg)) {
-            new TestCases().highDpiScaleSplitTest();
-            System.exit(0);
-        } else if ("wdl-renderer-test".equals(firstArg)) {
-            new TestCases().wdlRendererTest();
-            System.exit(0);
-        } else if ("book-view-layout-test".equals(firstArg)) {
-            new TestCases().bookViewLayoutTest();
-            System.exit(0);
-        } else if ("tab-bar-scaling-test".equals(firstArg)) {
-            new TestCases().tabBarScalingAndIconTest();
-            System.exit(0);
-        } else if ("splash-asset-packaging-test".equals(firstArg)) {
-            new TestCases().splashAssetPackagingTest();
-            System.exit(0);
-        } else if ("version-sync-test".equals(firstArg)) {
-            new TestCases().versionSyncTest();
-            System.exit(0);
-        } else if ("scid5-buffered-search-test".equals(firstArg)) {
-            new TestCases().scid5BufferedSearchTest();
-            System.exit(0);
-        } else if ("liveview-ui-behavior-test".equals(firstArg)) {
-            new TestCases().liveViewUiBehaviorTest();
-            System.exit(0);
-        } else if ("file-chooser-double-click-test".equals(firstArg)) {
-            new TestCases().fileChooserDoubleClickTest();
-            System.exit(0);
-        } else if ("polyglot-ext-book-builder-test".equals(firstArg)) {
-            new TestCases().polyglotExtBookBuilderTest();
-            System.exit(0);
-        } else if ("player-report-test".equals(firstArg)) {
-            TestPlayerReport.runAll();
-            System.exit(0);
-        } else if ("board-markup-persistence-test".equals(firstArg)) {
-            TestBoardMarkupPersistence.runAll();
-            System.exit(0);
-        } else {
-            boolean printOutput = true;
-            if (args.length > 1 && "noout".equals(args[1])) {
-                printOutput = false;
-            }
-            processPgnFile(firstArg, printOutput);
-        }
+        boolean printOutput = !(args.length > 1 && "noout".equals(args[1]));
+        processPgnFile(firstArg, printOutput);
     }
 
     public static void printHelp() {
         System.out.println("Usage:");
-        System.out.println("  java -jar jchesslib.jar [OPTIONS]");
-        System.out.println("  java -jar jchesslib.jar <pgn-file> [noout]");
+        System.out.println("  java -cp ... org.asdfjkl.jfxchess.lib.Main [OPTIONS]");
+        System.out.println("  java -cp ... org.asdfjkl.jfxchess.lib.Main <pgn-file> [noout]");
         System.out.println();
         System.out.println("Options:");
         System.out.println("  (no parameters)      Run all tests");
-        System.out.println("  --all-tests          Run all tests (logic, pgn, session, scid5, perft)");
-        System.out.println("  --perft              Run move generation perft tests (runPerfT)");
-        System.out.println("  --logic-tests        Run core logic tests (fenTest, runBitSetTest, runSanTest, runZobristTest, tree, uci)");
-        System.out.println("  --pgn-tests          Run all tests involving PGN");
-        System.out.println("  --run-session-tests  Run session/database tests (workspace, pgn document, chess database, browser tab, seq nav)");
-        System.out.println("  --scid-tests         Run tests for SCID5 database support");
+        System.out.println("  --fast-tests         Run full build-gate regression suite (excludes deep Perft & visible-window restore)");
+        System.out.println("  --all-tests          Run all tests (logic, pgn, session, scid5, cbh, gui-window, deep perft)");
+        System.out.println("  --logic-tests        Run core logic, fast Perft, SAN, Zobrist, tree, search, HTML tests");
+        System.out.println("  --pgn-tests          Run PGN and board-markup persistence tests");
+        System.out.println("  --run-session-tests  Run session, workspace, engine, book, report, and GUI tests");
+        System.out.println("  --scid-tests         Run SCID5 database tests");
+        System.out.println("  --cbh-tests          Run CBH and 2CBH database tests");
+        System.out.println("  --gui-window-tests   Run visible-window layout restore tests");
+        System.out.println("  --perft              Run deep Perft move generation suite (slow)");
         System.out.println("  --help, -h           Display this help message and exit");
     }
 
     public static boolean runAllTests() {
+        Map<String, Runnable> tests = collectTests(true, true, true, true, true, true, true);
+        return runTests("All Tests", tests);
+    }
+
+    // Single source of truth for all test suite registrations.
+    static Map<String, Runnable> collectTests(boolean includeLogic,
+                                              boolean includePgn,
+                                              boolean includeSession,
+                                              boolean includeScid,
+                                              boolean includeCbh,
+                                              boolean includeGuiWindow,
+                                              boolean includePerft) {
         TestCases cases = new TestCases();
         Map<String, Runnable> tests = new LinkedHashMap<>();
 
-        // Logic tests
-        tests.put("fenTest", cases::fenTest);
-        tests.put("runBitSetTest", cases::runBitSetTest);
-        tests.put("runSanTest", cases::runSanTest);
-        tests.put("targetedSanDisambiguationTest", cases::targetedSanDisambiguationTest);
-        tests.put("sanResolverRobustnessAndNeverCrashTest", cases::sanResolverRobustnessAndNeverCrashTest);
-        tests.put("runZobristTest", cases::runZobristTest);
-        tests.put("gameTreeVariationManipulationTest", cases::gameTreeVariationManipulationTest);
-        tests.put("uciPositionGenerationCustomFenTest", cases::uciPositionGenerationCustomFenTest);
+        if (includeLogic) {
+            tests.put("fenTest", cases::fenTest);
+            tests.put("runBitSetTest", cases::runBitSetTest);
+            tests.put("runSanTest", cases::runSanTest);
+            tests.put("targetedSanDisambiguationTest", cases::targetedSanDisambiguationTest);
+            tests.put("sanResolverRobustnessAndNeverCrashTest", cases::sanResolverRobustnessAndNeverCrashTest);
+            tests.put("runZobristTest", cases::runZobristTest);
+            tests.put("gameTreeVariationManipulationTest", cases::gameTreeVariationManipulationTest);
+            tests.put("uciPositionGenerationCustomFenTest", cases::uciPositionGenerationCustomFenTest);
+            tests.put("coreRulesAndSearchSuite", TestCoreRulesAndSearch::runAll);
+        }
 
-        // PGN tests
-        tests.put("runPgnPrintTest", cases::runPgnPrintTest);
-        tests.put("readGamesByStringTest", cases::readGamesByStringTest);
-        tests.put("pgnReadGameTest", cases::pgnReadGameTest);
-        tests.put("pgnReadMiddleGTest", cases::pgnReadMiddleGTest);
-        tests.put("pgnScanTest", cases::pgnScanTest);
-        tests.put("pgnReadSingleEntryTestOpenClose", cases::pgnReadSingleEntryTestOpenClose);
-        tests.put("pgnReadSingleEntryTestSeekWithinRAF", cases::pgnReadSingleEntryTestSeekWithinRAF);
-        tests.put("pgnReadAllMillBaseTest", cases::pgnReadAllMillBaseTest);
-        tests.put("runPosHashTest", cases::runPosHashTest);
-        tests.put("pgnMoveAmbiguityUTFTest", cases::pgnMoveAmbiguityUTFTest);
-        tests.put("pgnMiddleGReadWriteCompareTest", cases::pgnMiddleGReadWriteCompareTest);
-        tests.put("pgnGameInfoSurnameExtractionTest", cases::pgnGameInfoSurnameExtractionTest);
-        tests.put("corruptedPgnSafeRecoveryTest", cases::corruptedPgnSafeRecoveryTest);
-        tests.put("boardMarkupPersistenceTest", TestBoardMarkupPersistence::runAll);
+        if (includePgn) {
+            tests.put("runPgnPrintTest", cases::runPgnPrintTest);
+            tests.put("readGamesByStringTest", cases::readGamesByStringTest);
+            tests.put("pgnReadGameTest", cases::pgnReadGameTest);
+            tests.put("pgnReadMiddleGTest", cases::pgnReadMiddleGTest);
+            tests.put("pgnScanTest", cases::pgnScanTest);
+            tests.put("pgnReadSingleEntryTestOpenClose", cases::pgnReadSingleEntryTestOpenClose);
+            tests.put("pgnReadSingleEntryTestSeekWithinRAF", cases::pgnReadSingleEntryTestSeekWithinRAF);
+            tests.put("pgnReadAllMillBaseTest", cases::pgnReadAllMillBaseTest);
+            tests.put("runPosHashTest", cases::runPosHashTest);
+            tests.put("pgnMoveAmbiguityUTFTest", cases::pgnMoveAmbiguityUTFTest);
+            tests.put("pgnMiddleGReadWriteCompareTest", cases::pgnMiddleGReadWriteCompareTest);
+            tests.put("pgnGameInfoSurnameExtractionTest", cases::pgnGameInfoSurnameExtractionTest);
+            tests.put("corruptedPgnSafeRecoveryTest", cases::corruptedPgnSafeRecoveryTest);
+            tests.put("boardMarkupPersistenceTest", TestBoardMarkupPersistence::runAll);
+        }
 
-        // SCID5 tests
-        tests.put("scid5ReadSampleDatabaseIndexTest", cases::scid5ReadSampleDatabaseIndexTest);
-        tests.put("scid5LoadGamesTest", cases::scid5LoadGamesTest);
-        tests.put("scid5RoundTripEncodeDecodeTest", cases::scid5RoundTripEncodeDecodeTest);
-        tests.put("scid5WriteOperationsTest", cases::scid5WriteOperationsTest);
-        tests.put("scid5SearchTest", cases::scid5SearchTest);
-        tests.put("scid5BufferedSearchTest", cases::scid5BufferedSearchTest);
+        if (includeScid) {
+            tests.put("scid5ReadSampleDatabaseIndexTest", cases::scid5ReadSampleDatabaseIndexTest);
+            tests.put("scid5LoadGamesTest", cases::scid5LoadGamesTest);
+            tests.put("scid5RoundTripEncodeDecodeTest", cases::scid5RoundTripEncodeDecodeTest);
+            tests.put("scid5WriteOperationsTest", cases::scid5WriteOperationsTest);
+            tests.put("scid5SearchTest", cases::scid5SearchTest);
+            tests.put("scid5BufferedSearchTest", cases::scid5BufferedSearchTest);
+            tests.put("databaseImportGamesTest", cases::databaseImportGamesTest);
+        }
 
-        // Session tests
-        tests.put("workspaceSessionIsolationTest", cases::workspaceSessionIsolationTest);
-        tests.put("pgnDocumentSessionSynchronizationTest", cases::pgnDocumentSessionSynchronizationTest);
-        tests.put("workspaceCrossSessionSyncAndStaleTest", cases::workspaceCrossSessionSyncAndStaleTest);
-        tests.put("chessDatabaseSessionSynchronizationTest", cases::chessDatabaseSessionSynchronizationTest);
-        tests.put("browserTabBehaviorTest", cases::browserTabBehaviorTest);
-        tests.put("databaseLifecycleAndPersistenceTest", cases::databaseLifecycleAndPersistenceTest);
-        tests.put("databaseMenuActionStateTest", cases::databaseMenuActionStateTest);
-        tests.put("databaseSidebarBehaviorTest", cases::databaseSidebarBehaviorTest);
-        tests.put("gameTabLayoutRestoreTest", cases::gameTabLayoutRestoreTest);
-        tests.put("databaseSequentialNavigationTest", cases::databaseSequentialNavigationTest);
-        tests.put("databasePositionSearchTest", SearchPositionTest::runAll);
-        tests.put("liveViewUiBehaviorTest", cases::liveViewUiBehaviorTest);
-        tests.put("bookSanDisplayTest", cases::bookSanDisplayTest);
-        tests.put("highDpiScaleSplitTest", cases::highDpiScaleSplitTest);
-        tests.put("wdlRendererTest", cases::wdlRendererTest);
-        tests.put("bookViewLayoutTest", cases::bookViewLayoutTest);
-        tests.put("tabBarScalingAndIconTest", cases::tabBarScalingAndIconTest);
-        tests.put("splashAssetPackagingTest", cases::splashAssetPackagingTest);
-        tests.put("versionSyncTest", cases::versionSyncTest);
-        tests.put("fileChooserDoubleClickTest", cases::fileChooserDoubleClickTest);
-        tests.put("polyglotExtBookBuilderTest", cases::polyglotExtBookBuilderTest);
-        tests.put("playerReportTestSuite", TestPlayerReport::runAll);
+        if (includeSession) {
+            tests.put("workspaceSessionIsolationTest", cases::workspaceSessionIsolationTest);
+            tests.put("pgnDocumentSessionSynchronizationTest", cases::pgnDocumentSessionSynchronizationTest);
+            tests.put("workspaceCrossSessionSyncAndStaleTest", cases::workspaceCrossSessionSyncAndStaleTest);
+            tests.put("chessDatabaseSessionSynchronizationTest", cases::chessDatabaseSessionSynchronizationTest);
+            tests.put("databaseLifecycleAndPersistenceTest", cases::databaseLifecycleAndPersistenceTest);
+            tests.put("browserTabBehaviorTest", cases::browserTabBehaviorTest);
+            tests.put("databaseMenuActionStateTest", cases::databaseMenuActionStateTest);
+            tests.put("databaseSidebarBehaviorTest", cases::databaseSidebarBehaviorTest);
+            tests.put("databaseExportAndMultiSelectTest", cases::databaseExportAndMultiSelectTest);
+            tests.put("databaseSequentialNavigationTest", cases::databaseSequentialNavigationTest);
+            tests.put("databasePositionSearchTest", SearchPositionTest::runAll);
+            tests.put("liveViewUiBehaviorTest", cases::liveViewUiBehaviorTest);
+            tests.put("bookSanDisplayTest", cases::bookSanDisplayTest);
+            tests.put("highDpiScaleSplitTest", cases::highDpiScaleSplitTest);
+            tests.put("wdlRendererTest", cases::wdlRendererTest);
+            tests.put("bookViewLayoutTest", cases::bookViewLayoutTest);
+            tests.put("tabBarScalingAndIconTest", cases::tabBarScalingAndIconTest);
+            tests.put("splashAssetPackagingTest", cases::splashAssetPackagingTest);
+            tests.put("versionSyncTest", cases::versionSyncTest);
+            tests.put("fileChooserDoubleClickTest", cases::fileChooserDoubleClickTest);
+            tests.put("polyglotExtBookBuilderTest", cases::polyglotExtBookBuilderTest);
+            tests.put("playerReportTestSuite", TestPlayerReport::runAll);
+            tests.put("tabEngineMismatchTest", TabEngineMismatchTest::runAll);
+            tests.put("guiAndEngineRegressionsSuite", TestGuiAndEngineRegressions::runAll);
+        }
 
-        // CBH / 2CBH tests
-        tests.put("syntheticCbhStandardAndFeaturesTest", TestCbhSupport::syntheticCbhStandardAndFeaturesTest);
-        tests.put("syntheticTwoCbhAnd2LidEdgeCasesTest", TestCbhSupport::syntheticTwoCbhAnd2LidEdgeCasesTest);
-        tests.put("syntheticCbhAndTwoCbhToScid5RoundTripTest", TestCbhSupport::syntheticCbhAndTwoCbhToScid5RoundTripTest);
-        tests.put("readOnlyGuiGuardsAndWorkspaceTest", TestCbhSupport::readOnlyGuiGuardsAndWorkspaceTest);
-        tests.put("cbhWriteOperationsAndRoundTripTest", TestCbhSupport::cbhWriteOperationsAndRoundTripTest);
-        tests.put("twoCbhWriteOperationsAndRoundTripTest", TestCbhSupport::twoCbhWriteOperationsAndRoundTripTest);
-        tests.put("cbhAndTwoCbhCrossFormatImportTest", TestCbhSupport::cbhAndTwoCbhCrossFormatImportTest);
-        tests.put("cbhAndTwoCbhWorkspaceSessionSyncTest", TestCbhSupport::cbhAndTwoCbhWorkspaceSessionSyncTest);
+        if (includeCbh) {
+            tests.put("syntheticCbhStandardAndFeaturesTest", TestCbhSupport::syntheticCbhStandardAndFeaturesTest);
+            tests.put("syntheticTwoCbhAnd2LidEdgeCasesTest", TestCbhSupport::syntheticTwoCbhAnd2LidEdgeCasesTest);
+            tests.put("syntheticCbhAndTwoCbhToScid5RoundTripTest", TestCbhSupport::syntheticCbhAndTwoCbhToScid5RoundTripTest);
+            tests.put("readOnlyGuiGuardsAndWorkspaceTest", TestCbhSupport::readOnlyGuiGuardsAndWorkspaceTest);
+            tests.put("cbhWriteOperationsAndRoundTripTest", TestCbhSupport::cbhWriteOperationsAndRoundTripTest);
+            tests.put("twoCbhWriteOperationsAndRoundTripTest", TestCbhSupport::twoCbhWriteOperationsAndRoundTripTest);
+            tests.put("cbhAndTwoCbhCrossFormatImportTest", TestCbhSupport::cbhAndTwoCbhCrossFormatImportTest);
+            tests.put("cbhAndTwoCbhWorkspaceSessionSyncTest", TestCbhSupport::cbhAndTwoCbhWorkspaceSessionSyncTest);
+        }
 
-        // Perft tests
-        tests.put("runPerfT", cases::runPerfT);
+        if (includeGuiWindow) {
+            tests.put("gameTabLayoutRestoreTest", cases::gameTabLayoutRestoreTest);
+        }
 
-        return runTests("All Tests", tests);
+        if (includePerft) {
+            tests.put("runPerfT", cases::runPerfT);
+        }
+
+        return tests;
+    }
+
+    private static String formatSuiteName(boolean runAll,
+                                          boolean runFast,
+                                          boolean runLogic,
+                                          boolean runPgn,
+                                          boolean runSession,
+                                          boolean runScid,
+                                          boolean runCbh,
+                                          boolean runGuiWindow,
+                                          boolean runPerft) {
+        if (runAll) {
+            return "All Tests";
+        }
+        if (runFast) {
+            return "Fast Build Regression Tests";
+        }
+        ArrayList<String> parts = new ArrayList<>();
+        if (runLogic) {
+            parts.add("Logic Tests");
+        }
+        if (runPgn) {
+            parts.add("PGN Tests");
+        }
+        if (runSession) {
+            parts.add("Session Tests");
+        }
+        if (runScid) {
+            parts.add("SCID5 Tests");
+        }
+        if (runCbh) {
+            parts.add("CBH/2CBH Tests");
+        }
+        if (runGuiWindow) {
+            parts.add("GUI Window Tests");
+        }
+        if (runPerft) {
+            parts.add("Perft Tests");
+        }
+        return String.join(", ", parts);
+    }
+
+    private static boolean runSingleNamedTest(String name) {
+        TestCases cases = new TestCases();
+        switch (name) {
+            case "database-lifecycle-test" -> cases.databaseLifecycleAndPersistenceTest();
+            case "workspace-session-isolation-test" -> cases.workspaceSessionIsolationTest();
+            case "pgn-document-session-synchronization-test" -> cases.pgnDocumentSessionSynchronizationTest();
+            case "chess-database-test" -> cases.chessDatabaseSessionSynchronizationTest();
+            case "pgn-game-info-surname-test" -> cases.pgnGameInfoSurnameExtractionTest();
+            case "browser-tab-behavior-test" -> cases.browserTabBehaviorTest();
+            case "database-menu-action-state-test" -> cases.databaseMenuActionStateTest();
+            case "database-sidebar-test" -> cases.databaseSidebarBehaviorTest();
+            case "database-export-multiselect-test" -> cases.databaseExportAndMultiSelectTest();
+            case "game-tab-layout-restore-test" -> cases.gameTabLayoutRestoreTest();
+            case "game-tree-variation-test" -> cases.gameTreeVariationManipulationTest();
+            case "workspace-cross-session-sync-test" -> cases.workspaceCrossSessionSyncAndStaleTest();
+            case "database-sequential-nav-test" -> cases.databaseSequentialNavigationTest();
+            case "database-position-search-test" -> SearchPositionTest.runAll();
+            case "uci-position-custom-fen-test" -> cases.uciPositionGenerationCustomFenTest();
+            case "targeted-san-test" -> cases.targetedSanDisambiguationTest();
+            case "san-robustness-test" -> cases.sanResolverRobustnessAndNeverCrashTest();
+            case "corrupted-pgn-test" -> cases.corruptedPgnSafeRecoveryTest();
+            case "database-import-games-test" -> cases.databaseImportGamesTest();
+            case "cbh-tests" -> TestCbhSupport.runAll();
+            case "book-san-test" -> cases.bookSanDisplayTest();
+            case "high-dpi-scale-split-test" -> cases.highDpiScaleSplitTest();
+            case "wdl-renderer-test" -> cases.wdlRendererTest();
+            case "book-view-layout-test" -> cases.bookViewLayoutTest();
+            case "tab-bar-scaling-test" -> cases.tabBarScalingAndIconTest();
+            case "splash-asset-packaging-test" -> cases.splashAssetPackagingTest();
+            case "version-sync-test" -> cases.versionSyncTest();
+            case "scid5-buffered-search-test" -> cases.scid5BufferedSearchTest();
+            case "liveview-ui-behavior-test" -> cases.liveViewUiBehaviorTest();
+            case "file-chooser-double-click-test" -> cases.fileChooserDoubleClickTest();
+            case "polyglot-ext-book-builder-test" -> cases.polyglotExtBookBuilderTest();
+            case "player-report-test" -> TestPlayerReport.runAll();
+            case "board-markup-persistence-test" -> TestBoardMarkupPersistence.runAll();
+            case "tab-engine-mismatch-test" -> TabEngineMismatchTest.runAll();
+            case "core-rules-search-test" -> TestCoreRulesAndSearch.runAll();
+            case "gui-engine-regressions-test" -> TestGuiAndEngineRegressions.runAll();
+            default -> {
+                return false;
+            }
+        }
+        return true;
     }
 
     public static boolean runTests(String suiteName, Map<String, Runnable> tests) {

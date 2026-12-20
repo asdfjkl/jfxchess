@@ -412,21 +412,23 @@ public final class TestCbhSupport {
             assertTrue(!viaCbh.isReadOnly(), "Writable CBH database should report isReadOnly() == false");
             viaCbh.scanGames();
 
-            // 1. DialogSave enablement tests
-            DialogSave dlgNoDb = new DialogSave(null, true, false);
-            assertButtonEnabled(dlgNoDb, "Save (Replace)", false);
-            assertButtonEnabled(dlgNoDb, "Save as New (Append)", true);
-            dlgNoDb.dispose();
+            // 1. DialogSave enablement tests (skipped in headless environments)
+            if (!java.awt.GraphicsEnvironment.isHeadless()) {
+                DialogSave dlgNoDb = new DialogSave(null, true, false);
+                assertButtonEnabled(dlgNoDb, "Save (Replace)", false);
+                assertButtonEnabled(dlgNoDb, "Save as New (Append)", true);
+                dlgNoDb.dispose();
 
-            DialogSave dlgWritable = new DialogSave(null, true, true);
-            assertButtonEnabled(dlgWritable, "Save (Replace)", true);
-            assertButtonEnabled(dlgWritable, "Save as New (Append)", true);
-            dlgWritable.dispose();
+                DialogSave dlgWritable = new DialogSave(null, true, true);
+                assertButtonEnabled(dlgWritable, "Save (Replace)", true);
+                assertButtonEnabled(dlgWritable, "Save as New (Append)", true);
+                dlgWritable.dispose();
 
-            DialogSave dlgReadOnly = new DialogSave(null, false, false);
-            assertButtonEnabled(dlgReadOnly, "Save (Replace)", false);
-            assertButtonEnabled(dlgReadOnly, "Save as New (Append)", false);
-            dlgReadOnly.dispose();
+                DialogSave dlgReadOnly = new DialogSave(null, false, false);
+                assertButtonEnabled(dlgReadOnly, "Save (Replace)", false);
+                assertButtonEnabled(dlgReadOnly, "Save as New (Append)", false);
+                dlgReadOnly.dispose();
+            }
 
             // 2. View_Database title + Delete enabled for writable CBH DB
             View_Database viewWritableDb = new View_Database(viaCbh, null);

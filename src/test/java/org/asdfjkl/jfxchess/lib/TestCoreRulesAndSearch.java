@@ -1,0 +1,486 @@
+/* JFXChess - A Chess Graphical User Interface
+ * Copyright (C) 2020-2026 Dominik Klein
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU General Public License
+ * as published by the Free Software Foundation; either version 2
+ * of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program; if not, write to the Free Software
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+ */
+
+package org.asdfjkl.jfxchess.lib;
+
+import java.util.ArrayList;
+
+/**
+ * Fast Tier 1 automated regression tests for core chess rules, move generation,
+ * header search filtering, and HTML notation rendering.
+ */
+public final class TestCoreRulesAndSearch {
+
+    private TestCoreRulesAndSearch() {
+    }
+
+    public static void runAll() {
+        fastPerftTest();
+        endOfGameRulesTest();
+        boardConsistencyAndSpecialMovesTest();
+        searchPatternHeaderFilterTest();
+        htmlPrinterTest();
+        System.out.println("TestCoreRulesAndSearch: ALL PASSED");
+    }
+
+    public static void fastPerftTest() {
+        System.out.println("TEST: Fast Perft (depth 1-3 across standard, Kiwipete, promo, EP pin, endgame)");
+
+        // Standard starting position
+        assertPerft("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", 1, 20);
+        assertPerft("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", 2, 400);
+        assertPerft("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", 3, 8902);
+
+        // Kiwipete (castling, promotions, EP, pins)
+        String kiwipete = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1";
+        assertPerft(kiwipete, 1, 48);
+        assertPerft(kiwipete, 2, 2039);
+        assertPerft(kiwipete, 3, 97862);
+
+        // Promotion & discovered check position
+        String promoPos = "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8";
+        assertPerft(promoPos, 1, 44);
+        assertPerft(promoPos, 2, 1486);
+        assertPerft(promoPos, 3, 62379);
+
+        // En passant horizontal pin endgame
+        String epPinPos = "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1";
+        assertPerft(epPinPos, 1, 14);
+        assertPerft(epPinPos, 2, 191);
+        assertPerft(epPinPos, 3, 2812);
+
+        // Endgame check evasions
+        String endgamePos = "8/3K4/2p5/p2b2r1/5k2/8/8/1q6 b - - 1 67";
+        assertPerft(endgamePos, 1, 50);
+        assertPerft(endgamePos, 2, 279);
+    }
+
+    public static void endOfGameRulesTest() {
+        System.out.println("TEST: Checkmate, stalemate, insufficient material, and threefold repetition");
+
+        // 1. Checkmate cases
+        Board start = new Board(true);
+        assertTrue(!start.isCheckmate(), "Startpos is not checkmate");
+        assertTrue(!start.isStalemate(), "Startpos is not stalemate");
+
+        // Fool's mate
+        Board foolsMate = new Board("rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3");
+        assertTrue(foolsMate.isCheckmate(), "Fool's mate must be checkmate");
+        assertTrue(!foolsMate.isStalemate(), "Fool's mate must not be stalemate");
+
+        // Back-rank mate (g8 king trapped behind f7/g7/h7 pawns)
+        Board backRank = new Board("6k1/5ppp/8/8/8/8/8/3R2K1 w - - 0 1");
+        backRank.apply(new Move("d1d8"));
+        assertTrue(backRank.isCheckmate(), "Rd8# must be checkmate");
+
+        // Smothered mate
+        Board smothered = new Board("6rk/5Npp/8/8/8/8/8/6K1 b - - 0 1");
+        assertTrue(smothered.isCheckmate(), "Smothered mate must be checkmate");
+
+        // Check where piece can block or capture attacker -> NOT checkmate
+        Board blockableCheck = new Board("4k3/8/8/8/8/8/4B3/4R1K1 b - - 0 1");
+        assertTrue(!blockableCheck.isCheckmate(), "Non-check position is not mate");
+        Board canBlock = new Board("r3k3/4p3/8/8/8/8/8/4R1K1 b - - 0 1");
+        assertTrue(!canBlock.isCheckmate(), "King can escape or block");
+        Board canCaptureChecker = new Board("3rk3/3ppp2/8/8/8/8/8/4R1K1 b - - 0 1");
+        assertTrue(!canCaptureChecker.isCheckmate(), "Check with capture/escape is not mate");
+
+        // 2. Stalemate cases
+        Board classicStalemate = new Board("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1");
+        assertTrue(classicStalemate.isStalemate(), "Corner K vs K+Q must be stalemate");
+        assertTrue(!classicStalemate.isCheckmate(), "Stalemate must not be checkmate");
+
+        // Pawn can still push -> NOT stalemate
+        Board pawnCanMove = new Board("7k/p4Q2/6K1/8/8/8/8/8 b - - 0 1");
+        assertTrue(!pawnCanMove.isStalemate(), "Legal pawn move prevents stalemate");
+
+        // 3. Insufficient material
+        assertTrue(new Board("4k3/8/8/8/8/8/8/4K3 w - - 0 1").isInsufficientMaterial(), "K vs K");
+        assertTrue(new Board("4k3/8/8/8/8/8/4N3/4K3 w - - 0 1").isInsufficientMaterial(), "K+N vs K");
+        assertTrue(new Board("4k3/8/8/8/8/8/4B3/4K3 w - - 0 1").isInsufficientMaterial(), "K+B vs K");
+        // Same-color bishops (d2 light, d6 light)
+        assertTrue(new Board("4k3/8/3b4/8/8/8/3B4/4K3 w - - 0 1").isInsufficientMaterial(),
+                "K+B vs K+B on same-colored squares");
+
+        // Opposite-color bishops (d2 light, e6 dark) -> mate theoretically possible
+        assertTrue(!new Board("4k3/8/4b3/8/8/8/3B4/4K3 w - - 0 1").isInsufficientMaterial(),
+                "K+B vs K+B on opposite-colored squares is sufficient");
+        assertTrue(!new Board("4k3/8/8/8/8/8/3BB3/4K3 w - - 0 1").isInsufficientMaterial(), "K+B+B vs K");
+        assertTrue(!new Board("4k3/8/8/8/8/8/3NN3/4K3 w - - 0 1").isInsufficientMaterial(), "K+N+N vs K");
+        assertTrue(!new Board("4k3/8/8/8/8/8/3BN3/4K3 w - - 0 1").isInsufficientMaterial(), "K+B+N vs K");
+        assertTrue(!new Board("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1").isInsufficientMaterial(), "K+P vs K");
+        assertTrue(!new Board("4k3/8/8/8/8/8/3R4/4K3 w - - 0 1").isInsufficientMaterial(), "K+R vs K");
+        assertTrue(!new Board("4k3/8/8/8/8/8/3Q4/4K3 w - - 0 1").isInsufficientMaterial(), "K+Q vs K");
+
+        // 4. Threefold repetition (including castling-right Zobrist distinction)
+        Game repGame = new Game();
+        repGame.getRootNode().setBoard(new Board(true));
+        String[] cycle = { "g1f3", "g8f6", "f3g1", "f6g8" };
+        for (String uci : cycle) {
+            repGame.applyMove(new Move(uci));
+        }
+        assertTrue(!repGame.isThreefoldRepetition(), "2 occurrences must not trigger 3-fold repetition");
+        for (String uci : cycle) {
+            repGame.applyMove(new Move(uci));
+        }
+        assertTrue(repGame.isThreefoldRepetition(), "3 occurrences must trigger 3-fold repetition");
+
+        // Moving rooks revokes castling rights -> root position does NOT count toward repetition
+        Game castleDiffGame = new Game();
+        castleDiffGame.getRootNode().setBoard(new Board("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1"));
+        String[] rookCycle = { "h1g1", "h8g8", "g1h1", "g8h8" };
+        for (String uci : rookCycle) {
+            castleDiffGame.applyMove(new Move(uci));
+        }
+        for (String uci : rookCycle) {
+            castleDiffGame.applyMove(new Move(uci));
+        }
+        assertTrue(!castleDiffGame.isThreefoldRepetition(),
+                "Root with KQkq has different Zobrist from returned position with Qq (only 2 matches)");
+        for (String uci : rookCycle) {
+            castleDiffGame.applyMove(new Move(uci));
+        }
+        assertTrue(castleDiffGame.isThreefoldRepetition(),
+                "3rd occurrence of Qq position must trigger 3-fold repetition");
+    }
+
+    public static void boardConsistencyAndSpecialMovesTest() {
+        System.out.println("TEST: Board consistency, special move apply/undo round-trips, and malformed FENs");
+
+        // 1. Consistency checks (via direct board mutation, mirroring Setup Position, and via FEN rejection)
+        assertTrue(new Board(true).isConsistent(), "Startpos must be consistent");
+        assertTrue(!new Board(false).isConsistent(), "Empty board (no kings) must be inconsistent");
+
+        Board missingBlackKing = new Board(false);
+        missingBlackKing.setPieceAt(4, 0, CONSTANTS.WHITE_KING);
+        assertTrue(!missingBlackKing.isConsistent(), "Missing black king must be inconsistent");
+
+        Board twoWhiteKings = new Board(false);
+        twoWhiteKings.setPieceAt(4, 0, CONSTANTS.WHITE_KING);
+        twoWhiteKings.setPieceAt(3, 1, CONSTANTS.WHITE_KING);
+        twoWhiteKings.setPieceAt(4, 7, CONSTANTS.BLACK_KING);
+        assertTrue(!twoWhiteKings.isConsistent(), "Two white kings must be inconsistent");
+
+        Board adjacentKings = new Board(false);
+        adjacentKings.setPieceAt(4, 3, CONSTANTS.WHITE_KING);
+        adjacentKings.setPieceAt(4, 4, CONSTANTS.BLACK_KING);
+        assertTrue(!adjacentKings.isConsistent(), "Adjacent kings must be inconsistent");
+
+        Board whitePawnRank8 = new Board(false);
+        whitePawnRank8.setPieceAt(4, 0, CONSTANTS.WHITE_KING);
+        whitePawnRank8.setPieceAt(4, 7, CONSTANTS.BLACK_KING);
+        whitePawnRank8.setPieceAt(7, 7, CONSTANTS.WHITE_PAWN);
+        assertTrue(!whitePawnRank8.isConsistent(), "White pawn on 8th rank must be inconsistent");
+
+        Board blackPawnRank1 = new Board(false);
+        blackPawnRank1.setPieceAt(4, 0, CONSTANTS.WHITE_KING);
+        blackPawnRank1.setPieceAt(4, 7, CONSTANTS.BLACK_KING);
+        blackPawnRank1.setPieceAt(7, 0, CONSTANTS.BLACK_PAWN);
+        assertTrue(!blackPawnRank1.isConsistent(), "Black pawn on 1st rank must be inconsistent");
+
+        Board opponentInCheck = new Board(false);
+        opponentInCheck.setPieceAt(4, 0, CONSTANTS.WHITE_KING);
+        opponentInCheck.setPieceAt(4, 1, CONSTANTS.WHITE_ROOK);
+        opponentInCheck.setPieceAt(4, 7, CONSTANTS.BLACK_KING);
+        opponentInCheck.turn = CONSTANTS.WHITE;
+        assertTrue(!opponentInCheck.isConsistent(),
+                "Opponent king in check on White's turn must be inconsistent");
+
+        Board badCastle = new Board(false);
+        badCastle.setPieceAt(4, 0, CONSTANTS.WHITE_KING);
+        badCastle.setPieceAt(4, 7, CONSTANTS.BLACK_KING);
+        badCastle.setCastleWKing(true);
+        assertTrue(!badCastle.isConsistent(),
+                "White O-O right without h1 rook must be inconsistent");
+
+        Board badEp = new Board(true);
+        badEp.turn = CONSTANTS.BLACK;
+        badEp.setEnPassantSquare("e3");
+        assertTrue(!badEp.isConsistent(),
+                "EP square e3 without white pawn on e4 must be inconsistent");
+
+        // Inconsistent FENs must also be rejected by Board(String fen)
+        String[] inconsistentFens = {
+            "8/8/8/8/8/8/8/4K3 w - - 0 1",
+            "4k3/8/8/8/8/8/3K4/4K3 w - - 0 1",
+            "8/8/8/4k3/4K3/8/8/8 w - - 0 1",
+            "4k2P/8/8/8/8/8/8/4K3 w - - 0 1",
+            "4k3/8/8/8/8/8/4R3/4K3 w - - 0 1",
+            "4k3/8/8/8/8/8/8/4K3 w K - 0 1"
+        };
+        for (String badFen : inconsistentFens) {
+            boolean threw = false;
+            try {
+                new Board(badFen);
+            } catch (IllegalArgumentException expected) {
+                threw = true;
+            }
+            assertTrue(threw, "Expected IllegalArgumentException for inconsistent FEN: " + badFen);
+        }
+
+        // 2. Apply + undo round-trips on special moves
+        assertApplyUndoRoundTrip("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", "e1g1",
+                "r3k2r/8/8/8/8/8/8/R4RK1 b kq - 1 1");
+        assertApplyUndoRoundTrip("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", "e1c1",
+                "r3k2r/8/8/8/8/8/8/2KR3R b kq - 1 1");
+        assertApplyUndoRoundTrip("r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1", "e8g8",
+                "r4rk1/8/8/8/8/8/8/R3K2R w KQ - 1 2");
+        assertApplyUndoRoundTrip("r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1", "e8c8",
+                "2kr3r/8/8/8/8/8/8/R3K2R w KQ - 1 2");
+
+        // White and Black en passant captures
+        assertApplyUndoRoundTrip("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1", "e5d6",
+                "4k3/8/3P4/8/8/8/8/4K3 b - - 0 1");
+        assertApplyUndoRoundTrip("4k3/8/8/8/3pP3/8/8/4K3 b - e3 0 1", "d4e3",
+                "4k3/8/8/8/8/4p3/8/4K3 w - - 0 2");
+
+        // Promotions (Q, R, B, N) and capture-promotion revoking castling right
+        assertApplyUndoRoundTrip("1n2k3/2P5/8/8/8/8/8/4K3 w - - 0 1", "c7c8q",
+                "1nQ1k3/8/8/8/8/8/8/4K3 b - - 0 1");
+        assertApplyUndoRoundTrip("1n2k3/2P5/8/8/8/8/8/4K3 w - - 0 1", "c7b8n",
+                "1N2k3/8/8/8/8/8/8/4K3 b - - 0 1");
+        assertApplyUndoRoundTrip("r3k2r/1P6/8/8/8/8/8/4K3 w kq - 0 1", "b7a8r",
+                "R3k2r/8/8/8/8/8/8/4K3 b k - 0 1");
+
+        // 3. Malformed FEN rejection (must throw IllegalArgumentException, never crash with NPE/AIOOBE)
+        String[] badFens = {
+            "",
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR",
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP w KQkq - 0 1",
+            "rnbqkbnr/ppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+            "rnbqkbnr/pppppppp/44/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR x KQkq - 0 1",
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w XYZ - 0 1",
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq e3 0 1",
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - -1 1"
+        };
+        for (String badFen : badFens) {
+            boolean threw = false;
+            try {
+                new Board(badFen);
+            } catch (IllegalArgumentException expected) {
+                threw = true;
+            }
+            assertTrue(threw, "Expected IllegalArgumentException for malformed FEN: '" + badFen + "'");
+        }
+    }
+
+    public static void searchPatternHeaderFilterTest() {
+        System.out.println("TEST: SearchPattern header filters (year toggle, Elo modes/bounds, colors, results)");
+
+        GameInfo g1 = makeGameInfo("Kasparov, Garry", "Karpov, Anatoly", "WCh Moscow", "Moscow",
+                "1985.11.09", "2700", "2720", "1-0");
+        GameInfo g2 = makeGameInfo("Karpov, Anatoly", "Kasparov, Garry", "Linares", "Linares ESP",
+                "15.03.1994", "2740", "2805", "1/2-1/2");
+        GameInfo g3 = makeGameInfo("Club, White", "Club, Black", "Open", "Berlin",
+                "2022.06.01", "2000", "2500", "0-1");
+        GameInfo g4 = makeGameInfo("Unrated, A", "Rated, B", "Casual", "Online",
+                "????.??.??", "?", "1950", "*");
+
+        // 1. Regression B3: checkYear=false MUST ignore minYear/maxYear even when narrowed
+        SearchPattern yearOff = new SearchPattern();
+        yearOff.setCheckYear(false);
+        yearOff.setMinYear(2020);
+        yearOff.setMaxYear(2025);
+        assertTrue(yearOff.matchesHeader(g1), "checkYear=false must not exclude 1985 game");
+        assertTrue(yearOff.matchesHeader(g2), "checkYear=false must not exclude 1994 DD.MM.YYYY game");
+
+        // checkYear=true enforces inclusive year bounds on both YYYY.MM.DD and DD.MM.YYYY
+        SearchPattern yearOn = new SearchPattern();
+        yearOn.setCheckYear(true);
+        yearOn.setMinYear(1985);
+        yearOn.setMaxYear(1994);
+        assertTrue(yearOn.matchesHeader(g1), "1985 matches inclusive minYear=1985");
+        assertTrue(yearOn.matchesHeader(g2), "1994 DD.MM.YYYY matches inclusive maxYear=1994");
+        assertTrue(!yearOn.matchesHeader(g3), "2022 excluded by 1985..1994");
+        assertTrue(yearOn.matchesHeader(g4), "Unknown date ???? passes year filter");
+
+        // 2. Regression B3: Elo bounds must be inclusive across ONE / BOTH / AVG
+        SearchPattern eloOne = new SearchPattern();
+        eloOne.setCheckElo(SearchPattern.SEARCH_ONE_ELO);
+        eloOne.setMinElo(2000);
+        eloOne.setMaxElo(2500);
+        assertTrue(eloOne.matchesHeader(g3), "ONE_ELO must include exact boundary 2000/2500");
+        assertTrue(!eloOne.matchesHeader(g4), "ONE_ELO must reject 1950 and '?'");
+
+        SearchPattern eloBoth = new SearchPattern();
+        eloBoth.setCheckElo(SearchPattern.SEARCH_BOTH_ELO);
+        eloBoth.setMinElo(2000);
+        eloBoth.setMaxElo(2500);
+        assertTrue(eloBoth.matchesHeader(g3), "BOTH_ELO must include exact boundary 2000 & 2500");
+        assertTrue(!eloBoth.matchesHeader(g1), "BOTH_ELO rejects 2700/2720");
+        assertTrue(!eloBoth.matchesHeader(g4), "BOTH_ELO rejects missing WhiteElo '?'");
+
+        SearchPattern eloAvg = new SearchPattern();
+        eloAvg.setCheckElo(SearchPattern.SEARCH_AVG_ELO);
+        eloAvg.setMinElo(2250);
+        eloAvg.setMaxElo(2250);
+        assertTrue(eloAvg.matchesHeader(g3), "AVG_ELO must include exact boundary avg=(2000+2500)/2=2250");
+        assertTrue(!eloAvg.matchesHeader(g1), "AVG_ELO rejects avg=2710");
+
+        // Missing one Elo falls back to the single known Elo for AVG_ELO
+        SearchPattern eloSingleKnown = new SearchPattern();
+        eloSingleKnown.setCheckElo(SearchPattern.SEARCH_AVG_ELO);
+        eloSingleKnown.setMinElo(1950);
+        eloSingleKnown.setMaxElo(1950);
+        assertTrue(eloSingleKnown.matchesHeader(g4), "AVG_ELO uses single rated player 1950");
+
+        // 3. Player names with ignoreNameColor false vs true (both fields set)
+        SearchPattern colorStrict = new SearchPattern();
+        colorStrict.setWhiteName("kasparov");
+        colorStrict.setBlackName("karpov");
+        colorStrict.setIgnoreNameColor(false);
+        assertTrue(colorStrict.matchesHeader(g1), "Strict color matches Kasparov(W) vs Karpov(B)");
+        assertTrue(!colorStrict.matchesHeader(g2), "Strict color rejects Karpov(W) vs Kasparov(B)");
+
+        SearchPattern colorIgnored = colorStrict.makeCopy();
+        colorIgnored.setIgnoreNameColor(true);
+        assertTrue(colorIgnored.matchesHeader(g1), "Ignored color matches Kasparov/Karpov");
+        assertTrue(colorIgnored.matchesHeader(g2), "Ignored color matches Karpov/Kasparov");
+        assertTrue(!colorIgnored.matchesHeader(g3), "Ignored color rejects unrelated players");
+        assertTrue(!colorStrict.isIgnoreNameColor(), "makeCopy must keep original independent");
+
+        // 4. Site & Event case-insensitive filtering
+        SearchPattern siteEvent = new SearchPattern();
+        siteEvent.setEvent("linares");
+        siteEvent.setSite("esp");
+        assertTrue(siteEvent.matchesHeader(g2), "Case-insensitive event + site match");
+        assertTrue(!siteEvent.matchesHeader(g1), "Non-matching event + site rejected");
+
+        // 5. Result flags (1-0, 0-1, 1/2-1/2, *)
+        SearchPattern onlyBlackWins = new SearchPattern();
+        onlyBlackWins.setResultWhiteWins(false);
+        onlyBlackWins.setResultBlackWins(true);
+        onlyBlackWins.setResultDraw(false);
+        onlyBlackWins.setResultUndef(false);
+        assertTrue(!onlyBlackWins.matchesHeader(g1), "1-0 excluded");
+        assertTrue(!onlyBlackWins.matchesHeader(g2), "1/2-1/2 excluded");
+        assertTrue(onlyBlackWins.matchesHeader(g3), "0-1 included");
+        assertTrue(!onlyBlackWins.matchesHeader(g4), "* excluded");
+    }
+
+    public static void htmlPrinterTest() {
+        System.out.println("TEST: HtmlPrinter mainline, variations, comments, NAGs, and Black-to-move FEN");
+
+        String pgn = "[Event \"HtmlTest\"]\n"
+                + "[White \"Alpha\"]\n"
+                + "[Black \"Beta\"]\n"
+                + "[Result \"1-0\"]\n\n"
+                + "{ Root intro } 1. e4 $1 $13 { Strong center } "
+                + "1... e5 ( 1... c5 $5 2. Nf3 ( 2. Nc3 $14 ) ) "
+                + "2. Nf3 $10 Nc6 $4 1-0\n";
+        Game game = new PgnReader().readGame(pgn);
+        String html = new HtmlPrinter().printGame(game);
+
+        GameNode e4Node = game.getRootNode().getVariation(0);
+        assertTrue(html.contains("Root intro"), "Root comment missing in HTML");
+        assertTrue(html.contains("<b>"), "Mainline bold tag missing");
+        assertTrue(html.contains("id=\"n" + e4Node.getId() + "\""), "Node span id missing");
+        assertTrue(html.contains("href=\"#" + e4Node.getId() + "\""), "Node anchor href missing");
+        assertTrue(html.contains("1. e4"), "Mainline move 1. e4 missing");
+        assertTrue(html.contains("!"), "NAG $1 (!) missing");
+        assertTrue(html.contains("\u221E"), "NAG $13 (unclear symbol) missing");
+        assertTrue(html.contains("Strong center"), "Move comment missing");
+        assertTrue(html.contains("1... c5"), "First-level variation forced Black move number missing");
+        assertTrue(html.contains("[ "), "First-level variation bracket missing");
+        assertTrue(html.contains("( "), "Nested variation paren missing");
+        assertTrue(html.contains("!?"), "NAG $5 (!?) missing");
+        assertTrue(html.contains("\u2A72"), "NAG $14 (slight white advantage) missing");
+        assertTrue(html.contains("="), "NAG $10 (=) missing");
+        assertTrue(html.contains("??"), "NAG $4 (??) missing");
+        assertTrue(html.contains("1-0"), "Result 1-0 missing");
+
+        // Custom FEN starting with Black to move
+        Game blackStart = new Game();
+        blackStart.getRootNode().setBoard(new Board("4k3/4p3/8/8/8/8/8/4K3 b - - 0 12"));
+        blackStart.applyMove(new Move("e7e5"));
+        blackStart.setResult(CONSTANTS.RES_DRAW);
+        String blackHtml = new HtmlPrinter().printGame(blackStart);
+        assertTrue(blackHtml.contains("12... e5"), "Custom FEN Black move number missing: " + blackHtml);
+        assertTrue(blackHtml.contains("1/2-1/2"), "Draw result missing");
+    }
+
+    private static void assertPerft(String fen, int depth, int expected) {
+        Board board = new Board(fen);
+        int actual = perft(board, depth);
+        if (actual != expected) {
+            throw new AssertionError("Perft(" + depth + ") mismatch for '" + fen
+                    + "': expected " + expected + ", got " + actual);
+        }
+    }
+
+    private static int perft(Board board, int depth) {
+        ArrayList<Move> moves = board.legalMoves();
+        if (depth <= 1) {
+            return moves.size();
+        }
+        int total = 0;
+        for (Move move : moves) {
+            Board copy = board.makeCopy();
+            copy.apply(move);
+            total += perft(copy, depth - 1);
+        }
+        return total;
+    }
+
+    private static void assertApplyUndoRoundTrip(String beforeFen, String uciMove, String expectedAfterFen) {
+        Board board = new Board(beforeFen);
+        long zobristBefore = board.getZobrist();
+
+        Move move = new Move(uciMove);
+        assertTrue(board.isLegal(move), "Move " + uciMove + " must be legal in " + beforeFen);
+        board.apply(move);
+        assertEquals(expectedAfterFen, board.fen(), "FEN after apply(" + uciMove + ")");
+
+        board.undo();
+        assertEquals(beforeFen, board.fen(), "FEN after undo(" + uciMove + ")");
+        assertEquals(zobristBefore, board.getZobrist(), "Zobrist after undo(" + uciMove + ")");
+    }
+
+    private static GameInfo makeGameInfo(String white,
+                                         String black,
+                                         String event,
+                                         String site,
+                                         String date,
+                                         String whiteElo,
+                                         String blackElo,
+                                         String result) {
+        GameInfo info = new GameInfo();
+        info.setWhite(white);
+        info.setBlack(black);
+        info.setEvent(event);
+        info.setSite(site);
+        info.setDate(date);
+        info.setWhiteElo(whiteElo);
+        info.setBlackElo(blackElo);
+        info.setResult(result);
+        return info;
+    }
+
+    private static void assertTrue(boolean cond, String msg) {
+        if (!cond) {
+            throw new AssertionError(msg);
+        }
+    }
+
+    private static void assertEquals(Object expected, Object actual, String msg) {
+        if (expected == null ? actual != null : !expected.equals(actual)) {
+            throw new AssertionError(msg + ": expected <" + expected + "> but was <" + actual + ">");
+        }
+    }
+}
