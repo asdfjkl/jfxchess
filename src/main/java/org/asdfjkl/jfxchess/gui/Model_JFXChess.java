@@ -39,7 +39,7 @@ import static org.asdfjkl.jfxchess.lib.CONSTANTS.*;
 
 public class Model_JFXChess {
 
-    private static final int modelVersion = 2612;
+    private static final int modelVersion = AppVersion.PREFS_VERSION;
 
     public static final int MAX_PV = 64;
     public static final int MAX_N_ENGINES = 10;
@@ -434,13 +434,7 @@ private boolean shortcutsEnabled = true;
     }
 
     public String getVersion() {
-
-        int mainVersion = modelVersion / 100;
-        int subVersion = (modelVersion % 100) / 10;
-        int subSubVersion = ((modelVersion % 100) % 10);
-
-        return mainVersion + "." + subVersion + "." + subSubVersion;
-
+        return AppVersion.VERSION;
     }
 
     public boolean isBlockGUI() {

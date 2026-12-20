@@ -152,6 +152,24 @@ You can support the development of JFXChess by donating via PayPal.
 - CTRL + RIGHT ARROW : Load next game (when .pgn has been opened)
 - CTRL + LEFT ARROW : Load previous game (when .pgn has been opened)
 
+## Build
+
+Requires JDK 21 and Maven:
+```bash
+mvn clean package
+```
+
+### Version Bumps
+
+`src/main/java/org/asdfjkl/jfxchess/lib/AppVersion.java` is the single source of truth for the version number. After editing `MAJOR`, `MINOR`, or `PATCH`, synchronize `pom.xml`, `README.md`, and all packaging scripts/manifests:
+```bash
+# Update all derived files from AppVersion.java
+java build/SyncVersion.java
+
+# Verify zero version drift (exits non-zero on mismatch)
+java build/SyncVersion.java --check
+```
+
 ## Running Tests
 
 All unit, integration, SCID5/PGN database, and domain logic verification tests are located under `src/test/java` and test resources under `src/test/resources`. They are not packaged into production distribution JARs.

@@ -104,7 +104,7 @@ build_deb_pkg() {
             --linux-shortcut \
             --license-file build/LICENSE.TXT \
             --about-url https://github.com/asdfjkl/jfxchess \
-            --linux-app-release 26.12 \
+            --app-version 26.12.0 \
             --main-class org.asdfjkl.jfxchess.gui.App
     )
 }

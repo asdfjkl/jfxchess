@@ -117,7 +117,7 @@ The GUI is structured around a clean, tabbed session and workspace architecture:
   Notify views via `PropertyChangeListener` events.
 - **Preferences persistence**: `Model_JFXChess` stores preferences under
   `/org/asdfjkl/jfxchess` in Java Preferences (`Preferences.userRoot().node(...)`).
-  Maintain backward compatibility for preference keys and respect `modelVersion` (currently `501`).
+  Maintain backward compatibility for preference keys and respect `modelVersion` (derived from `AppVersion.PREFS_VERSION`).
 - **Asset path resolution**: Internal engine (`engine/stockfish.exe`, `engine/stockfish5.exe`),
   opening book (`book/extbook.bin`), and splash assets resolve relative to the packaged
   JAR directory (`Model_JFXChess.getJarPath()`). Keep packaging script layouts aligned.
@@ -130,8 +130,10 @@ The GUI is structured around a clean, tabbed session and workspace architecture:
   - Windows Inno Setup & jpackage: `build/build_win.bat` (creates installer via `winSetup.iss`)
   - Windows MSIX: `build/build_msix.bat`
   - Linux Snap: `build/build_snap.sh` (`build/build_snap/snapcraft.yaml`)
-- Keep version numbers synchronized across `pom.xml`, `README.md`, `build_snap/snapcraft.yaml`,
-  `winSetup.iss`, and `Model_JFXChess.modelVersion`.
+- `src/main/java/org/asdfjkl/jfxchess/lib/AppVersion.java` is the single source of truth
+  for the application version. After changing `MAJOR`, `MINOR`, or `PATCH`, run
+  `java build/SyncVersion.java` to update `pom.xml`, `README.md`, and all packaging files
+  (`--check` verifies zero drift).
 - Do not check in generated packaging directories (`build/build_win/output`,
   `build/build_win/jar`, `build/build_msix/output`).
 
@@ -190,6 +192,9 @@ java -cp "target/test-classes;target/classes;target/jfxchess-jar-with-dependenci
 
 # Verify database position search, wildcards, and SCID5 pre-filtering
 java -cp "target/test-classes;target/classes;target/jfxchess-jar-with-dependencies.jar" org.asdfjkl.jfxchess.lib.Main database-position-search-test
+
+# Verify AppVersion formatting and packaging version sync
+java -cp "target/test-classes;target/classes;target/jfxchess-jar-with-dependencies.jar" org.asdfjkl.jfxchess.lib.Main version-sync-test
 
 # Run all session tests in one suite
 java -cp "target/test-classes;target/classes;target/jfxchess-jar-with-dependencies.jar" org.asdfjkl.jfxchess.lib.Main --run-session-tests
