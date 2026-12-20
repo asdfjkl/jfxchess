@@ -32,11 +32,13 @@ final class CbhMoveEncoder {
         final byte[] cbgBlock;
         final byte[] cbaBlock; // null when game has no annotations
         final int mainlinePlies;
+        final int annoFlags;
 
-        EncodeResult(byte[] cbgBlock, byte[] cbaBlock, int mainlinePlies) {
+        EncodeResult(byte[] cbgBlock, byte[] cbaBlock, int mainlinePlies, int annoFlags) {
             this.cbgBlock = cbgBlock;
             this.cbaBlock = cbaBlock;
             this.mainlinePlies = mainlinePlies;
+            this.annoFlags = annoFlags;
         }
     }
 
@@ -45,8 +47,8 @@ final class CbhMoveEncoder {
         final ByteArrayOutputStream cbaChunks = new ByteArrayOutputStream(128);
         int mc = 0;
         int moveOnlySeq = 0;
-        boolean hasSeenPop = false;
         int mainlinePlies = 0;
+        int annoFlags = 0;
 
         void emitControl(int op) {
             cbgPayload.write((op + mc) & 0xFF);
@@ -86,7 +88,7 @@ final class CbhMoveEncoder {
         }
 
         if (CbCommon.hasNodeAnnotations(root)) {
-            writeNodeAnnotations(ctx.cbaChunks, 0, root);
+            writeNodeAnnotations(ctx, CbCommon.CB_ROOT_MV_IDX, root);
         }
 
         encodeChildren(root, state, ctx, true);
@@ -113,7 +115,7 @@ final class CbhMoveEncoder {
             System.arraycopy(chunkBytes, 0, cbaBlock, 14, chunkBytes.length);
         }
 
-        return new EncodeResult(cbgBlock, cbaBlock, ctx.mainlinePlies);
+        return new EncodeResult(cbgBlock, cbaBlock, ctx.mainlinePlies, ctx.annoFlags);
     }
 
     private static void encodeChildren(
@@ -137,7 +139,6 @@ final class CbhMoveEncoder {
             encodeMoveAndNode(side, state, ctx, false);
             encodeChildren(side, state, ctx, false);
             ctx.emitControl(0x0C); // OP_POP
-            ctx.hasSeenPop = true;
             state.copyFrom(saved);
         }
 
@@ -224,20 +225,17 @@ final class CbhMoveEncoder {
         }
 
         ctx.moveOnlySeq++;
-        int cbaKey;
-        if (ctx.hasSeenPop) {
-            cbaKey = ctx.moveOnlySeq - 1;
-        } else {
-            cbaKey = ctx.moveOnlySeq;
-        }
-        if (cbaKey > 0 && CbCommon.hasNodeAnnotations(node)) {
-            writeNodeAnnotations(ctx.cbaChunks, cbaKey, node);
+        int cbaKey = ctx.moveOnlySeq - 1;
+        if (CbCommon.hasNodeAnnotations(node)) {
+            writeNodeAnnotations(ctx, cbaKey, node);
         }
     }
 
-    private static void writeNodeAnnotations(ByteArrayOutputStream out, int mvIdx, GameNode node) {
+    private static void writeNodeAnnotations(EncodeCtx ctx, int mvIdx, GameNode node) {
+        ByteArrayOutputStream out = ctx.cbaChunks;
         String comment = node.getComment();
         if (comment != null && !comment.isEmpty()) {
+            ctx.annoFlags |= CbCommon.CB_ANNO_TEXT;
             byte[] textBytes = comment.getBytes(CbCommon.WIN1252);
             int maxTextLen = 65535 - 8;
             int len = Math.min(textBytes.length, maxTextLen);
@@ -266,6 +264,7 @@ final class CbhMoveEncoder {
 
         ArrayList<ColoredField> fields = node.getColoredFields();
         if (!fields.isEmpty()) {
+            ctx.annoFlags |= CbCommon.CB_ANNO_SQUARES;
             int count = Math.min(fields.size(), (65535 - 6) / 2);
             int chunkLen = 6 + count * 2;
             byte[] chunk = new byte[chunkLen];
@@ -275,7 +274,8 @@ final class CbhMoveEncoder {
             int q = 6;
             for (int i = 0; i < count; i++) {
                 ColoredField cf = fields.get(i);
-                chunk[q++] = 2; // green
+                BoardMarkupColor color = (cf.color != null) ? cf.color : BoardMarkupColor.GREEN;
+                chunk[q++] = (byte) color.toCbCode();
                 chunk[q++] = (byte) ((cf.x * 8) + cf.y + 1);
             }
             out.writeBytes(chunk);
@@ -283,6 +283,7 @@ final class CbhMoveEncoder {
 
         ArrayList<Arrow> arrows = node.getArrows();
         if (!arrows.isEmpty()) {
+            ctx.annoFlags |= CbCommon.CB_ANNO_ARROWS;
             int count = Math.min(arrows.size(), (65535 - 6) / 3);
             int chunkLen = 6 + count * 3;
             byte[] chunk = new byte[chunkLen];
@@ -292,7 +293,8 @@ final class CbhMoveEncoder {
             int q = 6;
             for (int i = 0; i < count; i++) {
                 Arrow a = arrows.get(i);
-                chunk[q++] = 2; // green
+                BoardMarkupColor color = (a.color != null) ? a.color : BoardMarkupColor.GREEN;
+                chunk[q++] = (byte) color.toCbCode();
                 chunk[q++] = (byte) ((a.xFrom * 8) + a.yFrom + 1);
                 chunk[q++] = (byte) ((a.xTo * 8) + a.yTo + 1);
             }

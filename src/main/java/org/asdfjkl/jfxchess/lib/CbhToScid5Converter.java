@@ -207,6 +207,10 @@ public final class CbhToScid5Converter {
         byte[] moveNag = new byte[capacity];
         byte[] evalNag = new byte[capacity];
         byte[] prefixNag = new byte[capacity];
+        @SuppressWarnings("unchecked")
+        ArrayList<ColoredField>[] coloredFields = new ArrayList[capacity];
+        @SuppressWarnings("unchecked")
+        ArrayList<Arrow>[] arrows = new ArrayList[capacity];
 
         int[] cRevToArena = new int[capacity];
         int cRevCount = 0;
@@ -226,6 +230,8 @@ public final class CbhToScid5Converter {
                 moveNag[i] = 0;
                 evalNag[i] = 0;
                 prefixNag[i] = 0;
+                coloredFields[i] = null;
+                arrows[i] = null;
             }
             if (count == 0) {
                 Arrays.fill(cbaSeqToArena, -1);
@@ -265,6 +271,8 @@ public final class CbhToScid5Converter {
             moveNag = Arrays.copyOf(moveNag, newCap);
             evalNag = Arrays.copyOf(evalNag, newCap);
             prefixNag = Arrays.copyOf(prefixNag, newCap);
+            coloredFields = Arrays.copyOf(coloredFields, newCap);
+            arrows = Arrays.copyOf(arrows, newCap);
             cRevToArena = Arrays.copyOf(cRevToArena, newCap);
             int oldLen = cbaSeqToArena.length;
             cbaSeqToArena = Arrays.copyOf(cbaSeqToArena, newCap);
@@ -353,19 +361,62 @@ public final class CbhToScid5Converter {
             }
         }
 
+        void putColoredField(int nodeIdx, ColoredField cf) {
+            if (nodeIdx < 0 || nodeIdx >= count || cf == null) {
+                return;
+            }
+            ArrayList<ColoredField> list = coloredFields[nodeIdx];
+            if (list == null) {
+                list = new ArrayList<>(4);
+                coloredFields[nodeIdx] = list;
+            }
+            for (int i = 0; i < list.size(); i++) {
+                if (list.get(i).sameSquare(cf)) {
+                    list.set(i, cf);
+                    return;
+                }
+            }
+            list.add(cf);
+        }
+
+        void putArrow(int nodeIdx, Arrow a) {
+            if (nodeIdx < 0 || nodeIdx >= count || a == null) {
+                return;
+            }
+            ArrayList<Arrow> list = arrows[nodeIdx];
+            if (list == null) {
+                list = new ArrayList<>(4);
+                arrows[nodeIdx] = list;
+            }
+            for (int i = 0; i < list.size(); i++) {
+                if (list.get(i).sameEndpoints(a)) {
+                    list.set(i, a);
+                    return;
+                }
+            }
+            list.add(a);
+        }
+
         String getCombinedComment(int nodeIdx) {
+            String markups = BoardMarkupCodec.formatMarkups(coloredFields[nodeIdx], arrows[nodeIdx]);
             String pre = preComment[nodeIdx];
             String post = postComment[nodeIdx];
+            String text;
             if (pre == null || pre.isEmpty()) {
-                if (post == null) {
-                    return "";
-                }
-                return post;
+                text = (post == null) ? "" : post;
+            } else if (post == null || post.isEmpty()) {
+                text = pre;
+            } else {
+                text = pre + " " + post;
             }
-            if (post == null || post.isEmpty()) {
-                return pre;
+
+            if (markups.isEmpty()) {
+                return text;
             }
-            return pre + " " + post;
+            if (text.isEmpty()) {
+                return markups;
+            }
+            return markups + " " + text;
         }
     }
 
@@ -1245,7 +1296,6 @@ public final class CbhToScid5Converter {
                     }
 
                     arena.reset();
-                    arena.mapCbaSeq(0, 0);
 
                     boolean customStart = false;
                     String customFen = null;
@@ -1375,15 +1425,7 @@ public final class CbhToScid5Converter {
                             int child = arena.addChild(curNode, fromSq, toSq, scidPromo, mf);
                             curNode = child;
                             moveOnlySeq++;
-                            int cbaKey;
-                            if (hasSeenPop) {
-                                cbaKey = moveOnlySeq - 1;
-                            } else {
-                                cbaKey = moveOnlySeq;
-                            }
-                            if (cbaKey > 0) {
-                                arena.mapCbaSeq(cbaKey, child);
-                            }
+                            arena.mapCbaSeq(moveOnlySeq - 1, child);
                         }
                     }
 
@@ -1455,49 +1497,75 @@ public final class CbhToScid5Converter {
         int len = data.length;
         while (p + 6 <= len) {
             int mvIdx = CbCommon.readU24BE(data, p);
-            if (mvIdx == 0xFFFFFF) {
-                mvIdx = 0;
-            }
             int chunkType = data[p + 3] & 0xFF;
             int chunkLen = CbCommon.readU16BE(data, p + 4);
             if (chunkLen < 6 || p + chunkLen > len) {
                 break;
             }
-            if (mvIdx < arena.cbaSeqToArena.length) {
-                int nodeIdx = arena.cbaSeqToArena[mvIdx];
-                if (nodeIdx >= 0) {
-                    if (chunkType == 0x02 || chunkType == 0x82) {
-                        if (chunkLen >= 8) {
-                            int lang = data[p + 7] & 0xFF;
-                            String txt = CbCommon.decodeCommentText(data, p + 8, chunkLen - 8, true);
-                            if (!txt.isEmpty()) {
-                                int prio = CbCommon.cbaLanguagePriority(lang);
-                                if (chunkType == 0x82) {
-                                    arena.setPreText(nodeIdx, txt, prio);
-                                } else {
-                                    arena.setPostText(nodeIdx, txt, prio);
-                                }
+            int nodeIdx = -1;
+            if (mvIdx == 0xFFFFFF) {
+                nodeIdx = 0;
+            } else if (mvIdx < arena.cbaSeqToArena.length) {
+                nodeIdx = arena.cbaSeqToArena[mvIdx];
+            }
+            if (nodeIdx >= 0) {
+                if (chunkType == 0x02 || chunkType == 0x82) {
+                    if (chunkLen >= 8) {
+                        int lang = data[p + 7] & 0xFF;
+                        String txt = CbCommon.decodeCommentText(data, p + 8, chunkLen - 8, true);
+                        if (!txt.isEmpty()) {
+                            int prio = CbCommon.cbaLanguagePriority(lang);
+                            if (chunkType == 0x82) {
+                                arena.setPreText(nodeIdx, txt, prio);
+                            } else {
+                                arena.setPostText(nodeIdx, txt, prio);
                             }
                         }
-                    } else if (chunkType == 0x03) {
-                        int payLen = chunkLen - 6;
-                        if (payLen >= 1) {
-                            int n1 = CbCommon.mapMoveNag(data[p + 6] & 0xFF);
-                            if (n1 > 0) {
-                                arena.moveNag[nodeIdx] = (byte) n1;
+                    }
+                } else if (chunkType == 0x03) {
+                    int payLen = chunkLen - 6;
+                    if (payLen >= 1) {
+                        int n1 = CbCommon.mapMoveNag(data[p + 6] & 0xFF);
+                        if (n1 > 0) {
+                            arena.moveNag[nodeIdx] = (byte) n1;
+                        }
+                        if (payLen >= 2) {
+                            int n2 = CbCommon.mapEvalNag(data[p + 7] & 0xFF);
+                            if (n2 > 0) {
+                                arena.evalNag[nodeIdx] = (byte) n2;
                             }
-                            if (payLen >= 2) {
-                                int n2 = CbCommon.mapEvalNag(data[p + 7] & 0xFF);
-                                if (n2 > 0) {
-                                    arena.evalNag[nodeIdx] = (byte) n2;
-                                }
+                        }
+                        if (payLen >= 3) {
+                            int n3 = CbCommon.mapPrefixNag(data[p + 8] & 0xFF);
+                            if (n3 > 0) {
+                                arena.prefixNag[nodeIdx] = (byte) n3;
                             }
-                            if (payLen >= 3) {
-                                int n3 = CbCommon.mapPrefixNag(data[p + 8] & 0xFF);
-                                if (n3 > 0) {
-                                    arena.prefixNag[nodeIdx] = (byte) n3;
-                                }
-                            }
+                        }
+                    }
+                } else if (chunkType == 0x04) {
+                    int payLen = chunkLen - 6;
+                    for (int q = 0; q + 1 < payLen; q += 2) {
+                        int colorByte = data[p + 6 + q] & 0xFF;
+                        int sq1 = data[p + 6 + q + 1] & 0xFF;
+                        if (sq1 >= 1 && sq1 <= 64) {
+                            int sq0 = sq1 - 1;
+                            BoardMarkupColor color = BoardMarkupColor.fromCbCode(
+                                    colorByte, BoardMarkupColor.GREEN);
+                            arena.putColoredField(nodeIdx, new ColoredField(sq0 / 8, sq0 % 8, color));
+                        }
+                    }
+                } else if (chunkType == 0x05) {
+                    int payLen = chunkLen - 6;
+                    for (int q = 0; q + 2 < payLen; q += 3) {
+                        int colorByte = data[p + 6 + q] & 0xFF;
+                        int fromSq1 = data[p + 6 + q + 1] & 0xFF;
+                        int toSq1 = data[p + 6 + q + 2] & 0xFF;
+                        if (fromSq1 >= 1 && fromSq1 <= 64 && toSq1 >= 1 && toSq1 <= 64) {
+                            int f0 = fromSq1 - 1;
+                            int t0 = toSq1 - 1;
+                            BoardMarkupColor color = BoardMarkupColor.fromCbCode(
+                                    colorByte, BoardMarkupColor.GREEN);
+                            arena.putArrow(nodeIdx, new Arrow(f0 / 8, f0 % 8, t0 / 8, t0 % 8, color));
                         }
                     }
                 }
@@ -1670,7 +1738,7 @@ public final class CbhToScid5Converter {
                     for (int k = 0; k < batchCount; k++) {
                         int idx = sortOrder[k];
                         long off = batchCbaOffset[idx];
-                        if (off > 12L && off + 24L <= cbaSize) {
+                        if (off >= 12L && off + 24L <= cbaSize) {
                             if (TwoCbhChessDatabase.readUpToAt(cbaCh, off, hdr24, 24) == 24) {
                                 long magic = CbCommon.readI64LE(hdr24, 0);
                                 int pLen = CbCommon.readI32LE(hdr24, 8);
@@ -1831,23 +1899,23 @@ public final class CbhToScid5Converter {
         }
         int limit = data.length;
         int q = 2;
-        while (q + 2 <= limit) {
-            int marker = CbCommon.readU16LE(data, q);
-            if (marker == 0xFFFF) {
+        while (q + 4 <= limit) {
+            int mvIdx = CbCommon.readI32LE(data, q);
+            if (mvIdx == 0x7FFFFFFF) {
                 break;
             }
             if (q + 8 > limit) {
                 break;
             }
-            int mvIdx = CbCommon.readI32LE(data, q);
             int itemCount = CbCommon.readI32LE(data, q + 4);
             q += 8;
-            if (mvIdx < 0 || itemCount < 0 || itemCount > 100000) {
+            if (mvIdx < -1 || itemCount < 0 || itemCount > 100000) {
                 break;
             }
             int nodeIdx = -1;
-            if (mvIdx < arena.cRevCount) {
-                nodeIdx = arena.cRevToArena[mvIdx];
+            int cRevIdx = mvIdx + 1;
+            if (cRevIdx >= 0 && cRevIdx < arena.cRevCount) {
+                nodeIdx = arena.cRevToArena[cRevIdx];
             }
             boolean bail = false;
             for (int itIdx = 0; itIdx < itemCount; itIdx++) {
@@ -1901,7 +1969,7 @@ public final class CbhToScid5Converter {
                         }
                     }
                     q += 3;
-                } else if (itemType == 0x0004 || itemType == 0x0005) {
+                } else if (itemType == 0x0004) {
                     if (q + 4 > limit) {
                         bail = true;
                         break;
@@ -1912,7 +1980,57 @@ public final class CbhToScid5Converter {
                         bail = true;
                         break;
                     }
+                    if (nodeIdx >= 0) {
+                        for (int k = 0; k + 1 < byteLen; k += 2) {
+                            int colorByte = data[q + k] & 0xFF;
+                            int sq1 = data[q + k + 1] & 0xFF;
+                            if (sq1 >= 1 && sq1 <= 64) {
+                                int sq0 = sq1 - 1;
+                                BoardMarkupColor color = BoardMarkupColor.fromCbCode(
+                                        colorByte, BoardMarkupColor.GREEN);
+                                arena.putColoredField(nodeIdx, new ColoredField(sq0 / 8, sq0 % 8, color));
+                            }
+                        }
+                    }
                     q += byteLen;
+                } else if (itemType == 0x0005) {
+                    if (q + 4 > limit) {
+                        bail = true;
+                        break;
+                    }
+                    int byteLen = CbCommon.readI32LE(data, q);
+                    q += 4;
+                    if (byteLen < 0 || q + byteLen > limit) {
+                        bail = true;
+                        break;
+                    }
+                    if (nodeIdx >= 0) {
+                        for (int k = 0; k + 2 < byteLen; k += 3) {
+                            int colorByte = data[q + k] & 0xFF;
+                            int f1 = data[q + k + 1] & 0xFF;
+                            int t1 = data[q + k + 2] & 0xFF;
+                            if (f1 >= 1 && f1 <= 64 && t1 >= 1 && t1 <= 64) {
+                                int f0 = f1 - 1;
+                                int t0 = t1 - 1;
+                                BoardMarkupColor color = BoardMarkupColor.fromCbCode(
+                                        colorByte, BoardMarkupColor.GREEN);
+                                arena.putArrow(nodeIdx, new Arrow(f0 / 8, f0 % 8, t0 / 8, t0 % 8, color));
+                            }
+                        }
+                    }
+                    q += byteLen;
+                } else if (itemType == 0x0026) {
+                    if (q + 5 > limit) {
+                        bail = true;
+                        break;
+                    }
+                    int metaLen = CbCommon.readI32LE(data, q + 1);
+                    q += 5;
+                    if (metaLen < 0 || q + metaLen > limit) {
+                        bail = true;
+                        break;
+                    }
+                    q += metaLen;
                 } else if (itemType == 0x0014 || itemType == 0x0018) {
                     q += 1;
                 } else if (itemType == 0x0007 || itemType == 0x0022 || itemType == 0x0023) {

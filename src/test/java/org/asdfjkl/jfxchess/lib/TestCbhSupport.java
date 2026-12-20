@@ -1141,20 +1141,20 @@ public final class TestCbhSupport {
 
         long g0CbaOffset = cbaOut.size();
         ByteArrayOutputStream g0Chunks = new ByteArrayOutputStream();
-        // Root mvIdx=0: German (0x35) + Universal (0x00) -> Universal wins!
+        // Root mvIdx=0xFFFFFF: German (0x35) + Universal (0x00) -> Universal wins!
         writeCbaTextChunk(g0Chunks, 0xFFFFFF, 0x02, 0x35, "Vorbereitung".getBytes(CbCommon.WIN1252));
-        writeCbaTextChunk(g0Chunks, 0, 0x02, 0x00, "Opening prep!".getBytes(CbCommon.WIN1252));
-        // Move 1 (1.e4): French + Universal + English (0x2A) with figurine 0xA3 -> "Q", NAG $1 + $10 (0x0B), square e4, arrow e2->e4
-        writeCbaTextChunk(g0Chunks, 1, 0x02, 0x31, "Fort".getBytes(CbCommon.WIN1252));
-        writeCbaTextChunk(g0Chunks, 1, 0x02, 0x00, "Strong".getBytes(CbCommon.WIN1252));
-        writeCbaTextChunk(g0Chunks, 1, 0x02, 0x2A,
+        writeCbaTextChunk(g0Chunks, 0xFFFFFF, 0x02, 0x00, "Opening prep!".getBytes(CbCommon.WIN1252));
+        // Move 1 (1.e4, 0-based mvIdx=0): French + Universal + English (0x2A) with figurine 0xA3 -> "Q", NAG $1 + $10 (0x0B), square e4, arrow e2->e4
+        writeCbaTextChunk(g0Chunks, 0, 0x02, 0x31, "Fort".getBytes(CbCommon.WIN1252));
+        writeCbaTextChunk(g0Chunks, 0, 0x02, 0x00, "Strong".getBytes(CbCommon.WIN1252));
+        writeCbaTextChunk(g0Chunks, 0, 0x02, 0x2A,
                 new byte[]{'S', 'h', 'a', 'r', 'p', ' ', '1', '.', (byte) 0xA3, 'f', '7'});
-        writeCbaNagChunk(g0Chunks, 1, new byte[]{1, 0x0B});
-        writeCbaSquareChunk(g0Chunks, 1, 2, 4, 3); // e4: sq0 = 4*8 + 3 = 35 -> sq1 = 36
-        writeCbaArrowChunk(g0Chunks, 1, 2, 4, 1, 4, 3); // e2 -> e4
-        // Sideline move 4 (2...Nc6, before POP): cbaKey = 4
-        writeCbaTextChunk(g0Chunks, 4, 0x02, 0x00, "Side comment".getBytes(CbCommon.WIN1252));
-        // Mainline 3.dxe6 (EP) is moveOnlySeq=7 AFTER POP (since variation has 2 moves 4,5 & 2...e5 is 6) -> cbaKey = 7 - 1 = 6!
+        writeCbaNagChunk(g0Chunks, 0, new byte[]{1, 0x0B});
+        writeCbaSquareChunk(g0Chunks, 0, 2, 4, 3); // e4: sq0 = 4*8 + 3 = 35 -> sq1 = 36
+        writeCbaArrowChunk(g0Chunks, 0, 2, 4, 1, 4, 3); // e2 -> e4
+        // Sideline move 4 (2...Nc6, 0-based mvIdx=3)
+        writeCbaTextChunk(g0Chunks, 3, 0x02, 0x00, "Side comment".getBytes(CbCommon.WIN1252));
+        // Mainline 3.dxe6 (EP, move 7 -> 0-based mvIdx=6)
         writeCbaTextChunk(g0Chunks, 6, 0x02, 0x2A, "En passant!".getBytes(CbCommon.WIN1252));
 
         byte[] chunkBytes = g0Chunks.toByteArray();
@@ -1479,13 +1479,17 @@ public final class TestCbhSupport {
         long g0CbaOff = tcbaOut.size();
         ByteArrayOutputStream cbaBody = new ByteArrayOutputStream();
         writeU16LE(cbaBody, 0x2000);
-        // Group mvIdx=0 (root): UTF-8 PUA figurines
-        writeI32LE(cbaBody, 0);
-        writeI32LE(cbaBody, 1);
+        // Group mvIdx=-1 (root): 0x0026 metadata skip + UTF-8 PUA figurines
+        writeI32LE(cbaBody, -1);
+        writeI32LE(cbaBody, 2);
+        writeU16LE(cbaBody, 0x0026);
+        cbaBody.write(1);
+        writeI32LE(cbaBody, 4);
+        cbaBody.writeBytes(new byte[]{0x02, 0x00, 0x13, 0x00});
         writeU16LE(cbaBody, 0x0002);
         write2CbaText(cbaBody, 0, "Root UF \uE022\uE023\uE024\uE025\uE026\uE027!".getBytes(StandardCharsets.UTF_8));
-        // Group mvIdx=1 (1.e4): German + English Win-1252 pre-comment (0x0082) + 0x0018 fixed skip
-        writeI32LE(cbaBody, 1);
+        // Group mvIdx=0 (1.e4): German + English Win-1252 pre-comment (0x0082) + 0x0018 fixed skip
+        writeI32LE(cbaBody, 0);
         writeI32LE(cbaBody, 3);
         writeU16LE(cbaBody, 0x0018);
         cbaBody.write(1);
@@ -1493,14 +1497,14 @@ public final class TestCbhSupport {
         write2CbaText(cbaBody, 1, "Deutsch".getBytes(CbCommon.WIN1252));
         writeU16LE(cbaBody, 0x0082);
         write2CbaText(cbaBody, 0, new byte[]{'P', 'r', 'e', 'W', 'i', 'n', ' ', (byte) 0xA3, 'f', '4'});
-        // Group mvIdx=4 (2.Bc4 in C_rev DFS: 0=root, 1=e4, 2=e5, 3=Nf3 [main], 4=Bc4, 5=Nc6)
-        writeI32LE(cbaBody, 4);
+        // Group mvIdx=3 (2.Bc4 in C_rev DFS: -1=root, 0=e4, 1=e5, 2=Nf3 [main], 3=Bc4, 4=Nc6)
+        writeI32LE(cbaBody, 3);
         writeI32LE(cbaBody, 2);
         writeU16LE(cbaBody, 0x0013);
         writeDummyRefGame0013(cbaBody);
         writeU16LE(cbaBody, 0x0002);
         write2CbaText(cbaBody, 7, "After ref citation".getBytes(StandardCharsets.UTF_8));
-        writeU16LE(cbaBody, 0xFFFF);
+        writeI32LE(cbaBody, 0x7FFFFFFF);
         writeTwoCbgRawBlock(tcbaOut, cbaBody.toByteArray());
         Files.write(Path.of(base.toString() + ".2cba"), tcbaOut.toByteArray());
 

@@ -526,16 +526,16 @@ public class TwoCbhChessDatabase implements ChessDatabase {
         // Reverse variation order so child 0 is mainline and siblings preserve C_rev order.
         CbhChessDatabase.reverseVariationOrder(game.getRootNode());
 
-        if (tgi.getCbaOffset() > 12L && twoCbaChannel != null) {
+        if (tgi.getCbaOffset() >= TWO_CBA_EMPTY_SENTINEL && twoCbaChannel != null) {
             Map<Integer, CbhChessDatabase.MoveAnnotation> annotations =
                     readTwoCbaBlock(twoCbaChannel, tgi.getCbaOffset());
             if (!annotations.isEmpty()) {
                 ArrayList<GameNode> cRevList = new ArrayList<>();
                 buildCRevNodeList(game.getRootNode(), cRevList);
                 for (Map.Entry<Integer, CbhChessDatabase.MoveAnnotation> entry : annotations.entrySet()) {
-                    int mvIdx = entry.getKey();
-                    if (mvIdx >= 0 && mvIdx < cRevList.size()) {
-                        CbhChessDatabase.applyAnnotationToNode(cRevList.get(mvIdx), entry.getValue());
+                    int cRevIdx = entry.getKey() + 1;
+                    if (cRevIdx >= 0 && cRevIdx < cRevList.size()) {
+                        CbhChessDatabase.applyAnnotationToNode(cRevList.get(cRevIdx), entry.getValue());
                     }
                 }
             }
@@ -704,7 +704,7 @@ public class TwoCbhChessDatabase implements ChessDatabase {
             FileChannel cbaChannel,
             long cbaOffset) throws IOException {
         long fileSize = cbaChannel.size();
-        if (cbaOffset <= 12L || cbaOffset + 24L > fileSize) {
+        if (cbaOffset < TWO_CBA_EMPTY_SENTINEL || cbaOffset + 24L > fileSize) {
             return Collections.emptyMap();
         }
         byte[] hdr = new byte[24];
@@ -731,18 +731,17 @@ public class TwoCbhChessDatabase implements ChessDatabase {
 
         Map<Integer, CbhChessDatabase.MoveAnnotation> map = new HashMap<>();
         int q = 2;
-        while (q + 2 <= read) {
-            int marker = CbCommon.readU16LE(data, q);
-            if (marker == 0xFFFF) {
+        while (q + 4 <= read) {
+            int mvIdx = CbCommon.readI32LE(data, q);
+            if (mvIdx == 0x7FFFFFFF) {
                 break;
             }
             if (q + 8 > read) {
                 break;
             }
-            int mvIdx = CbCommon.readI32LE(data, q);
             int itemCount = CbCommon.readI32LE(data, q + 4);
             q += 8;
-            if (mvIdx < 0 || itemCount < 0 || itemCount > 100000) {
+            if (mvIdx < -1 || itemCount < 0 || itemCount > 100000) {
                 break;
             }
             boolean bail = false;
@@ -816,12 +815,13 @@ public class TwoCbhChessDatabase implements ChessDatabase {
                         ma.coloredFields = new ArrayList<>();
                     }
                     for (int k = 0; k + 1 < byteLen; k += 2) {
+                        int colorByte = data[q + k] & 0xFF;
                         int sq1 = data[q + k + 1] & 0xFF;
                         if (sq1 >= 1 && sq1 <= 64) {
                             int sq0 = sq1 - 1;
-                            ColoredField cf = new ColoredField();
-                            cf.x = sq0 / 8;
-                            cf.y = sq0 % 8;
+                            BoardMarkupColor color = BoardMarkupColor.fromCbCode(
+                                    colorByte, BoardMarkupColor.GREEN);
+                            ColoredField cf = new ColoredField(sq0 / 8, sq0 % 8, color);
                             if (!ma.coloredFields.contains(cf)) {
                                 ma.coloredFields.add(cf);
                             }
@@ -845,22 +845,33 @@ public class TwoCbhChessDatabase implements ChessDatabase {
                         ma.arrows = new ArrayList<>();
                     }
                     for (int k = 0; k + 2 < byteLen; k += 3) {
+                        int colorByte = data[q + k] & 0xFF;
                         int f1 = data[q + k + 1] & 0xFF;
                         int t1 = data[q + k + 2] & 0xFF;
                         if (f1 >= 1 && f1 <= 64 && t1 >= 1 && t1 <= 64) {
                             int f0 = f1 - 1;
                             int t0 = t1 - 1;
-                            Arrow a = new Arrow();
-                            a.xFrom = f0 / 8;
-                            a.yFrom = f0 % 8;
-                            a.xTo = t0 / 8;
-                            a.yTo = t0 % 8;
+                            BoardMarkupColor color = BoardMarkupColor.fromCbCode(
+                                    colorByte, BoardMarkupColor.GREEN);
+                            Arrow a = new Arrow(f0 / 8, f0 % 8, t0 / 8, t0 % 8, color);
                             if (!ma.arrows.contains(a)) {
                                 ma.arrows.add(a);
                             }
                         }
                     }
                     q += byteLen;
+                } else if (itemType == 0x0026) {
+                    if (q + 5 > read) {
+                        bail = true;
+                        break;
+                    }
+                    int metaLen = CbCommon.readI32LE(data, q + 1);
+                    q += 5;
+                    if (metaLen < 0 || q + metaLen > read) {
+                        bail = true;
+                        break;
+                    }
+                    q += metaLen;
                 } else if (itemType == 0x0014 || itemType == 0x0018) {
                     q += 1;
                 } else if (itemType == 0x0007 || itemType == 0x0022 || itemType == 0x0023) {
@@ -990,6 +1001,7 @@ public class TwoCbhChessDatabase implements ChessDatabase {
                             int tournamentId = namebase.findOrAddTournament(srcInfo.getEvent(), srcInfo.getSite());
                             String annotator = "";
                             String source = "";
+                            int annoFlags = 0;
                             if (srcCbhCh != null) {
                                 long srcRecOff = TWO_CBH_HEADER_SIZE + ((long) srcInfo.getRawIndex() * TWO_CBH_RECORD_SIZE);
                                 byte[] ids = new byte[16];
@@ -999,13 +1011,17 @@ public class TwoCbhChessDatabase implements ChessDatabase {
                                     annotator = srcTwo.namebase.getAnnotator(srcAnnoId);
                                     source = srcTwo.namebase.getSource(srcSrcId);
                                 }
+                                byte[] flagByte = new byte[1];
+                                if (readUpToAt(srcCbhCh, srcRecOff + 0x84, flagByte, 1) == 1) {
+                                    annoFlags = flagByte[0] & 0xFF;
+                                }
                             }
                             int annotatorId = namebase.findOrAddAnnotator(annotator, annotatorUsesSlot0Fallback);
                             int sourceId = namebase.findOrAddSource(source);
 
                             long cbgOffset = appendTwoCbgBlock(rawCbg);
                             long cbaOffset = TWO_CBA_EMPTY_SENTINEL;
-                            if (srcCbaCh != null && srcInfo.getCbaOffset() > TWO_CBA_EMPTY_SENTINEL) {
+                            if (srcCbaCh != null && srcInfo.getCbaOffset() >= TWO_CBA_EMPTY_SENTINEL) {
                                 byte[] rawCba = readRawMagicBlock(srcCbaCh, srcInfo.getCbaOffset());
                                 if (rawCba != null) {
                                     cbaOffset = appendTwoCbaBlock(rawCba);
@@ -1027,6 +1043,7 @@ public class TwoCbhChessDatabase implements ChessDatabase {
                                     srcInfo.getWhiteEloVal(),
                                     srcInfo.getBlackEloVal(),
                                     srcInfo.getEcoRaw(),
+                                    annoFlags,
                                     srcInfo.getPackedDate()
                             );
                             long recOffset = TWO_CBH_HEADER_SIZE + ((long) rawIndex * TWO_CBH_RECORD_SIZE);
@@ -1152,6 +1169,7 @@ public class TwoCbhChessDatabase implements ChessDatabase {
                 whiteElo,
                 blackElo,
                 ecoRaw,
+                enc.annoFlags,
                 packedDate
         );
 
@@ -1404,7 +1422,7 @@ public class TwoCbhChessDatabase implements ChessDatabase {
 
     private long writeOrReplaceTwoCbaBlock(long oldOffset, byte[] newBlock) throws IOException {
         ensureTwoCbaWritableChannel();
-        if (oldOffset > TWO_CBA_EMPTY_SENTINEL && oldOffset + 24L <= twoCbaChannel.size()) {
+        if (oldOffset >= TWO_CBA_EMPTY_SENTINEL && oldOffset + 24L <= twoCbaChannel.size()) {
             byte[] hdr = new byte[24];
             if (readUpToAt(twoCbaChannel, oldOffset, hdr, 24) == 24) {
                 long magic = CbCommon.readI64LE(hdr, 0);
@@ -1455,6 +1473,7 @@ public class TwoCbhChessDatabase implements ChessDatabase {
                 whiteElo,
                 blackElo,
                 ecoRaw,
+                enc.annoFlags,
                 packedDate
         );
         long recOffset = TWO_CBH_HEADER_SIZE + ((long) rawIndex * TWO_CBH_RECORD_SIZE);
@@ -1493,6 +1512,7 @@ public class TwoCbhChessDatabase implements ChessDatabase {
             int whiteElo,
             int blackElo,
             int ecoRaw,
+            int annoFlags,
             int packedDate) {
         byte[] rec = new byte[TWO_CBH_RECORD_SIZE];
         CbCommon.writeI64LE(rec, 0x00, flags);
@@ -1509,6 +1529,7 @@ public class TwoCbhChessDatabase implements ChessDatabase {
         CbCommon.writeU16LE(rec, 0x60, whiteElo);
         CbCommon.writeU16LE(rec, 0x70, blackElo);
         CbCommon.writeU16LE(rec, 0x80, ecoRaw);
+        rec[0x84] = (byte) (annoFlags & 0xFF);
         CbCommon.writeI32LE(rec, 0xBC, packedDate);
         return rec;
     }

@@ -1,5 +1,5 @@
 /* JFXChess - A Chess Graphical User Interface
- * Copyright (C) 2020-2025 Dominik Klein
+ * Copyright (C) 2020-2026 Dominik Klein
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -165,9 +165,10 @@ public class PgnPrinter {
             for(Integer ni : mainVariation.getNags()) {
                 this.printNag(ni);
             }
-            // write comments
-            if(!mainVariation.getComment().isEmpty()) {
-                this.printComment(mainVariation.getComment());
+            // write comments and board markups
+            String mainComment = BoardMarkupCodec.formatComment(mainVariation);
+            if (!mainComment.isEmpty()) {
+                this.printComment(mainComment);
             }
         }
 
@@ -181,9 +182,10 @@ public class PgnPrinter {
             for(Integer ni : var_i.getNags()) {
                 this.printNag(ni);
             }
-            // finally print comments
-            if(!var_i.getComment().isEmpty()) {
-                this.printComment(var_i.getComment());
+            // finally print comments and board markups
+            String varComment = BoardMarkupCodec.formatComment(var_i);
+            if (!varComment.isEmpty()) {
+                this.printComment(varComment);
             }
 
             // recursive call for all children
@@ -209,10 +211,10 @@ public class PgnPrinter {
         this.writeLine("");
         GameNode root = g.getRootNode();
 
-        // special case if the root node has
-        // a comment before the actual game starts
-        if(!root.getComment().isEmpty()) {
-            this.printComment(root.getComment());
+        // special case if the root node has a comment or board markups
+        String rootComment = BoardMarkupCodec.formatComment(root);
+        if (!rootComment.isEmpty()) {
+            this.printComment(rootComment);
         }
 
         this.printGameContent(root);

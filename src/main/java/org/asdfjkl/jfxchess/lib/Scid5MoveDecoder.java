@@ -265,11 +265,7 @@ public class Scid5MoveDecoder {
         for (int i = 0; i < commentNodes.size() && i < comments.size(); i++) {
             GameNode node = commentNodes.get(i);
             String comment = comments.get(i);
-            if (node.getComment() == null || node.getComment().isEmpty()) {
-                node.setComment(comment);
-            } else {
-                node.setComment(node.getComment() + " " + comment);
-            }
+            BoardMarkupCodec.applyComment(node, comment, BoardMarkupCodec.CommentDialect.SCID);
         }
 
         return game;

@@ -573,8 +573,8 @@ public class CbhChessDatabase implements ChessDatabase {
         int p = 0;
         while (p + 6 <= actual) {
             int mvIdx = CbCommon.readU24BE(data, p);
-            if (mvIdx == 0xFFFFFF) {
-                mvIdx = 0;
+            if (mvIdx == CbCommon.CB_ROOT_MV_IDX) {
+                mvIdx = -1;
             }
             int chunkType = data[p + 3] & 0xFF;
             int chunkLen = CbCommon.readU16BE(data, p + 4);
@@ -624,12 +624,13 @@ public class CbhChessDatabase implements ChessDatabase {
                     ma.coloredFields = new ArrayList<>();
                 }
                 for (int q = 0; q + 1 < payLen; q += 2) {
+                    int colorByte = data[p + 6 + q] & 0xFF;
                     int sq1 = data[p + 6 + q + 1] & 0xFF;
                     if (sq1 >= 1 && sq1 <= 64) {
                         int sq0 = sq1 - 1;
-                        ColoredField cf = new ColoredField();
-                        cf.x = sq0 / 8;
-                        cf.y = sq0 % 8;
+                        BoardMarkupColor color = BoardMarkupColor.fromCbCode(
+                                colorByte, BoardMarkupColor.GREEN);
+                        ColoredField cf = new ColoredField(sq0 / 8, sq0 % 8, color);
                         if (!ma.coloredFields.contains(cf)) {
                             ma.coloredFields.add(cf);
                         }
@@ -642,16 +643,15 @@ public class CbhChessDatabase implements ChessDatabase {
                     ma.arrows = new ArrayList<>();
                 }
                 for (int q = 0; q + 2 < payLen; q += 3) {
+                    int colorByte = data[p + 6 + q] & 0xFF;
                     int fromSq1 = data[p + 6 + q + 1] & 0xFF;
                     int toSq1 = data[p + 6 + q + 2] & 0xFF;
                     if (fromSq1 >= 1 && fromSq1 <= 64 && toSq1 >= 1 && toSq1 <= 64) {
                         int f0 = fromSq1 - 1;
                         int t0 = toSq1 - 1;
-                        Arrow a = new Arrow();
-                        a.xFrom = f0 / 8;
-                        a.yFrom = f0 % 8;
-                        a.xTo = t0 / 8;
-                        a.yTo = t0 % 8;
+                        BoardMarkupColor color = BoardMarkupColor.fromCbCode(
+                                colorByte, BoardMarkupColor.GREEN);
+                        Arrow a = new Arrow(f0 / 8, f0 % 8, t0 / 8, t0 % 8, color);
                         if (!ma.arrows.contains(a)) {
                             ma.arrows.add(a);
                         }
@@ -682,16 +682,12 @@ public class CbhChessDatabase implements ChessDatabase {
         }
         if (ma.coloredFields != null) {
             for (ColoredField cf : ma.coloredFields) {
-                if (!node.getColoredFields().contains(cf)) {
-                    node.addOrRemoveColoredField(cf);
-                }
+                node.putColoredField(cf);
             }
         }
         if (ma.arrows != null) {
             for (Arrow a : ma.arrows) {
-                if (!node.getArrows().contains(a)) {
-                    node.addOrRemoveArrow(a);
-                }
+                node.putArrow(a);
             }
         }
     }
@@ -736,7 +732,7 @@ public class CbhChessDatabase implements ChessDatabase {
         int payloadLen = (int) Math.min((long) blockLen - 4L, fileSize - (cbgOffset + 4L));
         if (payloadLen <= 0) {
             game.getRootNode().setBoard(new Board(true));
-            applyAnnotationToNode(game.getRootNode(), annotations.get(0));
+            applyAnnotationToNode(game.getRootNode(), annotations.get(-1));
             return;
         }
         byte[] data = new byte[payloadLen];
@@ -758,13 +754,12 @@ public class CbhChessDatabase implements ChessDatabase {
 
         GameNode root = game.getRootNode();
         root.setBoard(curBoard.makeCopy());
-        applyAnnotationToNode(root, annotations.get(0));
+        applyAnnotationToNode(root, annotations.get(-1));
 
         GameNode curNode = root;
         ArrayDeque<VarFrame> varStack = new ArrayDeque<>();
         int mc = 0;
         int moveOnlySeq = 0;
-        boolean hasSeenPop = false;
 
         while (pos < actual) {
             int dec = (data[pos++] - mc) & 0xFF;
@@ -784,7 +779,6 @@ public class CbhChessDatabase implements ChessDatabase {
                 curNode = frame.node;
                 curBoard = frame.boardCopy;
                 state = frame.rosterCopy;
-                hasSeenPop = true;
                 continue;
             }
             if (kind == CbhCrypto.OP_SKIP) {
@@ -886,15 +880,7 @@ public class CbhChessDatabase implements ChessDatabase {
                 curBoard = nextBoard;
 
                 moveOnlySeq++;
-                int cbaKey;
-                if (hasSeenPop) {
-                    cbaKey = moveOnlySeq - 1;
-                } else {
-                    cbaKey = moveOnlySeq;
-                }
-                if (cbaKey > 0) {
-                    applyAnnotationToNode(curNode, annotations.get(cbaKey));
-                }
+                applyAnnotationToNode(curNode, annotations.get(moveOnlySeq - 1));
             }
         }
 
@@ -955,6 +941,7 @@ public class CbhChessDatabase implements ChessDatabase {
                 whiteElo,
                 blackElo,
                 ecoRaw,
+                enc.annoFlags,
                 enc.mainlinePlies
         );
 
@@ -1022,6 +1009,7 @@ public class CbhChessDatabase implements ChessDatabase {
                             int tournamentId = namebase.findOrAddTournament(srcInfo.getEvent(), srcInfo.getSite());
                             String annotator = "";
                             String source = "";
+                            int annoFlags = 0;
                             int halfMoves = 0;
                             if (srcCbhCh != null) {
                                 long srcRecOff = CBH_HEADER_SIZE + ((long) srcInfo.getRawIndex() * CBH_RECORD_SIZE);
@@ -1031,6 +1019,7 @@ public class CbhChessDatabase implements ChessDatabase {
                                     int srcSrcId = CbCommon.readU24BE(srcRec, 0x15);
                                     annotator = srcCbh.namebase.getAnnotator(srcAnnoId);
                                     source = srcCbh.namebase.getSource(srcSrcId);
+                                    annoFlags = srcRec[0x2A] & 0xFF;
                                     halfMoves = srcRec[0x2B] & 0xFF;
                                 }
                             }
@@ -1063,6 +1052,7 @@ public class CbhChessDatabase implements ChessDatabase {
                                     srcInfo.getWhiteEloVal(),
                                     srcInfo.getBlackEloVal(),
                                     srcInfo.getEcoRaw(),
+                                    annoFlags,
                                     halfMoves
                             );
                             long recOffset = CBH_HEADER_SIZE + ((long) rawIndex * CBH_RECORD_SIZE);
@@ -1189,6 +1179,7 @@ public class CbhChessDatabase implements ChessDatabase {
                 whiteElo,
                 blackElo,
                 ecoRaw,
+                enc.annoFlags,
                 enc.mainlinePlies
         );
 
@@ -1455,6 +1446,7 @@ public class CbhChessDatabase implements ChessDatabase {
                 whiteElo,
                 blackElo,
                 ecoRaw,
+                enc.annoFlags,
                 enc.mainlinePlies
         );
         long recOffset = CBH_HEADER_SIZE + ((long) rawIndex * CBH_RECORD_SIZE);
@@ -1494,6 +1486,7 @@ public class CbhChessDatabase implements ChessDatabase {
             int whiteElo,
             int blackElo,
             int ecoRaw,
+            int annoFlags,
             int mainlinePlies) {
         byte[] rec = new byte[CBH_RECORD_SIZE];
         rec[0x00] = (byte) flags;
@@ -1511,6 +1504,7 @@ public class CbhChessDatabase implements ChessDatabase {
         CbCommon.writeU16BE(rec, 0x1F, whiteElo);
         CbCommon.writeU16BE(rec, 0x21, blackElo);
         CbCommon.writeU16BE(rec, 0x23, ecoRaw);
+        rec[0x2A] = (byte) (annoFlags & 0xFF);
         rec[0x2B] = (byte) Math.min(Math.max(mainlinePlies, 0), 255);
         return rec;
     }

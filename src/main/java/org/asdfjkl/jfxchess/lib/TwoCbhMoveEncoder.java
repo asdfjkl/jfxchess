@@ -34,11 +34,13 @@ final class TwoCbhMoveEncoder {
         final byte[] twoCbgBlock;
         final byte[] twoCbaBlock; // null when game has no annotations
         final int mainlinePlies;
+        final int annoFlags;
 
-        EncodeResult(byte[] twoCbgBlock, byte[] twoCbaBlock, int mainlinePlies) {
+        EncodeResult(byte[] twoCbgBlock, byte[] twoCbaBlock, int mainlinePlies, int annoFlags) {
             this.twoCbgBlock = twoCbgBlock;
             this.twoCbaBlock = twoCbaBlock;
             this.mainlinePlies = mainlinePlies;
+            this.annoFlags = annoFlags;
         }
     }
 
@@ -91,9 +93,10 @@ final class TwoCbhMoveEncoder {
         words.add(0xFFFF); // EOF terminator
 
         byte[] twoCbgBlock = wrapMagicBlock(words.toLittleEndianBytes());
-        byte[] twoCbaBlock = encodeTwoCba(root);
+        int[] annoFlags = new int[1];
+        byte[] twoCbaBlock = encodeTwoCba(root, annoFlags);
 
-        return new EncodeResult(twoCbgBlock, twoCbaBlock, mainlinePlies[0]);
+        return new EncodeResult(twoCbgBlock, twoCbaBlock, mainlinePlies[0], annoFlags[0]);
     }
 
     private static void encodeChildren(
@@ -170,7 +173,7 @@ final class TwoCbhMoveEncoder {
         return word;
     }
 
-    private static byte[] encodeTwoCba(GameNode root) {
+    private static byte[] encodeTwoCba(GameNode root, int[] annoFlagsOut) {
         ArrayList<GameNode> cRevList = new ArrayList<>();
         TwoCbhChessDatabase.buildCRevNodeList(root, cRevList);
 
@@ -188,8 +191,8 @@ final class TwoCbhMoveEncoder {
         ByteArrayOutputStream out = new ByteArrayOutputStream(256);
         writeU16LE(out, 0x2000);
 
-        for (int mvIdx = 0; mvIdx < cRevList.size(); mvIdx++) {
-            GameNode node = cRevList.get(mvIdx);
+        for (int cRevIdx = 0; cRevIdx < cRevList.size(); cRevIdx++) {
+            GameNode node = cRevList.get(cRevIdx);
             if (!CbCommon.hasNodeAnnotations(node)) {
                 continue;
             }
@@ -210,10 +213,12 @@ final class TwoCbhMoveEncoder {
                 continue;
             }
 
-            writeI32LE(out, mvIdx);
+            // Real ChessBase .2cba uses -1 for root and 0-based move indices (0 = move 1).
+            writeI32LE(out, cRevIdx - 1);
             writeI32LE(out, itemCount);
 
             if (hasComment) {
+                annoFlagsOut[0] |= CbCommon.CB_ANNO_TEXT;
                 byte[] utf8 = comment.getBytes(StandardCharsets.UTF_8);
                 writeU16LE(out, 0x0002);
                 writeU16LE(out, 0);    // flags
@@ -228,27 +233,31 @@ final class TwoCbhMoveEncoder {
                 out.write(nags[2] & 0xFF);
             }
             if (hasFields) {
+                annoFlagsOut[0] |= CbCommon.CB_ANNO_SQUARES;
                 writeU16LE(out, 0x0004);
                 writeI32LE(out, fields.size() * 2);
                 for (int i = 0; i < fields.size(); i++) {
                     ColoredField cf = fields.get(i);
-                    out.write(2); // green
+                    BoardMarkupColor color = (cf.color != null) ? cf.color : BoardMarkupColor.GREEN;
+                    out.write(color.toCbCode());
                     out.write((cf.x * 8 + cf.y + 1) & 0xFF);
                 }
             }
             if (hasArrows) {
+                annoFlagsOut[0] |= CbCommon.CB_ANNO_ARROWS;
                 writeU16LE(out, 0x0005);
                 writeI32LE(out, arrows.size() * 3);
                 for (int i = 0; i < arrows.size(); i++) {
                     Arrow a = arrows.get(i);
-                    out.write(2); // green
+                    BoardMarkupColor color = (a.color != null) ? a.color : BoardMarkupColor.GREEN;
+                    out.write(color.toCbCode());
                     out.write((a.xFrom * 8 + a.yFrom + 1) & 0xFF);
                     out.write((a.xTo * 8 + a.yTo + 1) & 0xFF);
                 }
             }
         }
 
-        writeU16LE(out, 0xFFFF);
+        writeI32LE(out, 0x7FFFFFFF);
         return wrapMagicBlock(out.toByteArray());
     }
 

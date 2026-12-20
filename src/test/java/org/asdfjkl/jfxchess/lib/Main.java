@@ -101,6 +101,7 @@ public class Main {
                 selectedTests.put("pgnMiddleGReadWriteCompareTest", cases::pgnMiddleGReadWriteCompareTest);
                 selectedTests.put("pgnGameInfoSurnameExtractionTest", cases::pgnGameInfoSurnameExtractionTest);
                 selectedTests.put("corruptedPgnSafeRecoveryTest", cases::corruptedPgnSafeRecoveryTest);
+                selectedTests.put("boardMarkupPersistenceTest", TestBoardMarkupPersistence::runAll);
             }
 
             if (runAll || runSession) {
@@ -271,6 +272,9 @@ public class Main {
         } else if ("player-report-test".equals(firstArg)) {
             TestPlayerReport.runAll();
             System.exit(0);
+        } else if ("board-markup-persistence-test".equals(firstArg)) {
+            TestBoardMarkupPersistence.runAll();
+            System.exit(0);
         } else {
             boolean printOutput = true;
             if (args.length > 1 && "noout".equals(args[1])) {
@@ -324,6 +328,7 @@ public class Main {
         tests.put("pgnMiddleGReadWriteCompareTest", cases::pgnMiddleGReadWriteCompareTest);
         tests.put("pgnGameInfoSurnameExtractionTest", cases::pgnGameInfoSurnameExtractionTest);
         tests.put("corruptedPgnSafeRecoveryTest", cases::corruptedPgnSafeRecoveryTest);
+        tests.put("boardMarkupPersistenceTest", TestBoardMarkupPersistence::runAll);
 
         // SCID5 tests
         tests.put("scid5ReadSampleDatabaseIndexTest", cases::scid5ReadSampleDatabaseIndexTest);

@@ -629,6 +629,16 @@ private boolean shortcutsEnabled = true;
         }
     }
 
+    public void removeBoardMarkings(int nodeId) {
+        try {
+            GameNode selectedNode = getGame().findNodeById(nodeId);
+            selectedNode.clearBoardMarkups();
+            gameSession.markDirty();
+            pcs.firePropertyChange("treeChanged", null, null);
+        } catch (IllegalArgumentException ignored) {
+        }
+    }
+
     public void moveVariantUp(int nodeId) {
         try {
             GameNode selectedNode = getGame().findNodeById(nodeId);
@@ -676,6 +686,18 @@ private boolean shortcutsEnabled = true;
         } catch(IllegalArgumentException ignored) {
 
         }
+    }
+
+    public void deleteAllAnnotations() {
+        getGame().removeAllAnnotations();
+        gameSession.markDirty();
+        pcs.firePropertyChange("treeChanged", null, null);
+    }
+
+    public void deleteAllBoardMarkings() {
+        getGame().removeAllBoardMarkups();
+        gameSession.markDirty();
+        pcs.firePropertyChange("treeChanged", null, null);
     }
 
     public void deleteAllVariants() {

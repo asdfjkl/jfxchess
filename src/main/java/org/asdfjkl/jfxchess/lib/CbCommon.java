@@ -35,6 +35,12 @@ final class CbCommon {
 
     static final Charset WIN1252 = Charset.forName("windows-1252");
 
+    // Empirically verified CBH (.cbh 0x2A) and 2CBH (.2cbh 0x84) annotation flags.
+    static final int CB_ANNO_TEXT = 0x04;
+    static final int CB_ANNO_SQUARES = 0x10;
+    static final int CB_ANNO_ARROWS = 0x20;
+    static final int CB_ROOT_MV_IDX = 0xFFFFFF;
+
     private static final String[] ECO_CACHE = new String[501];
     private static final String[] ROUND_CACHE = new String[128];
 

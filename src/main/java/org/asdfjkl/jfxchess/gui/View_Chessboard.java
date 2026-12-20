@@ -31,6 +31,7 @@ import java.util.ArrayList;
 
 import org.asdfjkl.jfxchess.lib.Arrow;
 import org.asdfjkl.jfxchess.lib.Board;
+import org.asdfjkl.jfxchess.lib.BoardMarkupColor;
 import org.asdfjkl.jfxchess.lib.ColoredField;
 import org.asdfjkl.jfxchess.lib.Move;
 
@@ -62,10 +63,23 @@ public class View_Chessboard extends JPanel
     Arrow grabbedArrow;
     boolean drawGrabbedArrow = false;
 
+    // Preserves existing green arrow and red square definitions, adding matching blue & yellow.
+    private static final Color FIELD_GREEN = new Color(50, 140, 0, 102);
+    private static final Color FIELD_RED = new Color(200, 0, 0, 102);
+    private static final Color FIELD_YELLOW = new Color(225, 165, 0, 110);
+    private static final Color FIELD_BLUE = new Color(0, 90, 200, 102);
+
+    private static final Color ARROW_GREEN = new Color(50, 88, 0, 255);
+    private static final Color ARROW_RED = new Color(185, 25, 25, 255);
+    private static final Color ARROW_YELLOW = new Color(200, 150, 0, 255);
+    private static final Color ARROW_BLUE = new Color(20, 75, 175, 255);
+
+    private static final Color GRAB_GREEN = new Color(70, 130, 0, 255);
+    private static final Color GRAB_RED = new Color(215, 50, 50, 255);
+    private static final Color GRAB_YELLOW = new Color(230, 180, 0, 255);
+    private static final Color GRAB_BLUE = new Color(45, 110, 215, 255);
+
     Color lastMoveColor;
-    Color arrowColor;
-    Color arrowGrabColor;
-    Color coloredFieldColor;
     boolean backgroundNeedsRefresh = true;
 
     // Keeps split panes from shrinking the board to nothing.
@@ -94,9 +108,6 @@ public class View_Chessboard extends JPanel
         grabbedArrow = new Arrow();
         grabbedArrow.xFrom = grabbedArrow.yFrom = grabbedArrow.xTo = grabbedArrow.yTo = -1;
         lastMoveColor = new Color(200,200,0,102);
-        arrowColor = new Color(50,88,0,255);
-        arrowGrabColor = new Color(70,130,0, 255);
-        coloredFieldColor = new Color(200,0,0,102);
         moveSource = new Point(-1,-1);
 
         addMouseListener(new MouseAdapter() {
@@ -337,7 +348,7 @@ public class View_Chessboard extends JPanel
                 y = (innerYOffset) + (j*squareSize);
             }
 
-            g2.setColor(coloredFieldColor);
+            g2.setColor(fieldColor(coloredField.color));
             g2.fillRect(x,y,squareSize,squareSize);
         }
 
@@ -354,7 +365,7 @@ public class View_Chessboard extends JPanel
         ArrayList<Arrow> arrows = gameSession.getGame().getCurrentNode().getArrows();
         if(arrows != null) {
             for (Arrow ai : gameSession.getGame().getCurrentNode().getArrows()) {
-                drawArrow(g2, ai, arrowColor, innerXOffset, innerYOffset);
+                drawArrow(g2, ai, arrowColor(ai.color), innerXOffset, innerYOffset);
             }
         }
 
@@ -363,7 +374,7 @@ public class View_Chessboard extends JPanel
                 && grabbedArrow.xFrom != -1 && grabbedArrow.yFrom != -1
                 && grabbedArrow.xTo != -1 && grabbedArrow.yTo != -1
                 && ((grabbedArrow.xFrom != grabbedArrow.xTo) || (grabbedArrow.yFrom != grabbedArrow.yTo))) {
-            drawArrow(g2, grabbedArrow, arrowGrabColor, innerXOffset, innerYOffset);
+            drawArrow(g2, grabbedArrow, grabArrowColor(grabbedArrow.color), innerXOffset, innerYOffset);
         }
 
         g2.dispose();
@@ -518,7 +529,7 @@ public class View_Chessboard extends JPanel
             }
             if (mouseButton == BUTTON3) {
                 Point boardCoordinate = getBoardPosition(e.getX(), e.getY());
-                handleRightClick(boardCoordinate);
+                handleRightClick(boardCoordinate, markupColor(e));
             }
         }
         backgroundNeedsRefresh = true;
@@ -538,6 +549,7 @@ public class View_Chessboard extends JPanel
             if(xy != null) {
                 grabbedArrow.xTo = xy.x;
                 grabbedArrow.yTo = xy.y;
+                grabbedArrow.color = markupColor(me);
                 repaint();
             }
         }
@@ -578,46 +590,97 @@ public class View_Chessboard extends JPanel
         }
         if(mouseButton == BUTTON3) {
             Point boardCoordinate = getBoardPosition(me.getX(), me.getY());
-            handleRightClickRelease(boardCoordinate);
+            handleRightClickRelease(boardCoordinate, markupColor(me));
         }
         backgroundNeedsRefresh = true;
         repaint();
     }
 
-    private void handleRightClickRelease(Point boardCoordinate) {
-        // user clicked and is going to draw arrow
-        if(boardCoordinate != null) {
-            // arrow case
-            if (boardCoordinate.x != colorClickSource.x || boardCoordinate.y != colorClickSource.y) {
-                Arrow a = new Arrow();
-                a.xFrom = colorClickSource.x;
-                a.yFrom = colorClickSource.y;
-                a.xTo = boardCoordinate.x;
-                a.yTo = boardCoordinate.y;
-                controller_Board.addOrRemoveArrow(a);
-            } else { // just marking a field
-                ColoredField c = new ColoredField();
-                c.x = boardCoordinate.x;
-                c.y = boardCoordinate.y;
-                controller_Board.addOrRemoveColoredField(c);
-            }
-            drawGrabbedArrow = false;
+    private void handleRightClickRelease(Point boardCoordinate, BoardMarkupColor color) {
+        if (!drawGrabbedArrow) {
+            return;
+        }
+        drawGrabbedArrow = false;
+        if (boardCoordinate == null) {
+            return;
+        }
+
+        if (boardCoordinate.x != colorClickSource.x || boardCoordinate.y != colorClickSource.y) {
+            Arrow a = new Arrow(colorClickSource.x, colorClickSource.y,
+                    boardCoordinate.x, boardCoordinate.y, color);
+            controller_Board.addOrRemoveArrow(a);
+        } else {
+            ColoredField c = new ColoredField(boardCoordinate.x, boardCoordinate.y, color);
+            controller_Board.addOrRemoveColoredField(c);
         }
     }
 
-
-    private void handleRightClick(Point boardCoordinate) {
-        // user clicked and is going to draw arrow or mark a field
-        if(boardCoordinate != null) {
-            colorClickSource.x = boardCoordinate.x;
-            colorClickSource.y = boardCoordinate.y;
-
-            grabbedArrow.xFrom = boardCoordinate.x;
-            grabbedArrow.yFrom = boardCoordinate.y;
-            grabbedArrow.xTo = boardCoordinate.x;
-            grabbedArrow.yTo = boardCoordinate.y;
-            drawGrabbedArrow = true;
+    private void handleRightClick(Point boardCoordinate, BoardMarkupColor color) {
+        if (boardCoordinate == null) {
+            return;
         }
+        colorClickSource.x = boardCoordinate.x;
+        colorClickSource.y = boardCoordinate.y;
+
+        grabbedArrow.xFrom = boardCoordinate.x;
+        grabbedArrow.yFrom = boardCoordinate.y;
+        grabbedArrow.xTo = boardCoordinate.x;
+        grabbedArrow.yTo = boardCoordinate.y;
+        grabbedArrow.color = color;
+        drawGrabbedArrow = true;
+    }
+
+    // Lichess-style modifier mapping: Right=Green, Shift=Red, Alt=Blue, Ctrl or Shift+Alt=Yellow.
+    private BoardMarkupColor markupColor(MouseEvent e) {
+        boolean shift = e.isShiftDown();
+        boolean alt = e.isAltDown();
+        boolean ctrl = e.isControlDown();
+        if (ctrl || (shift && alt)) {
+            return BoardMarkupColor.YELLOW;
+        }
+        if (shift) {
+            return BoardMarkupColor.RED;
+        }
+        if (alt) {
+            return BoardMarkupColor.BLUE;
+        }
+        return BoardMarkupColor.GREEN;
+    }
+
+    private Color fieldColor(BoardMarkupColor color) {
+        if (color == null) {
+            return FIELD_GREEN;
+        }
+        return switch (color) {
+            case GREEN -> FIELD_GREEN;
+            case RED -> FIELD_RED;
+            case YELLOW -> FIELD_YELLOW;
+            case BLUE -> FIELD_BLUE;
+        };
+    }
+
+    private Color arrowColor(BoardMarkupColor color) {
+        if (color == null) {
+            return ARROW_GREEN;
+        }
+        return switch (color) {
+            case GREEN -> ARROW_GREEN;
+            case RED -> ARROW_RED;
+            case YELLOW -> ARROW_YELLOW;
+            case BLUE -> ARROW_BLUE;
+        };
+    }
+
+    private Color grabArrowColor(BoardMarkupColor color) {
+        if (color == null) {
+            return GRAB_GREEN;
+        }
+        return switch (color) {
+            case GREEN -> GRAB_GREEN;
+            case RED -> GRAB_RED;
+            case YELLOW -> GRAB_YELLOW;
+            case BLUE -> GRAB_BLUE;
+        };
     }
 
     void resetMove() {
@@ -651,7 +714,8 @@ public class View_Chessboard extends JPanel
             backgroundNeedsRefresh = true;
             repaint();
         }
-        if ("gameChanged".equals(evt.getPropertyName())) {
+        if ("gameChanged".equals(evt.getPropertyName())
+                || "treeChanged".equals(evt.getPropertyName())) {
             backgroundNeedsRefresh = true;
             repaint();
         }
