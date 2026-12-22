@@ -3628,6 +3628,69 @@ public class TestCases {
             }
 
             db.close();
+
+            // Regression T04 (a): trailing '-' at EOF must not overread buffer in hasBytes(2)
+            PgnReader reader = new PgnReader();
+            Game gTrailingDash = reader.readGame("1. e4 -");
+            if (gTrailingDash == null || !gTrailingDash.getRootNode().hasChild()) {
+                throw new AssertionError("readGame(\"1. e4 -\") should preserve 1. e4");
+            }
+            try (PgnByteLexer streamDashLexer = new PgnByteLexer(
+                    new ByteArrayInputStream("1. e4 -".getBytes(StandardCharsets.UTF_8)))) {
+                Game gStreamDash = reader.readGame(streamDashLexer);
+                if (gStreamDash == null || !gStreamDash.getRootNode().hasChild()) {
+                    throw new AssertionError("Streaming readGame(\"1. e4 -\") should preserve 1. e4");
+                }
+            }
+
+            // Regression T04 (b): trailing '\' inside an unterminated tag must not overrun bufferLimit
+            Game gTrailingBackslash = reader.readGame("[Event \"foo\\");
+            if (gTrailingBackslash == null || !"foo\\".equals(gTrailingBackslash.getHeader("Event"))) {
+                throw new AssertionError("readGame(\"[Event \\\"foo\\\\\") should recover Event header");
+            }
+            try (PgnByteLexer streamSlashLexer = new PgnByteLexer(
+                    new ByteArrayInputStream("[Event \"foo\\".getBytes(StandardCharsets.UTF_8)))) {
+                Game gStreamSlash = reader.readGame(streamSlashLexer);
+                if (gStreamSlash == null || !"foo\\".equals(gStreamSlash.getHeader("Event"))) {
+                    throw new AssertionError("Streaming readGame(\"[Event \\\"foo\\\\\") should recover Event header");
+                }
+            }
+
+            // Regression T04 (c): scanAllGames() with early-exit onGameStart returning false must stop at EOF
+            final int maxEarlyExitCalls = 10;
+            final int[] startCalls = {0};
+            PgnGameConsumer earlyExitConsumer = new PgnGameConsumer() {
+                @Override
+                public boolean onGameStart(Board rootBoard) {
+                    startCalls[0]++;
+                    if (startCalls[0] > maxEarlyExitCalls) {
+                        throw new AssertionError("scanAllGames() entered infinite loop at EOF");
+                    }
+                    return false;
+                }
+            };
+
+            try (PgnByteLexer emptyLexer = new PgnByteLexer(new byte[0])) {
+                reader.scanAllGames(emptyLexer, earlyExitConsumer);
+            }
+            if (startCalls[0] != 0) {
+                throw new AssertionError("Empty input should invoke onGameStart 0 times, got " + startCalls[0]);
+            }
+
+            try (PgnByteLexer commentOnlyLexer = new PgnByteLexer("  \n; comment\n".getBytes(StandardCharsets.UTF_8))) {
+                reader.scanAllGames(commentOnlyLexer, earlyExitConsumer);
+            }
+            if (startCalls[0] != 0) {
+                throw new AssertionError("Comment-only input should invoke onGameStart 0 times, got " + startCalls[0]);
+            }
+
+            String twoGamesPgn = "[Event \"G1\"]\n\n1. e4 e5 *\n\n[Event \"G2\"]\n\n1. d4 d5 *\n";
+            try (PgnByteLexer twoGamesLexer = new PgnByteLexer(twoGamesPgn.getBytes(StandardCharsets.UTF_8))) {
+                reader.scanAllGames(twoGamesLexer, earlyExitConsumer);
+            }
+            if (startCalls[0] != 2) {
+                throw new AssertionError("Two-game PGN with early-exit consumer should invoke onGameStart 2 times, got " + startCalls[0]);
+            }
         } catch (Throwable t) {
             throw new AssertionError("Corrupted PGN parsing crashed with exception!", t);
         }

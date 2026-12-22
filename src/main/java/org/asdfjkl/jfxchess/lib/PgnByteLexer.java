@@ -402,7 +402,11 @@ public class PgnByteLexer implements AutoCloseable {
                 byte b = buffer[bufferPos];
                 if (b == '\\') {
                     hasEscapes = true;
-                    bufferPos += 2; // skip escape and escaped char
+                    // Advance past '\' before refilling so a trailing '\' cannot overrun bufferLimit
+                    bufferPos++;
+                    if (ensureBytes(1) && bufferPos < bufferLimit) {
+                        bufferPos++;
+                    }
                     continue;
                 }
                 if (b == '"') {
@@ -583,7 +587,7 @@ public class PgnByteLexer implements AutoCloseable {
             return true;
         }
         if (eof) {
-            return (bufferLimit - bufferPos > 0);
+            return (bufferLimit - bufferPos) >= minBytes;
         }
 
         // Compact remaining bytes to front starting from markPos if active
@@ -605,18 +609,26 @@ public class PgnByteLexer implements AutoCloseable {
         }
         bufferLimit = remaining;
 
-        // Ensure buffer has room; expand if a single token exceeds initial buffer size
+        // Ensure buffer has room for minBytes; expand if an active token fills the buffer
+        int needed = minBytes - (bufferLimit - bufferPos);
         int space = buffer.length - bufferLimit;
-        if (space == 0 && shiftStart == 0) {
-            byte[] newBuf = new byte[buffer.length * 2];
+        if (space < needed) {
+            int newCapacity = Math.max(buffer.length, 1);
+            while (newCapacity - bufferLimit < needed) {
+                newCapacity *= 2;
+            }
+            byte[] newBuf = new byte[newCapacity];
             System.arraycopy(buffer, 0, newBuf, 0, bufferLimit);
             buffer = newBuf;
-            space = buffer.length - bufferLimit;
         }
 
-        // Refill from stream
-        int bytesRead = 0;
-        if (space > 0) {
+        // Refill from stream until minBytes are available or EOF is reached
+        while (!eof && (bufferLimit - bufferPos) < minBytes) {
+            space = buffer.length - bufferLimit;
+            if (space <= 0) {
+                break;
+            }
+            int bytesRead;
             if (raf != null) {
                 bytesRead = raf.read(buffer, bufferLimit, space);
             } else if (in != null) {
@@ -632,7 +644,7 @@ public class PgnByteLexer implements AutoCloseable {
             }
         }
 
-        return (bufferLimit - bufferPos >= minBytes) || (bufferLimit - bufferPos > 0);
+        return (bufferLimit - bufferPos) >= minBytes;
     }
 
     private boolean hasBytes(int n) {

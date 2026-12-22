@@ -307,6 +307,11 @@ public class PgnReader {
             consumer.onTag(tag, value);
         }
 
+        // Avoid invoking onGameStart() or returning true on empty/EOF input
+        if (!hasContent && tkn == PgnByteLexer.TOKEN_EOF) {
+            return false;
+        }
+
         // Set starting board
         if (!startingFen.isEmpty()) {
             try {
@@ -419,10 +424,6 @@ public class PgnReader {
             }
 
             tkn = lexer.nextToken();
-        }
-
-        if (!hasContent && tkn == PgnByteLexer.TOKEN_EOF) {
-            return false;
         }
 
         consumer.onGameEnd();
