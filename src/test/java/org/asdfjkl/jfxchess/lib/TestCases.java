@@ -726,6 +726,102 @@ public class TestCases {
             System.out.println("testing simple pgn print ... FAIL");
             throw new RuntimeException("runPgnPrintTest failed");
         }
+
+        // Regression T10: escape quotes/backslashes/newlines, emit [SetUp "1"] before [FEN], avoid duplicates
+        String customFen = "8/P5k1/8/8/8/8/6K1/8 w - - 0 1";
+        String rawEvent = "Club \"Masters\" \\ 2026";
+        String rawWhite = "M\"üller, Max \\ Jr.";
+        String rawBlack = "TrailingSlash \\";
+        String rawSite = "Hall A\r\nTable 1\nFloor 2\rWing B";
+        String expectedSite = "Hall A Table 1 Floor 2 Wing B";
+        String rawAnnotator = "Bot \"v2\"\\alpha";
+
+        Game custom = new Game();
+        custom.setHeader("Event", rawEvent);
+        custom.setHeader("Site", rawSite);
+        custom.setHeader("Date", "2026.12.23");
+        custom.setHeader("Round", "1");
+        custom.setHeader("White", rawWhite);
+        custom.setHeader("Black", rawBlack);
+        custom.setHeader("Result", "*");
+        custom.setHeader("Annotator", rawAnnotator);
+        // Pre-populate SetUp and FEN headers to verify extra-header loop does not duplicate them
+        custom.setHeader("SetUp", "1");
+        custom.setHeader("FEN", customFen);
+        custom.getRootNode().setBoard(new Board(customFen));
+        custom.applyMove(new Move("a7a8q"));
+
+        String customPrinted = printer.printGame(custom);
+        String expectedSetupFenPair = "[SetUp \"1\"]\n[FEN \"" + customFen + "\"]\n";
+        if (countOccurrences(customPrinted, "[SetUp ") != 1
+                || countOccurrences(customPrinted, "[FEN ") != 1
+                || !customPrinted.contains(expectedSetupFenPair)) {
+            throw new RuntimeException("Custom FEN SetUp/FEN tags invalid:\n" + customPrinted);
+        }
+
+        PgnReader reader = new PgnReader();
+        Game roundTripped = reader.readGame(customPrinted);
+        if (roundTripped == null) {
+            throw new RuntimeException("PgnReader failed to parse printed escaped/custom-FEN PGN");
+        }
+
+        if (!rawEvent.equals(roundTripped.getHeader("Event"))
+                || !rawWhite.equals(roundTripped.getHeader("White"))
+                || !rawBlack.equals(roundTripped.getHeader("Black"))
+                || !expectedSite.equals(roundTripped.getHeader("Site"))
+                || !rawAnnotator.equals(roundTripped.getHeader("Annotator"))) {
+            throw new RuntimeException("Header round-trip mismatch: Event=" + roundTripped.getHeader("Event")
+                    + " White=" + roundTripped.getHeader("White")
+                    + " Black=" + roundTripped.getHeader("Black")
+                    + " Site=" + roundTripped.getHeader("Site")
+                    + " Annotator=" + roundTripped.getHeader("Annotator"));
+        }
+
+        if (!customFen.equals(roundTripped.getRootNode().getBoard().fen())
+                || !roundTripped.getRootNode().hasChild()
+                || !"a8=Q".equals(roundTripped.getRootNode().getVariation(0).getSan())) {
+            throw new RuntimeException("Custom FEN board/move round-trip mismatch");
+        }
+
+        // Re-printing round-tripped game and printing a custom FEN game without pre-set SetUp/FEN headers
+        String reprinted = printer.printGame(roundTripped);
+        if (countOccurrences(reprinted, "[SetUp ") != 1
+                || countOccurrences(reprinted, "[FEN ") != 1
+                || !reprinted.contains(expectedSetupFenPair)) {
+            throw new RuntimeException("Reprinted custom FEN game duplicated or misordered SetUp/FEN:\n" + reprinted);
+        }
+
+        Game freshCustom = new Game();
+        freshCustom.getRootNode().setBoard(new Board(customFen));
+        String freshCustomPrinted = printer.printGame(freshCustom);
+        if (countOccurrences(freshCustomPrinted, "[SetUp ") != 1
+                || countOccurrences(freshCustomPrinted, "[FEN ") != 1
+                || !freshCustomPrinted.contains(expectedSetupFenPair)) {
+            throw new RuntimeException("Fresh custom FEN game missing [SetUp \"1\"] before [FEN]:\n"
+                    + freshCustomPrinted);
+        }
+
+        // Standard initial position must omit stale SetUp/FEN headers
+        Game initialWithStale = new Game();
+        initialWithStale.getRootNode().setBoard(new Board(true));
+        initialWithStale.setHeader("SetUp", "1");
+        initialWithStale.setHeader("FEN", customFen);
+        String initialPrinted = printer.printGame(initialWithStale);
+        if (initialPrinted.contains("[SetUp ") || initialPrinted.contains("[FEN ")) {
+            throw new RuntimeException("Initial position game emitted stale SetUp/FEN:\n" + initialPrinted);
+        }
+
+        System.out.println("testing pgn header escaping & custom FEN SetUp ... pass");
+    }
+
+    private static int countOccurrences(String text, String needle) {
+        int count = 0;
+        int idx = 0;
+        while ((idx = text.indexOf(needle, idx)) != -1) {
+            count++;
+            idx += needle.length();
+        }
+        return count;
     }
 
     public void pgnScanTest() {
