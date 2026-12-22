@@ -34,6 +34,7 @@ public final class TestCoreRulesAndSearch {
         endOfGameRulesTest();
         boardConsistencyAndSpecialMovesTest();
         sanAndCastleFilterTest();
+        containsPositionDepthTest();
         searchPatternHeaderFilterTest();
         htmlPrinterTest();
         System.out.println("TestCoreRulesAndSearch: ALL PASSED");
@@ -364,6 +365,71 @@ public final class TestCoreRulesAndSearch {
             }
         }
         return false;
+    }
+
+    public static void containsPositionDepthTest() {
+        System.out.println("TEST: Game.containsPosition() tracks ply depth from root, not halfmoveClock");
+
+        // All pawn moves keep board.halfmoveClock == 0 at every ply (ply 1..8).
+        String pawnPgn = "[Event \"PlyDepth\"]\n"
+                + "[Result \"*\"]\n\n"
+                + "1. e4 e5 ( 1... c5 2. a4 a5 3. b4 b5 4. h4 ) "
+                + "2. d4 d5 3. c4 c5 4. b4 b5 *\n";
+        Game game = new PgnReader().readGame(pawnPgn);
+        assertEquals(8, game.getEndNode().getDepth(), "Mainline depth must be 8 plies");
+        assertEquals(0, game.getEndNode().getBoard().halfmoveClock,
+                "All-pawn mainline must keep halfmoveClock == 0");
+
+        long rootHash = game.getRootNode().getBoard().getPositionHash();
+        long ply1Hash = game.getRootNode().getVariation(0).getBoard().getPositionHash();
+        long ply8Hash = game.getEndNode().getBoard().getPositionHash();
+
+        // Mainline target at ply 8 (halfmoveClock == 0) must respect maxHalfmove.
+        assertTrue(!game.containsPosition(ply8Hash, 0, 4),
+                "Ply 8 pawn-move position must be excluded when maxHalfmove=4");
+        assertTrue(!game.containsPosition(ply8Hash, 0, 7),
+                "Ply 8 position must be excluded when maxHalfmove=7");
+        assertTrue(game.containsPosition(ply8Hash, 0, 8),
+                "Ply 8 position must match at exact boundary maxHalfmove=8");
+        assertTrue(game.containsPosition(ply8Hash, 0, 10),
+                "Ply 8 position must match when maxHalfmove=10");
+
+        // Root boundary (maxHalfmove == 0) checks only root, not ply 1.
+        assertTrue(game.containsPosition(rootHash, 0, 0),
+                "Root position must match when maxHalfmove=0");
+        assertTrue(!game.containsPosition(ply1Hash, 0, 0),
+                "Ply 1 position must be excluded when maxHalfmove=0");
+
+        // Non-zero minHalfmove must carry starting ply depth into recursion.
+        assertTrue(!game.containsPosition(ply8Hash, 4, 6),
+                "minHalfmove=4, maxHalfmove=6 must stop at ply 6, not ply 9");
+        assertTrue(game.containsPosition(ply8Hash, 4, 8),
+                "minHalfmove=4, maxHalfmove=8 must find ply 8");
+        assertTrue(!game.containsPosition(ply8Hash, 6, 4),
+                "minHalfmove > maxHalfmove must return false");
+
+        // Side variation target at ply 7 (1. e4 (1... c5 2. a4 a5 3. b4 b5 4. h4)).
+        GameNode varNode = game.getRootNode().getVariation(0).getVariation(1);
+        while (varNode.hasChild()) {
+            varNode = varNode.getVariation(0);
+        }
+        assertEquals(7, varNode.getDepth(), "Variation depth must be 7 plies");
+        long varPly7Hash = varNode.getBoard().getPositionHash();
+        assertTrue(!game.containsPosition(varPly7Hash, 0, 6),
+                "Variation ply 7 must be excluded when maxHalfmove=6");
+        assertTrue(game.containsPosition(varPly7Hash, 0, 7),
+                "Variation ply 7 must match when maxHalfmove=7");
+
+        // High starting halfmoveClock (40) must not cut off shallow ply searches.
+        Game highClockGame = new Game();
+        highClockGame.getRootNode().setBoard(new Board("4k3/8/8/8/8/8/8/4K2R w - - 40 50"));
+        highClockGame.applyMove(new Move("h1h2"));
+        highClockGame.applyMove(new Move("e8d7"));
+        long ply2Hash = highClockGame.getEndNode().getBoard().getPositionHash();
+        assertTrue(highClockGame.containsPosition(ply2Hash, 0, 2),
+                "High halfmoveClock (40) must not block match at ply 2");
+        assertTrue(!highClockGame.containsPosition(ply2Hash, 0, 1),
+                "Ply 2 must still be excluded when maxHalfmove=1");
     }
 
     public static void searchPatternHeaderFilterTest() {
