@@ -96,7 +96,7 @@ build_jpackage_image() {
         --main-jar jfxchess-jar-with-dependencies.jar \
         --main-class org.asdfjkl.jfxchess.gui.App \
         --runtime-image "${JRE_DIR}" \
-        --icon /workspace/jfxchess_icon_256.png \
+        --icon /workspace/build/build_app_image/assets/jfxchess_icon_256.png \
         --java-options '-splash:$APPDIR/splash.png' \
         --dest "${JPKG_OUT_DIR}"
 }
@@ -110,7 +110,7 @@ assemble_appdir() {
     chmod +x "${APPDIR}/AppRun"
 
     cp /workspace/build/build_app_image/jfxchess.desktop "${APPDIR}/jfxchess.desktop"
-    cp /workspace/jfxchess_icon_256.png "${APPDIR}/jfxchess.png"
+    cp /workspace/build/build_app_image/assets/jfxchess_icon_256.png "${APPDIR}/jfxchess.png"
     ln -sf jfxchess.png "${APPDIR}/.DirIcon"
 
     desktop-file-validate "${APPDIR}/jfxchess.desktop"

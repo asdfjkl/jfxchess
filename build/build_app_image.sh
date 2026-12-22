@@ -34,12 +34,13 @@ check_assets() {
     local missing=0
     local required_asset
     for required_asset in \
+        "${BUILDER_DIR}/AppRun" \
         "${ASSETS_DIR}/book/extbook.bin" \
         "${ASSETS_DIR}/engine/stockfish_x64" \
         "${ASSETS_DIR}/engine/stockfish5_x64" \
         "${ASSETS_DIR}/splash.png" \
         "${ASSETS_DIR}/splash@2x.png" \
-        "../jfxchess_icon_256.png"
+        "${ASSETS_DIR}/jfxchess_icon_256.png"
     do
         if [ ! -f "${required_asset}" ]; then
             echo "Error: Required file missing: build/${required_asset}" >&2
