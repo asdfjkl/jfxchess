@@ -33,6 +33,7 @@ public final class TestCoreRulesAndSearch {
         fastPerftTest();
         endOfGameRulesTest();
         boardConsistencyAndSpecialMovesTest();
+        sanAndCastleFilterTest();
         searchPatternHeaderFilterTest();
         htmlPrinterTest();
         System.out.println("TestCoreRulesAndSearch: ALL PASSED");
@@ -278,6 +279,85 @@ public final class TestCoreRulesAndSearch {
             }
             assertTrue(threw, "Expected IllegalArgumentException for malformed FEN: '" + badFen + "'");
         }
+    }
+
+    public static void sanAndCastleFilterTest() {
+        System.out.println("TEST: Board.san() castling mate, 3-piece disambiguation, and castling filter");
+
+        // 1. Castling checkmate and check suffixes must never emit "#+"
+        Board whiteOooMate = new Board("4rkr1/4p1p1/8/8/8/8/8/4K2R w K - 0 1");
+        assertEquals("O-O#", whiteOooMate.san(new Move("e1g1")), "White kingside castling checkmate");
+
+        Board blackOooMate = new Board("4k2r/8/8/8/8/8/4P1P1/4RKR1 b k - 0 1");
+        assertEquals("O-O#", blackOooMate.san(new Move("e8g8")), "Black kingside castling checkmate");
+
+        Board whiteOooCheck = new Board("5k2/8/8/8/8/8/8/4K2R w K - 0 1");
+        assertEquals("O-O+", whiteOooCheck.san(new Move("e1g1")), "White kingside castling check");
+
+        Board whiteQueenMate = new Board("2rkr3/2p1p3/8/8/8/8/8/R3K3 w Q - 0 1");
+        assertEquals("O-O-O#", whiteQueenMate.san(new Move("e1c1")), "White queenside castling checkmate");
+
+        // 2. 3-knight disambiguation: rank-only (N3e4), full (Nc5e4), and file-only (Nge4)
+        Board threeKnights = new Board("7k/8/8/2N3N1/8/2N5/8/K7 w - - 0 1");
+        assertEquals("N3e4", threeKnights.san(new Move("c3e4")), "3-knight rank-only disambiguation");
+        assertEquals("Nc5e4", threeKnights.san(new Move("c5e4")), "3-knight full-coordinate disambiguation");
+        assertEquals("Nge4", threeKnights.san(new Move("g5e4")), "3-knight file-only disambiguation");
+
+        // 3. pseudoLegalMoves() must apply pieceType, from, and to filters to castling moves
+        Board castleBoard = new Board("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1");
+
+        ArrayList<Move> whiteRookMoves = castleBoard.pseudoLegalMoves(
+                CONSTANTS.ANY_SQUARE, CONSTANTS.ANY_SQUARE, CONSTANTS.ROOK, true, CONSTANTS.WHITE);
+        assertTrue(!containsMove(whiteRookMoves, CONSTANTS.E1, CONSTANTS.G1), "ROOK filter must exclude White O-O");
+        assertTrue(!containsMove(whiteRookMoves, CONSTANTS.E1, CONSTANTS.C1), "ROOK filter must exclude White O-O-O");
+
+        ArrayList<Move> rookToCastleSq = castleBoard.pseudoLegalMoves(
+                CONSTANTS.E1, CONSTANTS.G1, CONSTANTS.ROOK, true, CONSTANTS.WHITE);
+        assertEquals(0, rookToCastleSq.size(), "ROOK filter on E1->G1 must be empty");
+
+        ArrayList<Move> fromA1Moves = castleBoard.pseudoLegalMoves(
+                CONSTANTS.A1, CONSTANTS.ANY_SQUARE, CONSTANTS.ANY_PIECE, true, CONSTANTS.WHITE);
+        assertTrue(!containsMove(fromA1Moves, CONSTANTS.E1, CONSTANTS.G1), "from=A1 must exclude White O-O");
+        assertTrue(!containsMove(fromA1Moves, CONSTANTS.E1, CONSTANTS.C1), "from=A1 must exclude White O-O-O");
+
+        ArrayList<Move> kingToF1 = castleBoard.pseudoLegalMoves(
+                CONSTANTS.E1, CONSTANTS.F1, CONSTANTS.KING, true, CONSTANTS.WHITE);
+        assertEquals(1, kingToF1.size(), "E1->F1 KING filter must return only e1f1");
+        assertTrue(containsMove(kingToF1, CONSTANTS.E1, CONSTANTS.F1), "E1->F1 KING filter must contain e1f1");
+
+        ArrayList<Move> kingToG1 = castleBoard.pseudoLegalMoves(
+                CONSTANTS.E1, CONSTANTS.G1, CONSTANTS.KING, true, CONSTANTS.WHITE);
+        assertEquals(1, kingToG1.size(), "E1->G1 KING filter must return only White O-O");
+        assertTrue(containsMove(kingToG1, CONSTANTS.E1, CONSTANTS.G1), "E1->G1 KING filter must contain e1g1");
+
+        ArrayList<Move> kingToC1 = castleBoard.pseudoLegalMoves(
+                CONSTANTS.E1, CONSTANTS.C1, CONSTANTS.KING, true, CONSTANTS.WHITE);
+        assertEquals(1, kingToC1.size(), "E1->C1 KING filter must return only White O-O-O");
+        assertTrue(containsMove(kingToC1, CONSTANTS.E1, CONSTANTS.C1), "E1->C1 KING filter must contain e1c1");
+
+        ArrayList<Move> blackRookMoves = castleBoard.pseudoLegalMoves(
+                CONSTANTS.ANY_SQUARE, CONSTANTS.ANY_SQUARE, CONSTANTS.ROOK, true, CONSTANTS.BLACK);
+        assertTrue(!containsMove(blackRookMoves, CONSTANTS.E8, CONSTANTS.G8), "ROOK filter must exclude Black O-O");
+        assertTrue(!containsMove(blackRookMoves, CONSTANTS.E8, CONSTANTS.C8), "ROOK filter must exclude Black O-O-O");
+
+        ArrayList<Move> fromA8Moves = castleBoard.pseudoLegalMoves(
+                CONSTANTS.A8, CONSTANTS.ANY_SQUARE, CONSTANTS.ANY_PIECE, true, CONSTANTS.BLACK);
+        assertTrue(!containsMove(fromA8Moves, CONSTANTS.E8, CONSTANTS.G8), "from=A8 must exclude Black O-O");
+        assertTrue(!containsMove(fromA8Moves, CONSTANTS.E8, CONSTANTS.C8), "from=A8 must exclude Black O-O-O");
+
+        ArrayList<Move> blackKingToG8 = castleBoard.pseudoLegalMoves(
+                CONSTANTS.E8, CONSTANTS.G8, CONSTANTS.KING, true, CONSTANTS.BLACK);
+        assertEquals(1, blackKingToG8.size(), "E8->G8 KING filter must return only Black O-O");
+        assertTrue(containsMove(blackKingToG8, CONSTANTS.E8, CONSTANTS.G8), "E8->G8 KING filter must contain e8g8");
+    }
+
+    private static boolean containsMove(ArrayList<Move> moves, int from, int to) {
+        for (Move m : moves) {
+            if (m.from == from && m.to == to) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public static void searchPatternHeaderFilterTest() {
