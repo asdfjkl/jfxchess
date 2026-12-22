@@ -36,6 +36,11 @@ public class PgnByteLexer implements AutoCloseable {
 
     public static final int BUFFER_SIZE = 65536; // 64 KB block window
 
+    // "1/2 - 1/2" (9 bytes) + 1 trailing delimiter lookahead byte
+    private static final int RESULT_LOOKAHEAD_BYTES = 10;
+    private static final String CASTLE_QUEENSIDE_ZERO = "0-0-0";
+    private static final String CASTLE_KINGSIDE_ZERO = "0-0";
+
     // Token constants
     public static final int TOKEN_EOF = -1;
     public static final int TOKEN_TAG = 1;              // [TagName "TagValue"]
@@ -237,7 +242,7 @@ public class PgnByteLexer implements AutoCloseable {
             // 7. Results starting with digits or zero-castling:
             // 1-0, 0-1, 1/2-1/2, or move numbers (1., 1..., 24.), or castling (0-0, 0-0-0)
             if (b >= '0' && b <= '9') {
-                ensureBytes(8);
+                ensureBytes(RESULT_LOOKAHEAD_BYTES);
                 // 1-0
                 if (b == '1' && matchSeqWithDelimiter("1-0")) {
                     bufferPos += 3;
@@ -265,20 +270,14 @@ public class PgnByteLexer implements AutoCloseable {
                     currentToken = TOKEN_RESULT;
                     return currentToken;
                 }
-                // Castling with zeros: 0-0 or 0-0-0
-                if (b == '0' && matchSeq("0-0-0")) {
-                    tokenOffset = bufferPos;
-                    tokenLength = 5;
-                    bufferPos += 5;
-                    currentToken = TOKEN_MOVE;
-                    return currentToken;
+                // Castling with zeros: 0-0 or 0-0-0 (consume trailing +/#/!/? like O-O)
+                if (b == '0' && matchSeq(CASTLE_QUEENSIDE_ZERO)) {
+                    return readZeroCastle(CASTLE_QUEENSIDE_ZERO.length());
                 }
-                if (b == '0' && matchSeq("0-0") && (bufferLimit - bufferPos <= 3 || buffer[bufferPos + 3] != '-')) {
-                    tokenOffset = bufferPos;
-                    tokenLength = 3;
-                    bufferPos += 3;
-                    currentToken = TOKEN_MOVE;
-                    return currentToken;
+                if (b == '0' && matchSeq(CASTLE_KINGSIDE_ZERO)
+                        && (bufferLimit - bufferPos <= CASTLE_KINGSIDE_ZERO.length()
+                                || buffer[bufferPos + CASTLE_KINGSIDE_ZERO.length()] != '-')) {
+                    return readZeroCastle(CASTLE_KINGSIDE_ZERO.length());
                 }
 
                 // If none of the above, it's a move number (e.g. "1.", "12.", "4..."):
@@ -317,6 +316,26 @@ public class PgnByteLexer implements AutoCloseable {
             // Unknown or stray byte: advance and retry
             bufferPos++;
         }
+    }
+
+    // Consumes 0-0 / 0-0-0 plus trailing check, mate, and inline NAG suffixes (e.g. 0-0!, 0-0-0#?)
+    private int readZeroCastle(int baseLen) throws IOException {
+        markPos = bufferPos;
+        bufferPos += baseLen;
+
+        while (ensureBytes(1) && isCastleSuffix(buffer[bufferPos])) {
+            bufferPos++;
+        }
+
+        tokenOffset = markPos;
+        tokenLength = bufferPos - tokenOffset;
+        markPos = -1;
+        currentToken = TOKEN_MOVE;
+        return currentToken;
+    }
+
+    private static boolean isCastleSuffix(byte b) {
+        return b == '+' || b == '#' || b == '!' || b == '?';
     }
 
     private boolean matchSeq(String s) {
@@ -420,18 +439,21 @@ public class PgnByteLexer implements AutoCloseable {
             if (!hasEscapes) {
                 currentTagValue = (valLen > 0) ? new String(buffer, valStart, valLen, StandardCharsets.UTF_8) : "";
             } else {
-                // Decode escape sequences like \"
-                StringBuilder sb = new StringBuilder(valLen);
+                // Collect unescaped raw bytes before UTF-8 decoding so bytes >= 0x80 stay intact
+                byte[] unescaped = new byte[valLen];
+                int outLen = 0;
+
                 for (int i = 0; i < valLen; i++) {
                     byte cb = buffer[valStart + i];
                     if (cb == '\\' && i + 1 < valLen) {
                         i++;
-                        sb.append((char) buffer[valStart + i]);
+                        unescaped[outLen++] = buffer[valStart + i];
                     } else {
-                        sb.append((char) cb);
+                        unescaped[outLen++] = cb;
                     }
                 }
-                currentTagValue = sb.toString();
+
+                currentTagValue = new String(unescaped, 0, outLen, StandardCharsets.UTF_8);
             }
             markPos = -1;
 
@@ -462,9 +484,18 @@ public class PgnByteLexer implements AutoCloseable {
 
         while (true) {
             if (!ensureBytes(1)) {
-                // EOF without closing '}'
-                commentOffset = markPos;
-                commentLength = bufferPos - markPos;
+                // EOF without closing '}'; flush overflow if comment already spilled
+                if (overflow != null) {
+                    if (bufferPos > markPos) {
+                        overflow.write(buffer, markPos, bufferPos - markPos);
+                    }
+                    largeCommentBytes = overflow.toByteArray();
+                    commentOffset = 0;
+                    commentLength = 0;
+                } else {
+                    commentOffset = markPos;
+                    commentLength = bufferPos - markPos;
+                }
                 markPos = -1;
                 return TOKEN_COMMENT;
             }
