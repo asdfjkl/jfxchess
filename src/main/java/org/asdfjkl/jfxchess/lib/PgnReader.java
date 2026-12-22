@@ -205,6 +205,12 @@ public class PgnReader {
                 lexer.pushBackToken();
                 break;
             } else if (tkn == PgnByteLexer.TOKEN_RESULT) {
+                // Ignore result tokens inside variations so mainline parsing continues
+                if (gameStack.size() > 1) {
+                    tkn = lexer.nextToken();
+                    continue;
+                }
+
                 g.setResult(lexer.getResult());
                 // Look ahead for optional trailing comment or next game
                 while ((tkn = lexer.nextToken()) != PgnByteLexer.TOKEN_EOF) {
@@ -348,6 +354,12 @@ public class PgnReader {
                 lexer.pushBackToken();
                 break;
             } else if (tkn == PgnByteLexer.TOKEN_RESULT) {
+                // Ignore result tokens inside variations so mainline scanning continues
+                if (varDepth > 0) {
+                    tkn = lexer.nextToken();
+                    continue;
+                }
+
                 consumer.onResult(lexer.getResult());
                 // Look ahead for optional trailing comment or next game
                 while ((tkn = lexer.nextToken()) != PgnByteLexer.TOKEN_EOF) {

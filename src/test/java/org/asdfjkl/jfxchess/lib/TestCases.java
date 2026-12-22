@@ -1011,6 +1011,78 @@ public class TestCases {
             throw new RuntimeException("readGamesByStringTest failed");
         }
 
+        // Regression T06: result tokens inside variations must not truncate mainline
+        String[] varResultSamples = {
+            "1. e4 e5 (1... c5 2. Nf3 *) 2. Nf3 Nc6 1-0",
+            "1. e4 e5 (1... c5 (1... e6 0-1) 2. Nf3 1/2-1/2) 2. Nf3 Nc6 1-0"
+        };
+        List<String> expectedMainlineSan = Arrays.asList("e4", "e5", "Nf3", "Nc6");
+        List<String> expectedMainlineUci = Arrays.asList("e2e4", "e7e5", "g1f3", "b8c6");
+
+        for (String sample : varResultSamples) {
+            Game parsed = reader.readGame(sample);
+            List<String> actualSan = new ArrayList<>();
+            GameNode node = parsed.getRootNode();
+            while (node.hasChild()) {
+                node = node.getVariation(0);
+                actualSan.add(node.getSan());
+            }
+
+            if (!expectedMainlineSan.equals(actualSan)
+                    || parsed.getResult() != CONSTANTS.RES_WHITE_WINS) {
+                throw new RuntimeException("readGame truncated after variation result: moves="
+                        + actualSan + " result=" + parsed.getResult());
+            }
+
+            GameNode afterE4 = parsed.getRootNode().getVariation(0);
+            if (afterE4.getVariations().size() < 2
+                    || !"c5".equals(afterE4.getVariation(1).getSan())
+                    || !afterE4.getVariation(1).hasChild()
+                    || !"Nf3".equals(afterE4.getVariation(1).getVariation(0).getSan())) {
+                throw new RuntimeException("readGame lost variation moves for: " + sample);
+            }
+
+            List<String> scannedMainlineUci = new ArrayList<>();
+            List<String> scannedVarUci = new ArrayList<>();
+            List<Integer> scannedResults = new ArrayList<>();
+            PgnGameConsumer consumer = new PgnGameConsumer() {
+                @Override
+                public boolean onMove(Board board, Move move, int ply, boolean isMainline) {
+                    if (isMainline) {
+                        scannedMainlineUci.add(move.getUci());
+                    } else {
+                        scannedVarUci.add(move.getUci());
+                    }
+                    return true;
+                }
+
+                @Override
+                public void onResult(int result) {
+                    scannedResults.add(result);
+                }
+            };
+
+            try (PgnByteLexer lexer = new PgnByteLexer(sample.getBytes(StandardCharsets.UTF_8))) {
+                boolean scanned = reader.scanGame(lexer, consumer);
+                if (!scanned) {
+                    throw new RuntimeException("scanGame returned false for: " + sample);
+                }
+            } catch (IOException e) {
+                throw new RuntimeException("scanGame failed for variation result test", e);
+            }
+
+            if (!expectedMainlineUci.equals(scannedMainlineUci)
+                    || !scannedVarUci.contains("c7c5")
+                    || !scannedVarUci.contains("g1f3")
+                    || scannedResults.size() != 1
+                    || scannedResults.get(0) != CONSTANTS.RES_WHITE_WINS) {
+                throw new RuntimeException("scanGame truncated after variation result: moves="
+                        + scannedMainlineUci + " varMoves=" + scannedVarUci
+                        + " results=" + scannedResults);
+            }
+        }
+        System.out.println("testing ignore result inside variation (readGame & scanGame) ... pass");
+
     }
 
     public void runPosHashTest() {
