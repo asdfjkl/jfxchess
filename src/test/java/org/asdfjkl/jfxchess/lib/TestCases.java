@@ -1273,6 +1273,71 @@ public class TestCases {
         if (!allPassed) {
             throw new RuntimeException("pgnStressTest failed");
         }
+
+        // Regression T07: escaped UTF-8 tag value must decode raw bytes via UTF-8
+        PgnReader reader = new PgnReader();
+        String escapedUtf8Pgn = "[White \"M\\\"üller\"]\n[Black \"К\\\"аспаров\"]\n\n1. e4 e5 1-0\n";
+        Game gUtf = reader.readGame(escapedUtf8Pgn);
+        if (!"M\"üller".equals(gUtf.getHeader("White")) || !"К\"аспаров".equals(gUtf.getHeader("Black"))) {
+            throw new AssertionError("Escaped UTF-8 tag decoded incorrectly: White=" + gUtf.getHeader("White")
+                    + ", Black=" + gUtf.getHeader("Black"));
+        }
+
+        try (PgnByteLexer utfLexer = new PgnByteLexer(
+                new ByteArrayInputStream(escapedUtf8Pgn.getBytes(StandardCharsets.UTF_8)))) {
+            Game gUtfStream = reader.readGame(utfLexer);
+            if (!"M\"üller".equals(gUtfStream.getHeader("White"))
+                    || !"К\"аспаров".equals(gUtfStream.getHeader("Black"))) {
+                throw new AssertionError("Streaming escaped UTF-8 tag decoded incorrectly: White="
+                        + gUtfStream.getHeader("White"));
+            }
+        } catch (IOException e) {
+            throw new AssertionError("Streaming escaped UTF-8 tag threw IOException", e);
+        }
+
+        // Regression T07: 0-0! / 0-0-0? / 0-0+!! must preserve inline NAG suffixes
+        String zeroCastlePgn = "1. e4 d5 2. Nf3 Nc6 3. Be2 Bf5 4. d3 Qd7 5. 0-0! 0-0-0? 1-0\n";
+        Game gCastle = reader.readGame(zeroCastlePgn);
+        GameNode cursor = gCastle.getRootNode();
+        for (int ply = 0; ply < 9; ply++) {
+            cursor = cursor.getVariation(0);
+        }
+        if (!"O-O".equals(cursor.getSan()) || !cursor.getNags().contains(CONSTANTS.NAG_GOOD_MOVE)) {
+            throw new AssertionError("Expected 5. 0-0! to produce O-O with NAG_GOOD_MOVE, got san="
+                    + cursor.getSan() + ", nags=" + cursor.getNags());
+        }
+        cursor = cursor.getVariation(0);
+        if (!"O-O-O".equals(cursor.getSan()) || !cursor.getNags().contains(CONSTANTS.NAG_MISTAKE)) {
+            throw new AssertionError("Expected 5... 0-0-0? to produce O-O-O with NAG_MISTAKE, got san="
+                    + cursor.getSan() + ", nags=" + cursor.getNags());
+        }
+
+        String zeroCastleCheckPgn = "[FEN \"5k2/8/8/8/8/8/8/4K2R w K - 0 1\"]\n\n1. 0-0+!! 1-0\n";
+        Game gCastleCheck = reader.readGame(zeroCastleCheckPgn);
+        GameNode castleCheckNode = gCastleCheck.getRootNode().getVariation(0);
+        if (!"O-O+".equals(castleCheckNode.getSan())
+                || !castleCheckNode.getNags().contains(CONSTANTS.NAG_BRILLIANT_MOVE)) {
+            throw new AssertionError("Expected 1. 0-0+!! to produce O-O+ with NAG_BRILLIANT_MOVE, got san="
+                    + castleCheckNode.getSan() + ", nags=" + castleCheckNode.getNags());
+        }
+
+        ArrayList<Integer> scannedNags = new ArrayList<>();
+        try (PgnByteLexer scanCastleLexer = new PgnByteLexer(
+                zeroCastlePgn.getBytes(StandardCharsets.UTF_8))) {
+            reader.scanGame(scanCastleLexer, new PgnGameConsumer() {
+                @Override
+                public void onNag(int nag) {
+                    scannedNags.add(nag);
+                }
+            });
+        } catch (IOException e) {
+            throw new AssertionError("scanGame on 0-0! threw IOException", e);
+        }
+        if (scannedNags.size() != 2
+                || scannedNags.get(0) != CONSTANTS.NAG_GOOD_MOVE
+                || scannedNags.get(1) != CONSTANTS.NAG_MISTAKE) {
+            throw new AssertionError("scanGame on 0-0! / 0-0-0? emitted unexpected NAGs: " + scannedNags);
+        }
     }
 
     public void pgnMiddleGReadWriteCompareTest() {
@@ -3806,6 +3871,67 @@ public class TestCases {
             }
             if (startCalls[0] != 2) {
                 throw new AssertionError("Two-game PGN with early-exit consumer should invoke onGameStart 2 times, got " + startCalls[0]);
+            }
+
+            // Regression T07 (a): unterminated comment at EOF must flush overflow buffer
+            Game gShortComment = reader.readGame("1. e4 {short unterminated");
+            String shortComment = gShortComment.getRootNode().getVariation(0).getComment();
+            if (!"short unterminated".equals(shortComment)) {
+                throw new AssertionError("Short unterminated comment lost at EOF, got: " + shortComment);
+            }
+
+            StringBuilder longBody = new StringBuilder(PgnByteLexer.BUFFER_SIZE + 2048);
+            longBody.append("START_");
+            for (int i = 0; i < PgnByteLexer.BUFFER_SIZE + 1024; i++) {
+                longBody.append('x');
+            }
+            longBody.append("_END");
+            String expectedLongComment = longBody.toString();
+            String longCommentPgn = "1. e4 {" + expectedLongComment;
+
+            try (PgnByteLexer longCommentLexer = new PgnByteLexer(
+                    new ByteArrayInputStream(longCommentPgn.getBytes(StandardCharsets.UTF_8)))) {
+                Game gLongComment = reader.readGame(longCommentLexer);
+                String actualLongComment = gLongComment.getRootNode().getVariation(0).getComment();
+                if (!expectedLongComment.equals(actualLongComment)) {
+                    throw new AssertionError("Unterminated long comment at EOF truncated: expected len="
+                            + expectedLongComment.length() + ", got len=" + actualLongComment.length());
+                }
+            }
+
+            // Regression T07 (b): "1/2 - 1/2" straddling the 64 KB buffer boundary must consume all 9 bytes
+            int[] splitRemainders = {8, 9};
+            for (int rem : splitRemainders) {
+                String prefixHead = "1. e4 e5 {";
+                String prefixTail = "} ";
+                int padLen = PgnByteLexer.BUFFER_SIZE - rem - prefixHead.length() - prefixTail.length();
+                StringBuilder drawBoundaryPgn = new StringBuilder(PgnByteLexer.BUFFER_SIZE + 128);
+                drawBoundaryPgn.append(prefixHead);
+                for (int i = 0; i < padLen; i++) {
+                    drawBoundaryPgn.append('p');
+                }
+                drawBoundaryPgn.append(prefixTail);
+                drawBoundaryPgn.append("1/2 - 1/2\n\n[Event \"AfterDraw\"]\n\n1. d4 d5 1-0\n");
+
+                byte[] drawBytes = drawBoundaryPgn.toString().getBytes(StandardCharsets.UTF_8);
+                try (PgnByteLexer boundaryLexer = new PgnByteLexer(new ByteArrayInputStream(drawBytes))) {
+                    Game first = reader.readGame(boundaryLexer);
+                    Game second = reader.readGame(boundaryLexer);
+                    Game third = reader.readGame(boundaryLexer);
+
+                    if (first == null || first.getResult() != CONSTANTS.RES_DRAW) {
+                        throw new AssertionError("Boundary draw (rem=" + rem + ") Game 1 result mismatch");
+                    }
+                    if (second == null || !"AfterDraw".equals(second.getHeader("Event"))
+                            || second.getResult() != CONSTANTS.RES_WHITE_WINS
+                            || !second.getRootNode().hasChild()) {
+                        throw new AssertionError("Boundary draw (rem=" + rem + ") corrupted following Game 2: Event="
+                                + (second == null ? "null" : second.getHeader("Event")));
+                    }
+                    if (third != null) {
+                        throw new AssertionError("Boundary draw (rem=" + rem + ") produced phantom 3rd game");
+                    }
+                }
             }
         } catch (Throwable t) {
             throw new AssertionError("Corrupted PGN parsing crashed with exception!", t);
