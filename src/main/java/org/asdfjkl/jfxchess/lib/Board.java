@@ -1099,11 +1099,14 @@ public class Board {
                 }
             }
         }
-        if(genCastleMoves) {
-            if(color == CONSTANTS.WHITE) {
+        // Castling is a king move; apply pieceType, from, and to filters like normal moves.
+        if(genCastleMoves && (pieceType == CONSTANTS.ANY_PIECE || pieceType == CONSTANTS.KING)) {
+            if(color == CONSTANTS.WHITE
+                    && (internalFromSquare == CONSTANTS.ANY_SQUARE || internalFromSquare == CONSTANTS.E1)) {
                 // check for castling
                 // white kingside
-                if(  this.board[CONSTANTS.E1] != 0 && this.canCastleWhiteKing() && this.board[CONSTANTS.H1] != 0 &&
+                if((internalToSquare == CONSTANTS.ANY_SQUARE || internalToSquare == CONSTANTS.G1) &&
+                        this.board[CONSTANTS.E1] != 0 && this.canCastleWhiteKing() && this.board[CONSTANTS.H1] != 0 &&
                         this.getPieceColorAt(CONSTANTS.E1) == CONSTANTS.WHITE &&
                         this.getPieceColorAt(CONSTANTS.H1) == CONSTANTS.WHITE &&
                         this.getPieceTypeAt(CONSTANTS.E1) == CONSTANTS.KING &&
@@ -1112,7 +1115,8 @@ public class Board {
                     moves.add(new Move(CONSTANTS.E1,CONSTANTS.G1));
                 }
                 // white queenside
-                if( this.board[CONSTANTS.E1] != 0 && this.canCastleWhiteQueen() && this.board[CONSTANTS.A1] != 0 &&
+                if((internalToSquare == CONSTANTS.ANY_SQUARE || internalToSquare == CONSTANTS.C1) &&
+                        this.board[CONSTANTS.E1] != 0 && this.canCastleWhiteQueen() && this.board[CONSTANTS.A1] != 0 &&
                         this.getPieceColorAt(CONSTANTS.E1) == CONSTANTS.WHITE &&
                         this.getPieceColorAt(CONSTANTS.A1) == CONSTANTS.WHITE &&
                         this.getPieceTypeAt(CONSTANTS.E1) == CONSTANTS.KING &&
@@ -1121,9 +1125,11 @@ public class Board {
                     moves.add(new Move(CONSTANTS.E1, CONSTANTS.C1));
                 }
             }
-            if(color == CONSTANTS.BLACK) {
+            if(color == CONSTANTS.BLACK
+                    && (internalFromSquare == CONSTANTS.ANY_SQUARE || internalFromSquare == CONSTANTS.E8)) {
                 // black kingside
-                if(this.board[CONSTANTS.E8] !=0 && this.canCastleBlackKing() && this.board[CONSTANTS.H8]!=0 &&
+                if((internalToSquare == CONSTANTS.ANY_SQUARE || internalToSquare == CONSTANTS.G8) &&
+                        this.board[CONSTANTS.E8] !=0 && this.canCastleBlackKing() && this.board[CONSTANTS.H8]!=0 &&
                         this.getPieceColorAt(CONSTANTS.E8) == CONSTANTS.BLACK &&
                         this.getPieceColorAt(CONSTANTS.H8) == CONSTANTS.BLACK &&
                         this.getPieceTypeAt(CONSTANTS.E8) == CONSTANTS.KING &&
@@ -1132,7 +1138,8 @@ public class Board {
                     moves.add(new Move(CONSTANTS.E8, CONSTANTS.G8));
                 }
                 // black queenside
-                if(this.board[CONSTANTS.E8]!=0 && this.canCastleBlackQueen() && board[CONSTANTS.A8] !=0 &&
+                if((internalToSquare == CONSTANTS.ANY_SQUARE || internalToSquare == CONSTANTS.C8) &&
+                        this.board[CONSTANTS.E8]!=0 && this.canCastleBlackQueen() && board[CONSTANTS.A8] !=0 &&
                         this.getPieceColorAt(CONSTANTS.E8) == CONSTANTS.BLACK &&
                         this.getPieceColorAt(CONSTANTS.A8) == CONSTANTS.BLACK &&
                         this.getPieceTypeAt(CONSTANTS.E8) == CONSTANTS.KING &&
@@ -1490,8 +1497,7 @@ public class Board {
             san.append("O-O");
             if(is_checkmate) {
                 san.append("#");
-            }
-            if(is_check) {
+            } else if(is_check) {
                 san.append("+");
             }
             return san.toString();
@@ -1523,12 +1529,13 @@ public class Board {
             int thisRow = (m.from / 10) - 1;
             int thisCol = m.from % 10;
 
-            ArrayList<Move> colDisAmbig = new ArrayList<>();
-            ArrayList<Move> rowDisAmbig = new ArrayList<>();
             // find ambiguous moves (except for pawns)
             if(pieceType != CONSTANTS.PAWN) {
-                // if piece list contains only one piece, skip move generation
-                // for testing disambiguity
+                // Track file/rank collisions against other legal moves to m.to
+                // so rank-only disambiguation works with 3+ pieces (e.g. N3e4).
+                boolean hasAmbiguity = false;
+                boolean sameFile = false;
+                boolean sameRank = false;
                 int color = 0;
                 if(this.turn) {
                     color = 1;
@@ -1537,36 +1544,34 @@ public class Board {
                     // otherwise we are finished as there is only one piece
                     ArrayList<Move> pseudos = this.pseudoLegalMoves(CONSTANTS.ANY_SQUARE, m.to,
                             pieceType, false, this.turn);
-                    if(pseudos.size() != 1) { // otherwise we are finished, as there is only one pseudo-legal move
+                    if(pseudos.size() > 1) {
                         ArrayList<Move> legals = this.legalsFromPseudos(pseudos);
-                        if(legals.size() != 1) { // really need to resolve disambiguity
+                        if(legals.size() > 1) {
                             for(Move mi : legals) {
-                                if(mi.from != m.from) { // skip the actual move to render
-                                    if (mi.from % 10 != thisCol) {
-                                        colDisAmbig.add(mi);
-                                    } else {
-                                        rowDisAmbig.add(mi);
-                                    }
+                                if(mi.from == m.from) {
+                                    continue;
+                                }
+                                hasAmbiguity = true;
+                                if(mi.from % 10 == thisCol) {
+                                    sameFile = true;
+                                }
+                                if((mi.from / 10) - 1 == thisRow) {
+                                    sameRank = true;
                                 }
                             }
                         }
                     }
                 }
-                int cntColDisambig = colDisAmbig.size();
-                int cntRowDisambig = rowDisAmbig.size();
-                // if there is an ambiguity
-                if(cntColDisambig != 0 || cntRowDisambig != 0) {
-                    // preferred way: resolve via column
-                    if(cntColDisambig>0 && cntRowDisambig==0) {
-                        san.append((char) (thisCol + 96));
-                        // if not try to resolve via row
-                    } else if(cntRowDisambig>0 && cntColDisambig==0) {
-                        san.append((char) (thisRow + 48));
+
+                if(hasAmbiguity) {
+                    // File takes priority, then rank, then full square coordinate.
+                    if(!sameFile) {
+                        san.append((char) ('a' + thisCol - 1));
+                    } else if(!sameRank) {
+                        san.append((char) ('0' + thisRow));
                     } else {
-                        // if that also fails (think three queens)
-                        // resolve via full coordinate
-                        san.append((char) (thisCol + 96));
-                        san.append((char) (thisRow + 48));
+                        san.append((char) ('a' + thisCol - 1));
+                        san.append((char) ('0' + thisRow));
                     }
                 }
             }

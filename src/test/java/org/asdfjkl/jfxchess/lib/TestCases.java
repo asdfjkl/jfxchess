@@ -333,9 +333,9 @@ public class TestCases {
 
         String[] expectedB0 = {
             "a4", "a3", "b4", "b3", "d4", "d3", "e4", "e3", "f3", "g4",
-            "g3", "Na3", "Nf3", "Nh3", "Rc3c4", "Rd3", "Re3", "Rcf3", "Rg3", "Rh3",
+            "g3", "Na3", "Nf3", "Nh3", "R3c4", "Rd3", "Re3", "Rcf3", "Rg3", "Rh3",
             "Rb3", "Ra3", "Rff5", "Rf6", "Rxf7", "Rff3", "Rg4", "Rh4", "Re4", "Rd4",
-            "Rfc4", "Rb4", "Ra4", "Rc6", "Rxc7", "Rc5c4", "Rd5", "Re5", "Rcf5", "Rg5",
+            "Rfc4", "Rb4", "Ra4", "Rc6", "Rxc7", "R5c4", "Rd5", "Re5", "Rcf5", "Rg5",
             "Rh5", "Rb5", "Ra5"
         };
         Board b0 = new Board("rnbqkbnr/pppppppp/8/2R5/5R2/2R5/PPPPPPP1/1NBQKBN1 w - - 0 1");
