@@ -49,6 +49,7 @@ public class View_MainFrame extends JFrame
     private View_Database viewDatabase;
     private ExpandableRightSidebarHost sidebarHost;
     private JToolBar mainToolBar;
+    private FileDropTarget fileDropTarget;
     private boolean handlingPlusTab = false;
     private final Map<GameSession, View_GameTab> gameTabViews =
             new IdentityHashMap<>();
@@ -171,6 +172,10 @@ public class View_MainFrame extends JFrame
         topPanel.add(mainContent, BorderLayout.CENTER);
 
         setContentPane(topPanel);
+        fileDropTarget = FileDropTarget.install(
+                this,
+                controller_Pgn::openDatabaseFile
+        );
         sidebarHost.setSidebarWidth(model.getDbSidebarWidth());
         updateDatabaseActionsState();
         syncDbSidebarState();
@@ -785,6 +790,12 @@ public class View_MainFrame extends JFrame
             SwingUtilities.updateComponentTreeUI(this);
             if (sidebarHost != null) {
                 sidebarHost.updateDetachedUI();
+            }
+            if (fileDropTarget != null) {
+                fileDropTarget.refresh(this);
+                if (viewDatabase != null) {
+                    fileDropTarget.refresh(viewDatabase);
+                }
             }
             if (controller_Report != null) {
                 controller_Report.updateLookAndFeel();

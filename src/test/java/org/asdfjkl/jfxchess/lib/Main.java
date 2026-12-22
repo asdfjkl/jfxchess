@@ -19,6 +19,7 @@
 package org.asdfjkl.jfxchess.lib;
 
 import org.asdfjkl.jfxchess.gui.TabEngineMismatchTest;
+import org.asdfjkl.jfxchess.gui.TestFileDropTarget;
 import org.asdfjkl.jfxchess.gui.TestGuiAndEngineRegressions;
 
 import java.io.IOException;
@@ -214,6 +215,7 @@ public class Main {
             tests.put("polyglotExtBookBuilderTest", cases::polyglotExtBookBuilderTest);
             tests.put("playerReportTestSuite", TestPlayerReport::runAll);
             tests.put("tabEngineMismatchTest", TabEngineMismatchTest::runAll);
+            tests.put("fileDropTargetTest", TestFileDropTarget::runAll);
             tests.put("guiAndEngineRegressionsSuite", TestGuiAndEngineRegressions::runAll);
         }
 

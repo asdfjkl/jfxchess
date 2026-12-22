@@ -35,6 +35,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 
 public class Controller_Pgn {
@@ -638,6 +639,54 @@ public class Controller_Pgn {
                 || lowerFilename.endsWith(".2lid");
     }
 
+    // Open and scan a database file directly (shared by Database -> Open and drag-and-drop).
+    public void openDatabaseFile(File selectedFile) {
+        if (selectedFile == null || !selectedFile.exists()
+                || !selectedFile.isFile() || !selectedFile.canRead()) {
+            JOptionPane.showMessageDialog(model.mainFrameRef,
+                    "Error reading file.",
+                    "Error",
+                    JOptionPane.ERROR_MESSAGE);
+            return;
+        }
+
+        File parentDir = selectedFile.getParentFile();
+        if (parentDir != null) {
+            model.setLastOpenedDirPath(parentDir);
+        }
+
+        String filename = selectedFile.getAbsolutePath();
+        String lower = filename.toLowerCase(Locale.ROOT);
+        if (!isSupportedDatabaseExtension(lower)) {
+            JOptionPane.showMessageDialog(model.mainFrameRef,
+                    "Unsupported database format. Please select a .pgn, .si5, .cbh, or .2cbh file.",
+                    "Error",
+                    JOptionPane.ERROR_MESSAGE);
+            return;
+        }
+
+        try {
+            ChessDatabase database = getDatabase(filename);
+            ChessScanWorker worker = new ChessScanWorker(database,
+                    entriesFromWorker -> onScanPgnCompletion(database)
+            );
+            DialogProgress dlgProgress = new DialogProgress(model.mainFrameRef, worker, "Scanning Database");
+            model.setShortcutsEnabled(false);
+            try {
+                worker.execute();
+                dlgProgress.setVisible(true);
+            } finally {
+                model.setShortcutsEnabled(true);
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+            JOptionPane.showMessageDialog(model.mainFrameRef,
+                    "Error opening database: " + e.getMessage(),
+                    "Error",
+                    JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
     private void openAndScanPgn() {
         JFileChooser chooser = FileChooserFactory.create(model.getLastOpenedDirPath());
         FileNameExtensionFilter allDbsFilter = new FileNameExtensionFilter(
@@ -655,35 +704,11 @@ public class Controller_Pgn {
             model.setShortcutsEnabled(false);
             int result = chooser.showOpenDialog(model.mainFrameRef);
             model.setShortcutsEnabled(true);
-            if (result == JFileChooser.APPROVE_OPTION) {
-                File selectedFile = chooser.getSelectedFile();
-                model.setLastOpenedDirPath(chooser.getCurrentDirectory());
-                if (selectedFile != null && selectedFile.exists() && selectedFile.canRead()) {
-                    String filename = selectedFile.getAbsolutePath();
-                    String lower = filename.toLowerCase();
-                    if (!isSupportedDatabaseExtension(lower)) {
-                        JOptionPane.showMessageDialog(model.mainFrameRef,
-                                "Unsupported database format. Please select a .pgn, .si5, .cbh, or .2cbh file.",
-                                "Error",
-                                JOptionPane.ERROR_MESSAGE);
-                        return;
-                    }
-                    ChessDatabase database = getDatabase(filename);
-                    ChessScanWorker worker = new ChessScanWorker(database,
-                            entriesFromWorker -> onScanPgnCompletion(database)
-                    );
-                    DialogProgress dlgProgress = new DialogProgress(model.mainFrameRef, worker, "Scanning Database");
-                    model.setShortcutsEnabled(false);
-                    worker.execute();
-                    dlgProgress.setVisible(true);
-                    model.setShortcutsEnabled(true);
-                } else {
-                    JOptionPane.showMessageDialog(model.mainFrameRef,
-                            "Error reading file.",
-                            "Error",
-                            JOptionPane.ERROR_MESSAGE);
-                }
+            if (result != JFileChooser.APPROVE_OPTION) {
+                return;
             }
+            model.setLastOpenedDirPath(chooser.getCurrentDirectory());
+            openDatabaseFile(chooser.getSelectedFile());
         } catch (Exception e) {
             model.setShortcutsEnabled(true);
             e.printStackTrace();
