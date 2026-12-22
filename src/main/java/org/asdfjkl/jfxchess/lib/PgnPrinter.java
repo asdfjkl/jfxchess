@@ -26,6 +26,21 @@ import java.util.ArrayList;
 
 public class PgnPrinter {
 
+    private static final String TAG_EVENT = "Event";
+    private static final String TAG_SITE = "Site";
+    private static final String TAG_DATE = "Date";
+    private static final String TAG_ROUND = "Round";
+    private static final String TAG_WHITE = "White";
+    private static final String TAG_BLACK = "Black";
+    private static final String TAG_RESULT = "Result";
+    private static final String TAG_SETUP = "SetUp";
+    private static final String TAG_FEN = "FEN";
+    private static final String SETUP_ENABLED = "1";
+
+    private static final String[] SEVEN_TAG_ROSTER = {
+        TAG_EVENT, TAG_SITE, TAG_DATE, TAG_ROUND, TAG_WHITE, TAG_BLACK, TAG_RESULT
+    };
+
     StringBuilder pgn;
     StringBuilder currentLine;
     int variationDepth;
@@ -65,36 +80,69 @@ public class PgnPrinter {
         this.pgn.append(line.trim()).append("\n");
     }
 
-    private void printHeaders(Game g) {
-        String tag = "[Event \"" + g.getHeader("Event") + "\"]";
-        pgn.append(tag).append("\n");
-        tag = "[Site \"" + g.getHeader("Site") + "\"]";
-        pgn.append(tag).append("\n");
-        tag = "[Date \"" + g.getHeader("Date") + "\"]";
-        pgn.append(tag).append("\n");
-        tag = "[Round \"" + g.getHeader("Round") + "\"]";
-        pgn.append(tag).append("\n");
-        tag = "[White \"" + g.getHeader("White") + "\"]";
-        pgn.append(tag).append("\n");
-        tag = "[Black \"" + g.getHeader("Black") + "\"]";
-        pgn.append(tag).append("\n");
-        tag = "[Result \"" + g.getHeader("Result") + "\"]";
-        pgn.append(tag).append("\n");
-        ArrayList<String> allTags = g.getTags();
-        for(String tag_i : allTags) {
-            if(!tag_i.equals("Event") && !tag_i.equals("Site") && !tag_i.equals("Date") && !tag_i.equals("Round")
-                    && !tag_i.equals("White") && !tag_i.equals("Black") && !tag_i.equals("Result" ))
-            {
-                String value_i = g.getHeader(tag_i);
-                String tag_val = "[" + tag_i + " \"" + value_i + "\"]";
-                pgn.append(tag_val).append("\n");
+    // Escapes PGN tag delimiters (\ and ") and replaces CR/LF with spaces so each tag stays single-line
+    private static String escapeHeaderValue(String value) {
+        if (value == null || value.isEmpty()) {
+            return "";
+        }
+
+        StringBuilder escaped = new StringBuilder(value.length());
+        for (int i = 0; i < value.length(); i++) {
+            char ch = value.charAt(i);
+            if (ch == '\\' || ch == '"') {
+                escaped.append('\\').append(ch);
+            } else if (ch == '\r') {
+                if (i + 1 < value.length() && value.charAt(i + 1) == '\n') {
+                    i++;
+                }
+                escaped.append(' ');
+            } else if (ch == '\n') {
+                escaped.append(' ');
+            } else {
+                escaped.append(ch);
             }
         }
-        // add fen string tag if root is not initial position
+
+        return escaped.toString();
+    }
+
+    private static boolean isManagedTag(String tag) {
+        if (TAG_SETUP.equals(tag) || TAG_FEN.equals(tag)) {
+            return true;
+        }
+
+        for (String strTag : SEVEN_TAG_ROSTER) {
+            if (strTag.equals(tag)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void appendHeader(String name, String value) {
+        pgn.append('[').append(name).append(" \"")
+                .append(escapeHeaderValue(value)).append("\"]\n");
+    }
+
+    private void printHeaders(Game g) {
+        for (String tag : SEVEN_TAG_ROSTER) {
+            appendHeader(tag, g.getHeader(tag));
+        }
+
+        // Skip STR, SetUp, and FEN here so they are never emitted twice
+        ArrayList<String> allTags = g.getTags();
+        for (String tag : allTags) {
+            if (isManagedTag(tag)) {
+                continue;
+            }
+            appendHeader(tag, g.getHeader(tag));
+        }
+
+        // Emit [SetUp "1"] directly before [FEN "..."] only for non-initial root positions
         Board rootBoard = g.getRootNode().getBoard();
-        if(!rootBoard.isInitialPosition()) {
-            String tag_fen = "[FEN \"" + rootBoard.fen() + "\"]";
-            pgn.append(tag_fen).append("\n");
+        if (!rootBoard.isInitialPosition()) {
+            appendHeader(TAG_SETUP, SETUP_ENABLED);
+            appendHeader(TAG_FEN, rootBoard.fen());
         }
     }
 
