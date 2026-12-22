@@ -1,0 +1,19 @@
+#!/bin/sh
+# JFXChess - A Chess Graphical User Interface
+# Copyright (C) 2020-2026 Dominik Klein
+#
+# AppImage entrypoint. Keeps LD_LIBRARY_PATH untouched so user-configured
+# host UCI chess engines inherit a clean host library environment.
+
+set -eu
+
+HERE="$(dirname "$(readlink -f "$0")")"
+
+# Swing in OpenJDK 21 uses XToolkit (X11 / XWayland). Warn clearly if DISPLAY is unset.
+if [ -z "${DISPLAY:-}" ]; then
+    MSG="JFXChess requires an X11 display or XWayland (DISPLAY is not set)."
+    echo "Error: ${MSG}" >&2
+    exit 1
+fi
+
+exec "${HERE}/usr/bin/jfxchess" "$@"
