@@ -31,7 +31,6 @@ public final class AppVersion {
     private static final int MINOR_SCALE = 100;
 
     public static final String VERSION = MAJOR + "." + MINOR + "." + PATCH;
-    public static final String MSIX_VERSION = VERSION + ".0";
     public static final int PREFS_VERSION = MAJOR * MAJOR_SCALE + MINOR * MINOR_SCALE + PATCH;
 
     private AppVersion() {}
