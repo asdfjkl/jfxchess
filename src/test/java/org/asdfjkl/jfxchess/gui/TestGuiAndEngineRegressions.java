@@ -37,9 +37,13 @@ import javax.swing.JMenu;
 import javax.swing.JMenuItem;
 import javax.swing.JPopupMenu;
 import javax.swing.SwingUtilities;
+import javax.swing.event.HyperlinkEvent;
 import java.awt.Component;
 import java.awt.Container;
 import java.awt.GraphicsEnvironment;
+import java.awt.event.InputEvent;
+import java.awt.event.MouseEvent;
+import java.awt.geom.Rectangle2D;
 import java.io.IOException;
 import java.net.URL;
 import java.nio.file.Files;
@@ -425,6 +429,51 @@ public final class TestGuiAndEngineRegressions {
                 assertEquals(0, game.getCurrentNode().getColoredFields().size(), "Board markings cleared");
                 assertTrue(game.getCurrentNode().getNags().contains(CONSTANTS.NAG_DRAWISH_POSITION),
                         "Clearing board markings must preserve NAGs");
+
+                // Regression H23.6: View_Moves hyperlink and right-click handlers must ignore non-node hrefs
+                int rootId = game.getRootNode().getId();
+                game.setCurrent(game.getRootNode());
+                String[] invalidHrefs = { "x", "", "#", "#abc", "#-1", "#999999999999999",
+                        "https://example.com#" + e4Id, null };
+                for (String badHref : invalidHrefs) {
+                    HyperlinkEvent badEvt = new HyperlinkEvent(
+                            viewMoves, HyperlinkEvent.EventType.ACTIVATED, null, badHref);
+                    viewMoves.onLinkClick(badEvt);
+                    assertEquals(rootId, game.getCurrentNode().getId(),
+                            "Invalid href '" + badHref + "' must not navigate");
+                }
+
+                HyperlinkEvent validEvt = new HyperlinkEvent(
+                        viewMoves, HyperlinkEvent.EventType.ACTIVATED, null, "#" + e4Id);
+                viewMoves.onLinkClick(validEvt);
+                assertEquals(e4Id, game.getCurrentNode().getId(),
+                        "Valid '#<id>' href must navigate to target node");
+
+                game.setCurrent(game.getRootNode());
+                viewMoves.setBounds(0, 0, 400, 200);
+                viewMoves.setText("<html><body><a href=\"x\">bad</a> <a href=\"#abc\">nan</a></body></html>");
+                viewMoves.doLayout();
+                try {
+                    String rendered = viewMoves.getDocument().getText(0, viewMoves.getDocument().getLength());
+                    int badIdx = rendered.indexOf("bad");
+                    int nanIdx = rendered.indexOf("nan");
+                    assertTrue(badIdx >= 0 && nanIdx >= 0, "Test anchor text must exist in document");
+
+                    for (int idx : new int[]{ badIdx, nanIdx }) {
+                        Rectangle2D rect = viewMoves.modelToView2D(idx);
+                        assertTrue(rect != null, "Anchor text must lay out to non-null bounds");
+                        MouseEvent rightClick = new MouseEvent(
+                                viewMoves, MouseEvent.MOUSE_PRESSED, System.currentTimeMillis(),
+                                InputEvent.BUTTON3_DOWN_MASK,
+                                (int) rect.getCenterX(), (int) rect.getCenterY(),
+                                1, true, MouseEvent.BUTTON3);
+                        viewMoves.dispatchEvent(rightClick);
+                    }
+                } catch (Exception ex) {
+                    throw new AssertionError("Right-click on invalid href must not throw", ex);
+                }
+                assertEquals(rootId, game.getCurrentNode().getId(),
+                        "Right-click on invalid href must not navigate");
             });
 
             // 3. Regression B5 & Black castling checkboxes (skipped in headless environments)

@@ -1,5 +1,5 @@
 /* JFXChess - A Chess Graphical User Interface
- * Copyright (C) 2020-2025 Dominik Klein
+ * Copyright (C) 2020-2026 Dominik Klein
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -21,6 +21,11 @@ package org.asdfjkl.jfxchess.lib;
 import java.util.ArrayList;
 
 public class HtmlPrinter {
+
+    private static final String HTML_AMP = "&amp;";
+    private static final String HTML_LT = "&lt;";
+    private static final String HTML_GT = "&gt;";
+    private static final String HTML_QUOT = "&quot;";
 
     StringBuilder html;
     StringBuilder currentLine;
@@ -250,8 +255,42 @@ public class HtmlPrinter {
     }
 
     private void printComment(String comment) {
-        String write = "<span class=\"comment\">&nbsp;" + comment.replace("}","").trim() + "&nbsp;&nbsp;</span>";
+        if (comment == null) {
+            return;
+        }
+        String escaped = escapeHtml(comment.replace("}", "").trim());
+        String write = "<span class=\"comment\">&nbsp;" + escaped + "&nbsp;&nbsp;</span>";
         this.writeToken(write);
+    }
+
+    // Escape HTML markup characters so raw comments render verbatim without injecting tags.
+    private static String escapeHtml(String text) {
+        if (text == null || text.isEmpty()) {
+            return "";
+        }
+
+        StringBuilder escaped = new StringBuilder(text.length());
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            switch (c) {
+                case '&':
+                    escaped.append(HTML_AMP);
+                    break;
+                case '<':
+                    escaped.append(HTML_LT);
+                    break;
+                case '>':
+                    escaped.append(HTML_GT);
+                    break;
+                case '"':
+                    escaped.append(HTML_QUOT);
+                    break;
+                default:
+                    escaped.append(c);
+                    break;
+            }
+        }
+        return escaped.toString();
     }
 
     private void printGameContent(GameNode g, boolean onMainLine) {

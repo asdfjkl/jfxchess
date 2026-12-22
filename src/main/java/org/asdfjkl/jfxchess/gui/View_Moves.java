@@ -37,6 +37,8 @@ import java.beans.PropertyChangeListener;
 
 public class View_Moves extends JEditorPane implements PropertyChangeListener {
 
+    private static final String NODE_HREF_PREFIX = "#";
+
     Model_JFXChess model;
     GameSession gameSession;
     Controller_UI controller_UI;
@@ -87,37 +89,78 @@ public class View_Moves extends JEditorPane implements PropertyChangeListener {
 
 
     public void onLinkClick(HyperlinkEvent e) {
-        if (e.getEventType() == HyperlinkEvent.EventType.ACTIVATED) {
-            String id;
-            if (e.getURL() != null)
-                id = e.getURL().getRef();
-            else
-                id = e.getDescription().replace("#", "");
-            controller_Board.goToNode(Integer.parseInt(id));
+        if (e == null || e.getEventType() != HyperlinkEvent.EventType.ACTIVATED) {
+            return;
+        }
+
+        // Accept only move anchor fragments ("#<digits>"); ignore malformed or external links.
+        String href = e.getDescription();
+        Integer nodeId = null;
+        if (href != null) {
+            nodeId = parseNodeHref(href);
+        } else if (e.getURL() != null) {
+            nodeId = parseNodeId(e.getURL().getRef());
+        }
+
+        if (nodeId != null) {
+            controller_Board.goToNode(nodeId);
         }
     }
 
     private void handleRightClick(MouseEvent e) {
         JEditorPane pane = (JEditorPane) e.getSource();
         int pos = pane.viewToModel2D(e.getPoint());
+        if (pos < 0 || !(pane.getDocument() instanceof HTMLDocument)) {
+            return;
+        }
 
-        if (pos >= 0) {
-            HTMLDocument doc = (HTMLDocument) pane.getDocument();
-            Element element = doc.getCharacterElement(pos);
-            AttributeSet attrs = element.getAttributes();
+        HTMLDocument doc = (HTMLDocument) pane.getDocument();
+        Element element = doc.getCharacterElement(pos);
+        AttributeSet attrs = element.getAttributes();
+        AttributeSet anchor = (AttributeSet) attrs.getAttribute(HTML.Tag.A);
+        if (anchor == null) {
+            return;
+        }
 
-            AttributeSet anchor =
-                    (AttributeSet) attrs.getAttribute(HTML.Tag.A);
+        Object rawHref = anchor.getAttribute(HTML.Attribute.HREF);
+        if (!(rawHref instanceof String)) {
+            return;
+        }
 
-            if (anchor != null) {
-                String href = (String) anchor.getAttribute(HTML.Attribute.HREF);
+        Integer nodeId = parseNodeHref((String) rawHref);
+        if (nodeId == null) {
+            return;
+        }
 
-                if (href != null) {
-                    int nodeId = Integer.parseInt(href.substring(1));
-                    controller_Board.goToNode(nodeId);
-                    showContextMenu(e, nodeId);
-                }
+        controller_Board.goToNode(nodeId);
+        showContextMenu(e, nodeId);
+    }
+
+    // Parse a move href of the form "#<digits>" (e.g. "#42"); returns null if invalid.
+    private static Integer parseNodeHref(String href) {
+        if (href == null || !href.startsWith(NODE_HREF_PREFIX)) {
+            return null;
+        }
+        return parseNodeId(href.substring(NODE_HREF_PREFIX.length()));
+    }
+
+    // Parse an ASCII digits-only node id; returns null on empty, non-digit, or int overflow.
+    private static Integer parseNodeId(String rawId) {
+        if (rawId == null || rawId.isEmpty()) {
+            return null;
+        }
+
+        for (int i = 0; i < rawId.length(); i++) {
+            char c = rawId.charAt(i);
+            if (c < '0' || c > '9') {
+                return null;
             }
+        }
+
+        try {
+            return Integer.parseInt(rawId);
+        } catch (NumberFormatException ignored) {
+            return null;
         }
     }
 
