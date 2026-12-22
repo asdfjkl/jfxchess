@@ -6707,6 +6707,66 @@ public class TestCases {
             assertTrue(intSketch.mayExceedMin(kHot), "INT sketch must pass key above threshold");
             assertTrue(!intSketch.mayExceedMin(kCold), "INT sketch must reject absent key");
 
+            // 6e. Non-king Qe1-h1 round-trip, high unsigned uint32 counts, and (1, 1) getRandomMove reachability
+            String queenE1Pgn =
+                    "[Event \"NonKingCastleSquare\"]\n[White \"QueenTester\"]\n[Black \"Opp\"]\n"
+                    + "[SetUp \"1\"]\n[FEN \"6k1/8/8/8/8/8/3K4/r3Q2r w - - 0 1\"]\n[Result \"1-0\"]\n\n"
+                    + "1. Qxh1 1-0\n\n";
+            Path queenPgnPath = tempDir.resolve("queen_e1h1.pgn");
+            Files.writeString(queenPgnPath, queenE1Pgn);
+            PgnChessDatabase queenDb = new PgnChessDatabase();
+            queenDb.open(queenPgnPath.toString());
+            queenDb.scanGames();
+            try {
+                Path queenBin = tempDir.resolve("queen_e1h1.bin");
+                PolyglotExtBuilder.build(queenDb, queenDb.getIndex(), queenBin, fullOpts, null);
+                PolyglotExt queenBook = new PolyglotExt();
+                queenBook.loadBook(queenBin.toFile());
+                Board queenBoard = new Board("6k1/8/8/8/8/8/3K4/r3Q2r w - - 0 1");
+                ArrayList<PolyglotExtEntry> queenEntries = queenBook.findEntries(queenBoard);
+                assertTrue(queenEntries.size() == 1
+                        && "e1h1".equals(queenEntries.get(0).getMove())
+                        && "Qxh1".equals(queenEntries.get(0).getSan()),
+                        "Non-king Qe1-h1 must round-trip as e1h1 / Qxh1, got " + queenEntries);
+
+                PlayerSummary queenPlayer = queenDb.playerFromGame(queenDb.getIndex().get(0), PlayerSide.WHITE);
+                PlayerReport queenReport = PlayerReportBuilder.build(queenDb, List.of(queenPlayer), 40, 2026, null);
+                List<EmbeddedOpeningBook.Entry> repEntries = queenReport.getWhiteBook().getEntries();
+                assertTrue(repEntries.size() == 1 && "e1h1".equals(repEntries.get(0).getUci()),
+                        "EmbeddedOpeningBook from PlayerReport must preserve non-king e1h1");
+            } finally {
+                queenDb.close();
+            }
+
+            long highCountA = 4_000_000_000L;
+            long highCountB = 3_500_000_000L;
+            List<long[]> edgeRecords = new ArrayList<>();
+            edgeRecords.add(new long[]{start.getZobrist(), encodeBookMove("e2e4"), 1L});
+            edgeRecords.add(new long[]{start.getZobrist(), encodeBookMove("d2d4"), 1L});
+            edgeRecords.add(new long[]{afterE4.getZobrist(), encodeBookMove("e7e5"), 1L});
+            edgeRecords.add(new long[]{afterE4.getZobrist(), encodeBookMove("c7c5"), highCountB});
+            edgeRecords.add(new long[]{afterE4.getZobrist(), encodeBookMove("e7e6"), highCountA});
+            Path edgeBookPath = tempDir.resolve("edge_counts.bin");
+            writeExtBookFile(edgeBookPath, edgeRecords);
+
+            PolyglotExt edgeBook = new PolyglotExt();
+            edgeBook.loadBook(edgeBookPath.toFile());
+            ArrayList<PolyglotExtEntry> sortedHigh = edgeBook.findEntries(afterE4);
+            assertTrue(sortedHigh.size() == 3
+                    && sortedHigh.get(0).getPosCount() == highCountA
+                    && sortedHigh.get(1).getPosCount() == highCountB
+                    && sortedHigh.get(2).getPosCount() == 1L,
+                    "High unsigned uint32 counts (> Integer.MAX_VALUE) must sort descending cleanly");
+
+            java.util.Set<String> pickedUnit = new java.util.HashSet<>();
+            for (int i = 0; i < 200; i++) {
+                String mv = edgeBook.getRandomMove(start.getZobrist());
+                assertTrue(mv != null, "getRandomMove must not return null on (1, 1)");
+                pickedUnit.add(mv);
+            }
+            assertTrue(pickedUnit.contains("e2e4") && pickedUnit.contains("d2d4"),
+                    "2-move weights (1, 1) must reach both moves, got " + pickedUnit);
+
             complexScidDb.close();
             complexPgnDb.close();
             scidDb.close();

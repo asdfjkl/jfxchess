@@ -18,7 +18,14 @@
 
 package org.asdfjkl.jfxchess.lib;
 
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 
 /**
  * Fast Tier 1 automated regression tests for core chess rules, move generation,
@@ -36,6 +43,7 @@ public final class TestCoreRulesAndSearch {
         sanAndCastleFilterTest();
         containsPositionDepthTest();
         searchPatternHeaderFilterTest();
+        polyglotBookDecodingTest();
         htmlPrinterTest();
         System.out.println("TestCoreRulesAndSearch: ALL PASSED");
     }
@@ -577,6 +585,275 @@ public final class TestCoreRulesAndSearch {
         assertTrue(!onlyBlackWins.matchesHeader(g2), "1/2-1/2 excluded");
         assertTrue(onlyBlackWins.matchesHeader(g3), "0-1 included");
         assertTrue(!onlyBlackWins.matchesHeader(g4), "* excluded");
+    }
+
+    public static void polyglotBookDecodingTest() {
+        System.out.println("TEST: Polyglot, PolyglotExt, and EmbeddedOpeningBook decoding & selection");
+
+        final int polyEntryBytes = 16;
+        final int extEntryBytes = 18;
+        final int randomTrials = 200;
+        final int highWeightUint16 = 0xFFFF;
+        final int highEloUint16 = 40000;
+        final long highLearnUint32 = 0xFFFFFFF0L;
+        final long count4B = 4_000_000_000L;
+        final long count3B = 3_000_000_000L;
+        final long count2B = 2_000_000_000L;
+
+        Board whiteQueenBoard = new Board("6k1/8/8/8/8/8/3K4/r3Q2r w - - 0 1");
+        Board blackQueenBoard = new Board("R3q2R/3k4/8/8/8/8/8/6K1 b - - 0 1");
+        Board whiteCastleBoard = new Board("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1");
+        Board blackCastleBoard = new Board("r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1");
+        Board startBoard = new Board(true);
+
+        int rawE1H1 = encodeRawPolyMove("e1h1", 0);
+        int rawE1A1 = encodeRawPolyMove("e1a1", 0);
+        int rawE8H8 = encodeRawPolyMove("e8h8", 0);
+        int rawE8A8 = encodeRawPolyMove("e8a8", 0);
+        int rawE2E4 = encodeRawPolyMove("e2e4", 0);
+        int rawD2D4 = encodeRawPolyMove("d2d4", 0);
+        int rawG1F3 = encodeRawPolyMove("g1f3", 0);
+        int rawC2C4 = encodeRawPolyMove("c2c4", 0);
+        int badPromo5WithBit15 = 0x8000 | encodeRawPolyMove("e2e4", 5);
+        int badPromo6 = encodeRawPolyMove("d2d4", 6);
+        int badPromo7 = encodeRawPolyMove("c2c4", 7);
+
+        Path polyPath = null;
+        Path extPath = null;
+        Path weightPath = null;
+        try {
+            // 1. Polyglot: non-king Qe1-h1/Qe1-a1/Qe8-h8/Qe8-a8 preserved, real castles rewritten,
+            //    unsigned uint16/uint32 read cleanly, and invalid promo 5..7 guarded.
+            List<long[]> polyRecs = new ArrayList<>();
+            polyRecs.add(new long[]{whiteQueenBoard.getZobrist(), rawE1H1, highWeightUint16, highLearnUint32});
+            polyRecs.add(new long[]{whiteQueenBoard.getZobrist(), rawE1A1, 100, 1});
+            polyRecs.add(new long[]{blackQueenBoard.getZobrist(), rawE8H8, 100, 1});
+            polyRecs.add(new long[]{blackQueenBoard.getZobrist(), rawE8A8, 100, 1});
+            polyRecs.add(new long[]{whiteCastleBoard.getZobrist(), rawE1H1, 100, 1});
+            polyRecs.add(new long[]{whiteCastleBoard.getZobrist(), rawE1A1, 100, 1});
+            polyRecs.add(new long[]{blackCastleBoard.getZobrist(), rawE8H8, 100, 1});
+            polyRecs.add(new long[]{blackCastleBoard.getZobrist(), rawE8A8, 100, 1});
+            polyRecs.add(new long[]{startBoard.getZobrist(), badPromo5WithBit15, highWeightUint16, highLearnUint32});
+            polyRecs.add(new long[]{startBoard.getZobrist(), badPromo7, 1, 2});
+            polyRecs.sort((a, b) -> Long.compareUnsigned(a[0], b[0]));
+
+            ByteBuffer polyBuf = ByteBuffer.allocate(polyRecs.size() * polyEntryBytes);
+            for (long[] r : polyRecs) {
+                polyBuf.putLong(r[0]);
+                polyBuf.putShort((short) r[1]);
+                polyBuf.putShort((short) r[2]);
+                polyBuf.putInt((int) r[3]);
+            }
+            polyPath = Files.createTempFile("jfxchess_poly_test_", ".bin");
+            Files.write(polyPath, polyBuf.array());
+
+            Polyglot poly = new Polyglot();
+            poly.loadBook(polyPath.toFile());
+
+            List<String> polyWq = poly.findMoves(whiteQueenBoard);
+            assertTrue(polyWq.contains("e1h1") && polyWq.contains("e1a1"),
+                    "Polyglot must preserve non-king Qe1-h1 and Qe1-a1, got " + polyWq);
+            assertTrue(!polyWq.contains("e1g1") && !polyWq.contains("e1c1"),
+                    "Polyglot must not rewrite non-king e1h1/e1a1 to castling, got " + polyWq);
+
+            List<String> polyBq = poly.findMoves(blackQueenBoard);
+            assertTrue(polyBq.contains("e8h8") && polyBq.contains("e8a8"),
+                    "Polyglot must preserve non-king Qe8-h8 and Qe8-a8, got " + polyBq);
+
+            List<String> polyWc = poly.findMoves(whiteCastleBoard);
+            assertTrue(polyWc.contains("e1g1") && polyWc.contains("e1c1"),
+                    "Polyglot must rewrite White king castling, got " + polyWc);
+
+            List<String> polyBc = poly.findMoves(blackCastleBoard);
+            assertTrue(polyBc.contains("e8g8") && polyBc.contains("e8c8"),
+                    "Polyglot must rewrite Black king castling, got " + polyBc);
+
+            List<String> polyStart = poly.findMoves(startBoard);
+            assertTrue(polyStart.contains("e2e4") && polyStart.contains("c2c4"),
+                    "Polyglot must ignore out-of-range promotion indices 5..7, got " + polyStart);
+
+            // Verify unsigned uint16 move/weight and uint32 learn directly via getEntryFromOffset.
+            boolean sawHighUnsigned = false;
+            for (int i = 0; i < polyRecs.size(); i++) {
+                PolyglotEntry e = poly.getEntryFromOffset(i * polyEntryBytes);
+                if (e.move == badPromo5WithBit15) {
+                    assertEquals(highWeightUint16, e.weight, "Polyglot uint16 weight must be unsigned 65535");
+                    assertEquals(highLearnUint32, e.learn, "Polyglot uint32 learn must be unsigned");
+                    assertEquals("e2e4", e.uci, "Invalid promo index 5 must not append char or throw");
+                    sawHighUnsigned = true;
+                }
+            }
+            assertTrue(sawHighUnsigned, "Must read high-bit uint16/uint32 Polyglot entry");
+
+            // 2. PolyglotExt: non-king preservation, unsigned uint32 counts (> Integer.MAX_VALUE) sort,
+            //    unsigned uint16 avgElo, invalid promo index 6 guard, and long-sum getRandomMove.
+            List<long[]> extRecs = new ArrayList<>();
+            extRecs.add(new long[]{whiteQueenBoard.getZobrist(), rawE1H1, 50, highEloUint16});
+            extRecs.add(new long[]{whiteQueenBoard.getZobrist(), rawE1A1, 40, 2500});
+            extRecs.add(new long[]{blackQueenBoard.getZobrist(), rawE8H8, 50, 2500});
+            extRecs.add(new long[]{blackQueenBoard.getZobrist(), rawE8A8, 40, 2500});
+            extRecs.add(new long[]{whiteCastleBoard.getZobrist(), rawE1H1, 50, 2500});
+            extRecs.add(new long[]{whiteCastleBoard.getZobrist(), rawE1A1, 40, 2500});
+            extRecs.add(new long[]{blackCastleBoard.getZobrist(), rawE8H8, 50, 2500});
+            extRecs.add(new long[]{blackCastleBoard.getZobrist(), rawE8A8, 40, 2500});
+            extRecs.add(new long[]{startBoard.getZobrist(), rawE2E4, 1L, highEloUint16});
+            extRecs.add(new long[]{startBoard.getZobrist(), rawG1F3, count3B, 2600});
+            extRecs.add(new long[]{startBoard.getZobrist(), badPromo6, count4B, 2700});
+            extRecs.add(new long[]{startBoard.getZobrist(), rawC2C4, count2B, 2400});
+            extRecs.sort((a, b) -> Long.compareUnsigned(a[0], b[0]));
+
+            ByteBuffer extBuf = ByteBuffer.allocate(extRecs.size() * extEntryBytes);
+            for (long[] r : extRecs) {
+                extBuf.putLong(r[0]);
+                extBuf.putShort((short) r[1]);
+                extBuf.putInt((int) r[2]);
+                extBuf.put((byte) 50);
+                extBuf.put((byte) 30);
+                extBuf.putShort((short) r[3]);
+            }
+            extPath = Files.createTempFile("jfxchess_ext_test_", ".bin");
+            Files.write(extPath, extBuf.array());
+
+            PolyglotExt ext = new PolyglotExt();
+            ext.loadBook(extPath.toFile());
+
+            List<PolyglotExtEntry> extWq = ext.findEntries(whiteQueenBoard);
+            assertEquals(2, extWq.size(), "PolyglotExt White queen entry count");
+            assertEquals("e1h1", extWq.get(0).getMove(), "PolyglotExt preserves non-king Qe1-h1");
+            assertEquals("Qxh1", extWq.get(0).getSan(), "PolyglotExt SAN for non-king Qe1-h1");
+            assertEquals(highEloUint16, extWq.get(0).getAvgELO(), "PolyglotExt uint16 avgElo must be unsigned");
+            assertEquals("e1a1", extWq.get(1).getMove(), "PolyglotExt preserves non-king Qe1-a1");
+            assertEquals("Qxa1", extWq.get(1).getSan(), "PolyglotExt SAN for non-king Qe1-a1");
+
+            List<PolyglotExtEntry> extBq = ext.findEntries(blackQueenBoard);
+            assertEquals("e8h8", extBq.get(0).getMove(), "PolyglotExt preserves non-king Qe8-h8");
+            assertEquals("Qxh8", extBq.get(0).getSan(), "PolyglotExt SAN for non-king Qe8-h8");
+            assertEquals("e8a8", extBq.get(1).getMove(), "PolyglotExt preserves non-king Qe8-a8");
+            assertEquals("Qxa8", extBq.get(1).getSan(), "PolyglotExt SAN for non-king Qe8-a8");
+
+            List<PolyglotExtEntry> extWc = ext.findEntries(whiteCastleBoard);
+            assertEquals("e1g1", extWc.get(0).getMove(), "PolyglotExt rewrites White O-O");
+            assertEquals("O-O", extWc.get(0).getSan(), "PolyglotExt SAN for White O-O");
+            assertEquals("e1c1", extWc.get(1).getMove(), "PolyglotExt rewrites White O-O-O");
+            assertEquals("O-O-O", extWc.get(1).getSan(), "PolyglotExt SAN for White O-O-O");
+
+            List<PolyglotExtEntry> extBc = ext.findEntries(blackCastleBoard);
+            assertEquals("e8g8", extBc.get(0).getMove(), "PolyglotExt rewrites Black O-O");
+            assertEquals("O-O", extBc.get(0).getSan(), "PolyglotExt SAN for Black O-O");
+            assertEquals("e8c8", extBc.get(1).getMove(), "PolyglotExt rewrites Black O-O-O");
+            assertEquals("O-O-O", extBc.get(1).getSan(), "PolyglotExt SAN for Black O-O-O");
+
+            List<PolyglotExtEntry> extStart = ext.findEntries(startBoard);
+            assertEquals(4, extStart.size(), "PolyglotExt startpos entry count");
+            assertEquals(count4B, extStart.get(0).getPosCount(), "Highest unsigned uint32 count sorts 1st");
+            assertEquals("d2d4", extStart.get(0).getMove(), "Invalid promo index 6 decodes clean UCI");
+            assertEquals(count3B, extStart.get(1).getPosCount(), "3B unsigned count sorts 2nd");
+            assertEquals(count2B, extStart.get(2).getPosCount(), "2B unsigned count sorts 3rd");
+            assertEquals(1L, extStart.get(3).getPosCount(), "Count 1 sorts 4th");
+            assertEquals(highEloUint16, extStart.get(3).getAvgELO(), "Unsigned avgElo preserved");
+
+            // 3. PolyglotExt.getRandomMove(): (1, 1) tail move reachable & (> Integer.MAX_VALUE) sum safe.
+            Board afterE4 = startBoard.makeCopy();
+            afterE4.apply(new Move("e2e4"));
+            List<long[]> weightRecs = new ArrayList<>();
+            weightRecs.add(new long[]{startBoard.getZobrist(), rawE2E4, 1L, 2500});
+            weightRecs.add(new long[]{startBoard.getZobrist(), rawD2D4, 1L, 2500});
+            weightRecs.add(new long[]{afterE4.getZobrist(), encodeRawPolyMove("e7e5", 0), count3B, 2500});
+            weightRecs.add(new long[]{afterE4.getZobrist(), encodeRawPolyMove("c7c5", 0), count3B, 2500});
+            weightRecs.sort((a, b) -> Long.compareUnsigned(a[0], b[0]));
+
+            ByteBuffer weightBuf = ByteBuffer.allocate(weightRecs.size() * extEntryBytes);
+            for (long[] r : weightRecs) {
+                weightBuf.putLong(r[0]);
+                weightBuf.putShort((short) r[1]);
+                weightBuf.putInt((int) r[2]);
+                weightBuf.put((byte) 50);
+                weightBuf.put((byte) 30);
+                weightBuf.putShort((short) r[3]);
+            }
+            weightPath = Files.createTempFile("jfxchess_ext_rand_", ".bin");
+            Files.write(weightPath, weightBuf.array());
+
+            PolyglotExt randBook = new PolyglotExt();
+            randBook.loadBook(weightPath.toFile());
+
+            Set<String> seenUnit = new HashSet<>();
+            for (int i = 0; i < randomTrials; i++) {
+                String picked = randBook.getRandomMove(startBoard.getZobrist());
+                assertTrue(picked != null, "getRandomMove must not return null for (1, 1)");
+                seenUnit.add(picked);
+            }
+            assertTrue(seenUnit.contains("e2e4") && seenUnit.contains("d2d4"),
+                    "2-move weights (1, 1) must reach both moves, saw " + seenUnit);
+
+            Set<String> seenLarge = new HashSet<>();
+            for (int i = 0; i < randomTrials; i++) {
+                String picked = randBook.getRandomMove(afterE4.getZobrist());
+                assertTrue(picked != null, "getRandomMove must not overflow on 6B total weight");
+                seenLarge.add(picked);
+            }
+            assertTrue(seenLarge.contains("e7e5") && seenLarge.contains("c7c5"),
+                    "High uint32 weights (3B, 3B) must reach both moves, saw " + seenLarge);
+
+            // 4. EmbeddedOpeningBook: non-king Qe1-h1/Qe8-h8 preserved, real castles rewritten.
+            EmbeddedOpeningBook.Accumulator acc =
+                    new EmbeddedOpeningBook.Accumulator(EmbeddedOpeningBook.DEFAULT_MAX_PLIES);
+            acc.record(whiteQueenBoard, whiteQueenBoard.getZobrist(), rawE1H1, CONSTANTS.RES_WHITE_WINS, 2400);
+            acc.record(whiteQueenBoard, whiteQueenBoard.getZobrist(), rawE1A1, CONSTANTS.RES_WHITE_WINS, 2400);
+            acc.record(blackQueenBoard, blackQueenBoard.getZobrist(), rawE8H8, CONSTANTS.RES_BLACK_WINS, 2400);
+            acc.record(blackQueenBoard, blackQueenBoard.getZobrist(), rawE8A8, CONSTANTS.RES_BLACK_WINS, 2400);
+            acc.record(whiteCastleBoard, whiteCastleBoard.getZobrist(), rawE1H1, CONSTANTS.RES_DRAW, 2400);
+            acc.record(blackCastleBoard, blackCastleBoard.getZobrist(), rawE8A8, CONSTANTS.RES_DRAW, 2400);
+            EmbeddedOpeningBook embedded = acc.build();
+
+            Set<String> wqUcis = new HashSet<>();
+            Set<String> bqUcis = new HashSet<>();
+            String wcUci = null;
+            String bcUci = null;
+            for (EmbeddedOpeningBook.Entry entry : embedded.getEntries()) {
+                if (entry.getZobrist() == whiteQueenBoard.getZobrist()) {
+                    wqUcis.add(entry.getUci());
+                } else if (entry.getZobrist() == blackQueenBoard.getZobrist()) {
+                    bqUcis.add(entry.getUci());
+                } else if (entry.getZobrist() == whiteCastleBoard.getZobrist()) {
+                    wcUci = entry.getUci();
+                } else if (entry.getZobrist() == blackCastleBoard.getZobrist()) {
+                    bcUci = entry.getUci();
+                }
+            }
+            assertTrue(wqUcis.contains("e1h1") && wqUcis.contains("e1a1"),
+                    "EmbeddedOpeningBook must preserve non-king Qe1-h1/Qe1-a1, got " + wqUcis);
+            assertTrue(bqUcis.contains("e8h8") && bqUcis.contains("e8a8"),
+                    "EmbeddedOpeningBook must preserve non-king Qe8-h8/Qe8-a8, got " + bqUcis);
+            assertEquals("e1g1", wcUci, "EmbeddedOpeningBook must rewrite White king O-O");
+            assertEquals("e8c8", bcUci, "EmbeddedOpeningBook must rewrite Black king O-O-O");
+        } catch (IOException e) {
+            throw new AssertionError("polyglotBookDecodingTest failed: " + e.getMessage(), e);
+        } finally {
+            deleteIfExistsQuietly(polyPath);
+            deleteIfExistsQuietly(extPath);
+            deleteIfExistsQuietly(weightPath);
+        }
+    }
+
+    private static int encodeRawPolyMove(String uci, int promoCode) {
+        int fromFile = uci.charAt(0) - 'a';
+        int fromRank = uci.charAt(1) - '1';
+        int toFile = uci.charAt(2) - 'a';
+        int toRank = uci.charAt(3) - '1';
+        int from = (fromRank << 3) | fromFile;
+        int to = (toRank << 3) | toFile;
+        return (promoCode << 12) | (from << 6) | to;
+    }
+
+    private static void deleteIfExistsQuietly(Path path) {
+        if (path == null) {
+            return;
+        }
+        try {
+            Files.deleteIfExists(path);
+        } catch (IOException ignored) {
+        }
     }
 
     public static void htmlPrinterTest() {

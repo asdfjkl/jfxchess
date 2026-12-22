@@ -23,9 +23,25 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.util.ArrayList;
-import java.util.Arrays;
 
 public class Polyglot {
+
+    private static final int ENTRY_SIZE = 16;
+    private static final int UINT16_MASK = 0xFFFF;
+    private static final int SQUARE_MASK = 0x3F;
+    private static final int THREE_BIT_MASK = 0x07;
+    private static final int FROM_SHIFT = 6;
+    private static final int ROW_SHIFT = 3;
+    private static final int PROMO_SHIFT = 12;
+    private static final int UCI_MAX_LEN = 5;
+    private static final String UCI_WHITE_OO_POLY = "e1h1";
+    private static final String UCI_WHITE_OO = "e1g1";
+    private static final String UCI_WHITE_OOO_POLY = "e1a1";
+    private static final String UCI_WHITE_OOO = "e1c1";
+    private static final String UCI_BLACK_OO_POLY = "e8h8";
+    private static final String UCI_BLACK_OO = "e8g8";
+    private static final String UCI_BLACK_OOO_POLY = "e8a8";
+    private static final String UCI_BLACK_OOO = "e8c8";
 
     byte[] book;
     public boolean readFile = false;
@@ -41,8 +57,12 @@ public class Polyglot {
     }
 
     public PolyglotEntry getEntryFromOffset(int offset) {
+        return readEntry(offset, null);
+    }
 
-        if (book == null || offset > book.length - 16) {
+    // Read one 16-byte Polyglot entry using unsigned field conversions.
+    private PolyglotEntry readEntry(int offset, Board board) {
+        if (book == null || offset < 0 || offset > book.length - ENTRY_SIZE) {
             throw new IllegalArgumentException("polyglot book is not loaded or offset out of range");
         }
 
@@ -51,107 +71,112 @@ public class Polyglot {
         // move   uint16
         // weight uint16
         // learn  uint32
-        byte[] bKey = Arrays.copyOfRange(book, offset, offset + 8);
-        byte[] bMove = Arrays.copyOfRange(book, offset + 8, offset + 10);
-        byte[] bWeight = Arrays.copyOfRange(book, offset + 10, offset + 12);
-        byte[] bLearn = Arrays.copyOfRange(book, offset + 12, offset + 16);
-
-
-        long key = ByteBuffer.wrap(bKey).getLong();
-        int move = ByteBuffer.wrap(bMove).getShort();
-        int weight = ByteBuffer.wrap(bWeight).getShort();
-        int learn = ByteBuffer.wrap(bLearn).getInt();
-
-        int from = 0;
-        int fromRow = 0;
-        int fromFile = 0;
-        int to = 0;
-        int toRow = 0;
-        int toFile = 0;
-        int promotion = 0;
-
-        from      = (move>>6)&077; // octal!, i.e. = 0x3F, mask 6 bits
-        fromRow   = (from>>3)&0x7;
-        fromFile  = from&0x7;
-        to        = move&077;
-        toRow     = (to>>3)&0x7;
-        toFile    = to&0x7;
-        promotion =(move>>12)&0x7;
-
-        char cFromFile = (char) (fromFile+'a');
-        char cFromRow  = (char) (fromRow+'1');
-        char cToFile   = (char) (toFile+'a');
-        char cToRow    = (char) (toRow+'1');
-
-        StringBuilder sbUci = new StringBuilder().append(cFromFile).append(cFromRow).append(cToFile).append(cToRow);
-
-        if(promotion > 0) {
-            sbUci.append(promotionPieces[promotion]);
-        }
-
-        String uci = sbUci.toString();
-        if(uci.equals("e1h1")) {
-            uci = "e1g1";
-        }
-        if(uci.equals("e1a1")) {
-            uci = "e1c1";
-        }
-        if(uci.equals("e8h8")) {
-            uci = "e8g8";
-        }
-        if(uci.equals("e8a8")) {
-            uci = "e8c8";
-        }
+        ByteBuffer buf = ByteBuffer.wrap(book, offset, ENTRY_SIZE);
+        long key = buf.getLong();
+        int move = buf.getShort() & UINT16_MASK;
+        int weight = buf.getShort() & UINT16_MASK;
+        long learn = Integer.toUnsignedLong(buf.getInt());
 
         PolyglotEntry e = new PolyglotEntry();
         e.key = key;
         e.move = move;
         e.learn = learn;
         e.weight = weight;
-        e.uci = uci;
+        e.uci = decodeMove(move, board);
         return e;
     }
 
-    public ArrayList<String> findMoves(Board board) {
+    private String decodeMove(int move, Board board) {
+        int from = (move >>> FROM_SHIFT) & SQUARE_MASK;
+        int fromRow = (from >>> ROW_SHIFT) & THREE_BIT_MASK;
+        int fromFile = from & THREE_BIT_MASK;
+        int to = move & SQUARE_MASK;
+        int toRow = (to >>> ROW_SHIFT) & THREE_BIT_MASK;
+        int toFile = to & THREE_BIT_MASK;
+        int promotion = (move >>> PROMO_SHIFT) & THREE_BIT_MASK;
 
-        long zobrist = board.getZobrist();
-        return findMoves(zobrist);
+        char cFromFile = (char) (fromFile + 'a');
+        char cFromRow = (char) (fromRow + '1');
+        char cToFile = (char) (toFile + 'a');
+        char cToRow = (char) (toRow + '1');
+
+        StringBuilder sbUci = new StringBuilder(UCI_MAX_LEN)
+                .append(cFromFile)
+                .append(cFromRow)
+                .append(cToFile)
+                .append(cToRow);
+
+        if (promotion > 0 && promotion < promotionPieces.length) {
+            sbUci.append(promotionPieces[promotion]);
+        }
+
+        return normalizeCastleUci(sbUci.toString(), board);
+    }
+
+    // Rewrite Polyglot king-to-rook castling only when a king occupies e1/e8 (e.g. preserve Qe1-h1).
+    private String normalizeCastleUci(String uci, Board board) {
+        if (UCI_WHITE_OO_POLY.equals(uci)
+                && (board == null || board.getPieceAt(CONSTANTS.E1) == CONSTANTS.WHITE_KING)) {
+            return UCI_WHITE_OO;
+        }
+        if (UCI_WHITE_OOO_POLY.equals(uci)
+                && (board == null || board.getPieceAt(CONSTANTS.E1) == CONSTANTS.WHITE_KING)) {
+            return UCI_WHITE_OOO;
+        }
+        if (UCI_BLACK_OO_POLY.equals(uci)
+                && (board == null || board.getPieceAt(CONSTANTS.E8) == CONSTANTS.BLACK_KING)) {
+            return UCI_BLACK_OO;
+        }
+        if (UCI_BLACK_OOO_POLY.equals(uci)
+                && (board == null || board.getPieceAt(CONSTANTS.E8) == CONSTANTS.BLACK_KING)) {
+            return UCI_BLACK_OOO;
+        }
+        return uci;
+    }
+
+    public ArrayList<String> findMoves(Board board) {
+        if (board == null) {
+            return new ArrayList<>();
+        }
+        return findMoves(board.getZobrist(), board);
     }
 
     public ArrayList<String> findMoves(long zobrist) {
+        return findMoves(zobrist, null);
+    }
 
+    private ArrayList<String> findMoves(long zobrist, Board board) {
         ArrayList<String> bookMoves = new ArrayList<String>();
+        if (!readFile || book == null) {
+            return bookMoves;
+        }
 
-        if(readFile) {
+        int low = 0;
+        int high = Integer.divideUnsigned(book.length, ENTRY_SIZE);
 
-            int low = 0;
-            int high = Integer.divideUnsigned(book.length, 16);
-
-            // find entry fast
-            while(Integer.compareUnsigned(low, high) < 0) {
-                int middle = Integer.divideUnsigned(low + high, 2);
-                PolyglotEntry e = getEntryFromOffset(middle*16);
-                long middleKey = e.key;
-                if(Long.compareUnsigned(middleKey, zobrist) < 0) {
-                    low = middle + 1;
-                } else {
-                    high = middle;
-                }
+        // find entry fast
+        while (Integer.compareUnsigned(low, high) < 0) {
+            int middle = Integer.divideUnsigned(low + high, 2);
+            PolyglotEntry e = readEntry(middle * ENTRY_SIZE, board);
+            long middleKey = e.key;
+            if (Long.compareUnsigned(middleKey, zobrist) < 0) {
+                low = middle + 1;
+            } else {
+                high = middle;
             }
-            int offset = low;
-            int size = Integer.divideUnsigned(book.length, 16);
+        }
+        int offset = low;
+        int size = Integer.divideUnsigned(book.length, ENTRY_SIZE);
 
-            // now we have the lowest key pos
-            // where a possible entry is. collect all
-            while(Integer.compareUnsigned(offset, size) < 0) {
-                PolyglotEntry e = getEntryFromOffset(offset*16);
-                if(Long.compareUnsigned(e.key,zobrist) != 0L) {
-                    break;
-                }
-                String uci = e.uci;
-                bookMoves.add(uci);
-                offset += 1;
+        // now we have the lowest key pos
+        // where a possible entry is. collect all
+        while (Integer.compareUnsigned(offset, size) < 0) {
+            PolyglotEntry e = readEntry(offset * ENTRY_SIZE, board);
+            if (Long.compareUnsigned(e.key, zobrist) != 0L) {
+                break;
             }
+            bookMoves.add(e.uci);
+            offset += 1;
         }
         return bookMoves;
     }

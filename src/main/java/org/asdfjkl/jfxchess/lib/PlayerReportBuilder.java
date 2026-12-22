@@ -445,7 +445,7 @@ public final class PlayerReportBuilder {
                 int polyMove = PolyglotExtBuilder.encodePolyMove(before, move);
                 if (polyMove >= 0) {
                     int moverElo = (before.turn == CONSTANTS.WHITE) ? whiteElo : blackElo;
-                    bookAcc.record(before.getZobrist(), polyMove, resultCode, moverElo);
+                    bookAcc.record(before, before.getZobrist(), polyMove, resultCode, moverElo);
                 }
             }
 
