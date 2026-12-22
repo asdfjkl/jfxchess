@@ -4454,8 +4454,7 @@ public class TestCases {
                         "build/build_linux/build/jar/splash@2x.png",
                         "build/build_app_image/assets/splash@2x.png",
                         "build/build_linux_installer/jfxchess/splash@2x.png",
-                        "build/build_jar/jfxchess/splash@2x.png",
-                        "build/build_snap/snap/local/splash/splash@2x.png"
+                        "build/build_jar/jfxchess/splash@2x.png"
                 };
                 for (String asset : siblingAssets) {
                     Path p = Path.of(asset);
@@ -4467,8 +4466,7 @@ public class TestCases {
                 String[] scriptsRequiring2x = {
                         "build/build_app_image.sh",
                         "build/build_app_image/build_inside_docker.sh",
-                        "build/build_win.bat",
-                        "build/build_msix.bat"
+                        "build/build_win.bat"
                 };
                 for (String script : scriptsRequiring2x) {
                     String content = Files.readString(Path.of(script), StandardCharsets.UTF_8);
@@ -4499,12 +4497,6 @@ public class TestCases {
         if (!expectedVersion.equals(AppVersion.VERSION)) {
             throw new AssertionError("AppVersion.VERSION mismatch: expected "
                     + expectedVersion + ", got " + AppVersion.VERSION);
-        }
-
-        String expectedMsix = expectedVersion + ".0";
-        if (!expectedMsix.equals(AppVersion.MSIX_VERSION)) {
-            throw new AssertionError("AppVersion.MSIX_VERSION mismatch: expected "
-                    + expectedMsix + ", got " + AppVersion.MSIX_VERSION);
         }
 
         int expectedPrefs = AppVersion.MAJOR * majorScale + AppVersion.MINOR * minorScale + AppVersion.PATCH;
@@ -4541,7 +4533,6 @@ public class TestCases {
         }
 
         System.out.println("  version=" + AppVersion.VERSION
-                + ", msix=" + AppVersion.MSIX_VERSION
                 + ", prefs=" + AppVersion.PREFS_VERSION
                 + ", all packaging targets synced ... pass");
     }

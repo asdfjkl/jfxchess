@@ -42,7 +42,7 @@ public final class SyncVersion {
 
     private static final int MIN_PART = 0;
     private static final int MAX_MINOR_PATCH = 99;
-    private static final int MAX_MSIX_PART = 65535;
+    private static final int MAX_MAJOR_PART = 65535;
     private static final int VERSION_CAPTURE_GROUP = 2;
 
     // Shared pattern for jpackage --app-version flags in shell and batch scripts.
@@ -55,8 +55,7 @@ public final class SyncVersion {
     }
 
     private enum VersionFormat {
-        THREE_PART,
-        FOUR_PART
+        THREE_PART
     }
 
     private enum Presence {
@@ -75,10 +74,6 @@ public final class SyncVersion {
 
         private String threePart() {
             return major + "." + minor + "." + patch;
-        }
-
-        private String fourPart() {
-            return threePart() + ".0";
         }
     }
 
@@ -186,7 +181,7 @@ public final class SyncVersion {
         int minor = parseConst(source, "MINOR");
         int patch = parseConst(source, "PATCH");
 
-        validateRange("MAJOR", major, MAX_MSIX_PART);
+        validateRange("MAJOR", major, MAX_MAJOR_PART);
         validateRange("MINOR", minor, MAX_MINOR_PATCH);
         validateRange("PATCH", patch, MAX_MINOR_PATCH);
 
@@ -234,26 +229,6 @@ public final class SyncVersion {
                 new SyncTarget(
                         "build/build_win.bat",
                         Pattern.compile(JPACKAGE_VERSION_REGEX),
-                        VersionFormat.THREE_PART,
-                        Presence.REQUIRED),
-                new SyncTarget(
-                        "build/build_msix.bat",
-                        Pattern.compile(JPACKAGE_VERSION_REGEX),
-                        VersionFormat.THREE_PART,
-                        Presence.REQUIRED),
-                new SyncTarget(
-                        "build/build_msix/AppxManifest.xml",
-                        Pattern.compile("(<Identity\\b[^>]*\\bVersion=\")([^\"]+)(\")"),
-                        VersionFormat.FOUR_PART,
-                        Presence.OPTIONAL),
-                new SyncTarget(
-                        "build/build_msix/create_msix.bat",
-                        Pattern.compile("(JFXChess_)([0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+)(_x64\\.msix)"),
-                        VersionFormat.FOUR_PART,
-                        Presence.OPTIONAL),
-                new SyncTarget(
-                        "build/build_snap/snapcraft.yaml",
-                        Pattern.compile("(?m)^(version:\\s*\")([^\"]+)(\")"),
                         VersionFormat.THREE_PART,
                         Presence.REQUIRED),
                 new SyncTarget(
@@ -313,10 +288,6 @@ public final class SyncVersion {
     }
 
     private static String formatVersion(VersionParts version, VersionFormat format) {
-        if (format == VersionFormat.FOUR_PART) {
-            return version.fourPart();
-        }
-
         return version.threePart();
     }
 }

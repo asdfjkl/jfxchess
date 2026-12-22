@@ -18,7 +18,7 @@ The application supports tabbed game sessions, UCI engine integration
 | `src/main/java/org/asdfjkl/jfxchess/lib` | Chess domain logic: 10x12 mailbox board, legal move generation, game tree (`Game`, `GameNode`), FEN/PGN parsing/printing, Polyglot opening books, and test suite. Keep this package independent of Swing. |
 | `src/main/java/org/asdfjkl/jfxchess/gui` | Swing presentation and application layer. Manages workspaces, tabbed game sessions, controllers, dialogs, engine processes, and user preferences. |
 | `src/main/resources` | Runtime classpath assets: SVG/PNG icons, piece vector sets (Merida, Old, USCF), and bot portraits. Preserve paths and attributions. |
-| `build` | Platform packaging scripts and configurations: Linux `.deb`, generic JAR, Windows `jpackage` / Inno Setup (`winSetup.iss`), Windows MSIX (`build_msix.bat`), and Snap (`build_snap`). |
+| `build` | Platform packaging scripts and configurations: Linux `.deb`, generic JAR, and Windows `jpackage` / Inno Setup (`winSetup.iss`). |
 | `docs` | Static GitHub Pages documentation and project website. |
 | `target` | Maven build output; generated and ignored. Never edit or commit it. |
 
@@ -128,14 +128,12 @@ The GUI is structured around a clean, tabbed session and workspace architecture:
   - Linux DEB: `build/build_deb.sh`
   - Generic JAR: `build/build_jar.sh`
   - Windows Inno Setup & jpackage: `build/build_win.bat` (creates installer via `winSetup.iss`)
-  - Windows MSIX: `build/build_msix.bat`
-  - Linux Snap: `build/build_snap.sh` (`build/build_snap/snapcraft.yaml`)
 - `src/main/java/org/asdfjkl/jfxchess/lib/AppVersion.java` is the single source of truth
   for the application version. After changing `MAJOR`, `MINOR`, or `PATCH`, run
   `java build/SyncVersion.java` to update `pom.xml`, `README.md`, and all packaging files
   (`--check` verifies zero drift).
 - Do not check in generated packaging directories (`build/build_win/output`,
-  `build/build_win/jar`, `build/build_msix/output`).
+  `build/build_win/jar`).
 
 ## Change validation and testing
 
