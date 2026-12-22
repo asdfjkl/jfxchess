@@ -37,6 +37,15 @@ public final class EmbeddedOpeningBook {
     private static final int FROM_SHIFT = 6;
     private static final int ROW_SHIFT = 3;
     private static final int PROMO_SHIFT = 12;
+    private static final int UCI_MAX_LEN = 5;
+    private static final String UCI_WHITE_OO_POLY = "e1h1";
+    private static final String UCI_WHITE_OO = "e1g1";
+    private static final String UCI_WHITE_OOO_POLY = "e1a1";
+    private static final String UCI_WHITE_OOO = "e1c1";
+    private static final String UCI_BLACK_OO_POLY = "e8h8";
+    private static final String UCI_BLACK_OO = "e8g8";
+    private static final String UCI_BLACK_OOO_POLY = "e8a8";
+    private static final String UCI_BLACK_OOO = "e8c8";
 
     private final int maxPlies;
     private final List<Entry> entries;
@@ -181,6 +190,10 @@ public final class EmbeddedOpeningBook {
 
     // Decode 16-bit Polyglot move back into standard UCI string (e.g. e1h1 -> e1g1).
     public static String decodePolyUci(int polyMove) {
+        return decodePolyUci(polyMove, null);
+    }
+
+    private static String decodePolyUci(int polyMove, Board board) {
         int from = (polyMove >>> FROM_SHIFT) & SQUARE_MASK;
         int fromRow = (from >>> ROW_SHIFT) & THREE_BIT_MASK;
         int fromFile = from & THREE_BIT_MASK;
@@ -189,7 +202,7 @@ public final class EmbeddedOpeningBook {
         int toFile = to & THREE_BIT_MASK;
         int promo = (polyMove >>> PROMO_SHIFT) & THREE_BIT_MASK;
 
-        StringBuilder sb = new StringBuilder(5);
+        StringBuilder sb = new StringBuilder(UCI_MAX_LEN);
         sb.append((char) ('a' + fromFile));
         sb.append((char) ('1' + fromRow));
         sb.append((char) ('a' + toFile));
@@ -198,18 +211,26 @@ public final class EmbeddedOpeningBook {
             sb.append(PROMO_CHARS[promo]);
         }
 
-        String uci = sb.toString();
-        if ("e1h1".equals(uci)) {
-            return "e1g1";
+        return normalizeCastleUci(sb.toString(), board);
+    }
+
+    // Rewrite Polyglot king-to-rook castling only when a king occupies e1/e8 (e.g. preserve Qe1-h1).
+    private static String normalizeCastleUci(String uci, Board board) {
+        if (UCI_WHITE_OO_POLY.equals(uci)
+                && (board == null || board.getPieceAt(CONSTANTS.E1) == CONSTANTS.WHITE_KING)) {
+            return UCI_WHITE_OO;
         }
-        if ("e1a1".equals(uci)) {
-            return "e1c1";
+        if (UCI_WHITE_OOO_POLY.equals(uci)
+                && (board == null || board.getPieceAt(CONSTANTS.E1) == CONSTANTS.WHITE_KING)) {
+            return UCI_WHITE_OOO;
         }
-        if ("e8h8".equals(uci)) {
-            return "e8g8";
+        if (UCI_BLACK_OO_POLY.equals(uci)
+                && (board == null || board.getPieceAt(CONSTANTS.E8) == CONSTANTS.BLACK_KING)) {
+            return UCI_BLACK_OO;
         }
-        if ("e8a8".equals(uci)) {
-            return "e8c8";
+        if (UCI_BLACK_OOO_POLY.equals(uci)
+                && (board == null || board.getPieceAt(CONSTANTS.E8) == CONSTANTS.BLACK_KING)) {
+            return UCI_BLACK_OOO;
         }
         return uci;
     }
@@ -217,27 +238,37 @@ public final class EmbeddedOpeningBook {
     // Mutable package-private builder used during single-pass report generation.
     static final class Accumulator {
 
+        private static final class AccEntry {
+            private final BookEntry stats = new BookEntry();
+            private final String uci;
+
+            private AccEntry(int polyMove, String uci) {
+                this.stats.move = polyMove;
+                this.uci = uci;
+            }
+        }
+
         private final int maxPlies;
-        private final HashMap<Long, ArrayList<BookEntry>> map = new HashMap<>();
+        private final HashMap<Long, ArrayList<AccEntry>> map = new HashMap<>();
 
         Accumulator(int maxPlies) {
             this.maxPlies = maxPlies;
         }
 
-        void record(long zobrist, int polyMove, int resultCode, int moverElo) {
-            ArrayList<BookEntry> list = map.get(zobrist);
+        void record(Board board, long zobrist, int polyMove, int resultCode, int moverElo) {
+            ArrayList<AccEntry> list = map.get(zobrist);
             if (list == null) {
                 list = new ArrayList<>(4);
                 map.put(zobrist, list);
             }
 
-            BookEntry entry = findMove(list, polyMove);
-            if (entry == null) {
-                entry = new BookEntry();
-                entry.move = polyMove;
-                list.add(entry);
+            AccEntry acc = findMove(list, polyMove);
+            if (acc == null) {
+                acc = new AccEntry(polyMove, decodePolyUci(polyMove, board));
+                list.add(acc);
             }
 
+            BookEntry entry = acc.stats;
             entry.posCount++;
             if (moverElo > 0) {
                 entry.eloSum += moverElo;
@@ -258,13 +289,14 @@ public final class EmbeddedOpeningBook {
 
         EmbeddedOpeningBook build() {
             ArrayList<Entry> out = new ArrayList<>();
-            for (Map.Entry<Long, ArrayList<BookEntry>> me : map.entrySet()) {
+            for (Map.Entry<Long, ArrayList<AccEntry>> me : map.entrySet()) {
                 long zobrist = me.getKey();
-                for (BookEntry be : me.getValue()) {
+                for (AccEntry acc : me.getValue()) {
+                    BookEntry be = acc.stats;
                     out.add(new Entry(
                             zobrist,
                             be.move,
-                            decodePolyUci(be.move),
+                            acc.uci,
                             be.posCount,
                             be.whiteWinCount,
                             be.drawCount,
@@ -277,10 +309,10 @@ public final class EmbeddedOpeningBook {
             return new EmbeddedOpeningBook(maxPlies, out);
         }
 
-        private static BookEntry findMove(ArrayList<BookEntry> list, int polyMove) {
+        private static AccEntry findMove(ArrayList<AccEntry> list, int polyMove) {
             for (int i = 0; i < list.size(); i++) {
-                BookEntry candidate = list.get(i);
-                if (candidate.move == polyMove) {
+                AccEntry candidate = list.get(i);
+                if (candidate.stats.move == polyMove) {
                     return candidate;
                 }
             }
