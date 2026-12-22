@@ -3465,6 +3465,50 @@ public class TestCases {
             throw new AssertionError("0-0-0 failed: got " + m000);
         }
 
+        // 1.9 En-passant "e.p." suffix, coordinate "=Q" promotion, coordinate legality, and promo-rank guard
+        Board bEp = new Board("rnbqkbnr/ppp2ppp/4p3/3pP3/8/8/PPPP1PPP/RNBQKBNR w KQkq d6 0 3");
+        Move mEpDot = SanResolver.parseSan(bEp, "exd6 e.p.");
+        if (mEpDot == null || mEpDot.from != CONSTANTS.E5 || mEpDot.to != CONSTANTS.D6) {
+            throw new AssertionError("exd6 e.p. failed on bEp: got " + mEpDot);
+        }
+        Move mEpShort = SanResolver.parseSan(bEp, "exd6 ep");
+        if (mEpShort == null || mEpShort.from != CONSTANTS.E5 || mEpShort.to != CONSTANTS.D6) {
+            throw new AssertionError("exd6 ep failed on bEp: got " + mEpShort);
+        }
+
+        Board bCoordPromo = new Board("7k/4P3/8/8/8/8/8/7K w - - 0 1");
+        Move me7e8EqQ = SanResolver.parseSan(bCoordPromo, "e7e8=Q");
+        if (me7e8EqQ == null || me7e8EqQ.from != CONSTANTS.E7 || me7e8EqQ.to != CONSTANTS.E8
+                || me7e8EqQ.promotionPiece != CONSTANTS.QUEEN) {
+            throw new AssertionError("e7e8=Q failed on bCoordPromo: got " + me7e8EqQ);
+        }
+        if (SanResolver.parseSan(bCoordPromo, "e7e8") != null) {
+            throw new AssertionError("e7e8 without promotion piece should be rejected");
+        }
+        if (SanResolver.parseSan(bCoordPromo, "e8") != null) {
+            throw new AssertionError("e8 without promotion piece should be rejected");
+        }
+
+        // Pinned illegal coordinate move and non-pseudo-legal coordinate move must be rejected
+        if (SanResolver.parseSan(b5, "d3e5") != null) {
+            throw new AssertionError("Pinned coordinate move d3e5 should be rejected on b5");
+        }
+        if (SanResolver.parseSan(b8, "e2e5") != null) {
+            throw new AssertionError("Illegal coordinate jump e2e5 should be rejected on b8");
+        }
+
+        // Promotion piece on non-promotion ranks must be rejected
+        if (SanResolver.parseSan(b8, "e4=Q") != null) {
+            throw new AssertionError("e4=Q on rank 4 should be rejected");
+        }
+        if (SanResolver.parseSan(b8, "e3=Q") != null) {
+            throw new AssertionError("e3=Q on rank 3 should be rejected");
+        }
+        Board bCapRank5 = new Board("4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1");
+        if (SanResolver.parseSan(bCapRank5, "exd5=Q") != null) {
+            throw new AssertionError("exd5=Q on rank 5 should be rejected");
+        }
+
         // 2. Full PGN file integration test
         String pgnPath = getPgnPath("san_disambiguation_edge_cases.pgn");
         File file = new File(pgnPath);

@@ -26,6 +26,9 @@ package org.asdfjkl.jfxchess.lib;
  */
 public final class SanResolver {
 
+    private static final int PROMO_RANK_BLACK = 0;
+    private static final int PROMO_RANK_WHITE = 7;
+
     private SanResolver() {
     }
 
@@ -74,28 +77,24 @@ public final class SanResolver {
         }
 
         // 2. Trim trailing whitespace, check/mate, annotations, trailing dots
-        while (len > 0) {
-            byte b = buf[off + len - 1];
-            if (b <= ' ' || b == '+' || b == '#' || b == '!' || b == '?' || b == '.') {
-                len--;
-            } else {
-                break;
-            }
-        }
-
-        // 3. Strip trailing "e.p." or "ep" if present
-        if (len >= 4 && (buf[off + len - 4] == 'e' || buf[off + len - 4] == 'E') &&
-                buf[off + len - 3] == '.' &&
-                (buf[off + len - 2] == 'p' || buf[off + len - 2] == 'P') &&
-                buf[off + len - 1] == '.') {
-            len -= 4;
-        } else if (len >= 2 && (buf[off + len - 2] == 'e' || buf[off + len - 2] == 'E') &&
-                (buf[off + len - 1] == 'p' || buf[off + len - 1] == 'P')) {
-            len -= 2;
-        }
-
-        while (len > 0 && buf[off + len - 1] <= ' ') {
+        while (len > 0 && isTrailingPunct(buf[off + len - 1])) {
             len--;
+        }
+
+        // 3. Strip trailing "e.p" (dot trimmed above from "e.p.") or "ep", then trim check/space
+        if (len >= 3 && (buf[off + len - 3] == 'e' || buf[off + len - 3] == 'E')
+                && buf[off + len - 2] == '.'
+                && (buf[off + len - 1] == 'p' || buf[off + len - 1] == 'P')) {
+            len -= 3;
+            while (len > 0 && isTrailingPunct(buf[off + len - 1])) {
+                len--;
+            }
+        } else if (len >= 2 && (buf[off + len - 2] == 'e' || buf[off + len - 2] == 'E')
+                && (buf[off + len - 1] == 'p' || buf[off + len - 1] == 'P')) {
+            len -= 2;
+            while (len > 0 && isTrailingPunct(buf[off + len - 1])) {
+                len--;
+            }
         }
 
         if (len == 0) {
@@ -140,6 +139,15 @@ public final class SanResolver {
             // Defensive recovery: malformed PGN tokens must never crash the caller
             return null;
         }
+    }
+
+    private static boolean isTrailingPunct(byte b) {
+        return b <= ' ' || b == '+' || b == '#' || b == '!' || b == '?' || b == '.';
+    }
+
+    private static boolean isValidPromoRank(int toRow, int promoPiece) {
+        boolean isPromoRank = (toRow == PROMO_RANK_BLACK || toRow == PROMO_RANK_WHITE);
+        return (promoPiece != CONSTANTS.EMPTY) == isPromoRank;
     }
 
     private static boolean isKingsideCastle(byte[] buf, int off, int len) {
@@ -259,20 +267,47 @@ public final class SanResolver {
 
     private static Move resolveCoordinateMove(Board board, byte[] buf, int off, int len) {
         int count = 0;
-        int fromCol = -1, fromRow = -1, toCol = -1, toRow = -1;
+        int fromCol = -1;
+        int fromRow = -1;
+        int toCol = -1;
+        int toRow = -1;
         int promo = CONSTANTS.EMPTY;
+        boolean sawEquals = false;
+
+        // Parse 4 coordinate chars plus optional "=Q" / "q" promotion suffix
         for (int i = 0; i < len; i++) {
             byte b = buf[off + i];
-            if (b != '-' && b != 'x') {
-                if (count == 0) fromCol = b - 'a';
-                else if (count == 1) fromRow = b - '1';
-                else if (count == 2) toCol = b - 'a';
-                else if (count == 3) toRow = b - '1';
-                else if (count == 4) promo = decodePromotionPiece((char) b);
-                count++;
+            if (count == 2 && (b == '-' || b == 'x')) {
+                continue;
             }
+            if (count == 4 && b == '=' && !sawEquals) {
+                sawEquals = true;
+                continue;
+            }
+            if (count == 0) {
+                fromCol = b - 'a';
+            } else if (count == 1) {
+                fromRow = b - '1';
+            } else if (count == 2) {
+                toCol = b - 'a';
+            } else if (count == 3) {
+                toRow = b - '1';
+            } else if (count == 4) {
+                promo = decodePromotionPiece((char) b);
+                if (promo == CONSTANTS.EMPTY) {
+                    return null;
+                }
+            } else {
+                return null;
+            }
+            count++;
         }
-        if (fromCol < 0 || fromRow < 0 || toCol < 0 || toRow < 0) {
+
+        if (count < 4 || (sawEquals && promo == CONSTANTS.EMPTY)) {
+            return null;
+        }
+        if (fromCol < 0 || fromCol > 7 || fromRow < 0 || fromRow > 7
+                || toCol < 0 || toCol > 7 || toRow < 0 || toRow > 7) {
             return null;
         }
 
@@ -291,7 +326,7 @@ public final class SanResolver {
                 ? new Move(fromSq, toSq, promo)
                 : new Move(fromSq, toSq);
 
-        return board.isPseudoALegal(m) ? m : null;
+        return board.isLegal(m) ? m : null;
     }
 
     private static int decodePieceType(char c) {
@@ -388,6 +423,11 @@ public final class SanResolver {
     }
 
     private static Move resolvePawnPush(Board board, int toCol, int toRow, int promoPiece) {
+        // Promotion piece is allowed if and only if target is a back rank
+        if (!isValidPromoRank(toRow, promoPiece)) {
+            return null;
+        }
+
         int toSq = Board.xyToInternal(toCol, toRow);
         if (board.getInternalPieceAt(toSq) != CONSTANTS.EMPTY) {
             return null; // pawn push target must be empty
@@ -398,8 +438,7 @@ public final class SanResolver {
             if (toRow >= 1) {
                 int fromSq1 = Board.xyToInternal(toCol, toRow - 1);
                 if (board.getInternalPieceAt(fromSq1) == CONSTANTS.WHITE_PAWN) {
-                    int p = (toRow == 7 && promoPiece == CONSTANTS.EMPTY) ? CONSTANTS.QUEEN : promoPiece;
-                    Move m = new Move(fromSq1, toSq, p);
+                    Move m = new Move(fromSq1, toSq, promoPiece);
                     if (board.isPseudoALegal(m)) {
                         return m;
                     }
@@ -423,8 +462,7 @@ public final class SanResolver {
             if (toRow <= 6) {
                 int fromSq1 = Board.xyToInternal(toCol, toRow + 1);
                 if (board.getInternalPieceAt(fromSq1) == CONSTANTS.BLACK_PAWN) {
-                    int p = (toRow == 0 && promoPiece == CONSTANTS.EMPTY) ? CONSTANTS.QUEEN : promoPiece;
-                    Move m = new Move(fromSq1, toSq, p);
+                    Move m = new Move(fromSq1, toSq, promoPiece);
                     if (board.isPseudoALegal(m)) {
                         return m;
                     }
@@ -452,6 +490,11 @@ public final class SanResolver {
             return null; // pawns can only capture on adjacent columns
         }
 
+        // Promotion piece is allowed if and only if target is a back rank
+        if (!isValidPromoRank(toRow, promoPiece)) {
+            return null;
+        }
+
         int fromRow = (board.turn == CONSTANTS.WHITE) ? toRow - 1 : toRow + 1;
         if (fromRow < 0 || fromRow > 7) {
             return null;
@@ -475,14 +518,7 @@ public final class SanResolver {
             return null; // cannot capture own piece
         }
 
-        int p = promoPiece;
-        if ((board.turn == CONSTANTS.WHITE && toRow == 7) || (board.turn == CONSTANTS.BLACK && toRow == 0)) {
-            if (p == CONSTANTS.EMPTY) {
-                p = CONSTANTS.QUEEN;
-            }
-        }
-
-        Move m = new Move(fromSq, toSq, p);
+        Move m = new Move(fromSq, toSq, promoPiece);
         return board.isPseudoALegal(m) ? m : null;
     }
 
