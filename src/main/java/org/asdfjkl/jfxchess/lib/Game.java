@@ -48,18 +48,23 @@ public class Game {
         this.pgnHeaders.put("Result", "");
     }
 
-    private boolean containsPositionRec(long positionHash, GameNode node, int maxHalfmove) {
-        if(maxHalfmove <= node.getBoard().halfmoveClock) {
+    private boolean containsPositionRec(long positionHash, GameNode node, int currentPly, int maxHalfmove) {
+        if (node == null || currentPly > maxHalfmove) {
             return false;
         }
-        if(node.getBoard().getPositionHash() == positionHash) {
+
+        if (node.getBoard() != null && node.getBoard().getPositionHash() == positionHash) {
             return true;
-        } else {
-            for(GameNode var_i : node.getVariations()) {
-                boolean hasPosition = containsPositionRec(positionHash, var_i, maxHalfmove);
-                if(hasPosition) {
-                    return true;
-                }
+        }
+
+        // Stop descending once ply depth from root reaches maxHalfmove.
+        if (currentPly >= maxHalfmove) {
+            return false;
+        }
+
+        for (GameNode var_i : node.getVariations()) {
+            if (containsPositionRec(positionHash, var_i, currentPly + 1, maxHalfmove)) {
+                return true;
             }
         }
         return false;
@@ -67,14 +72,17 @@ public class Game {
 
     public boolean containsPosition(long positionHash, int minHalfmove, int maxHalfmove) {
         GameNode current = this.getRootNode();
-        for(int i=0;i<minHalfmove-1;i++) {
-            if(current.hasChild()) {
-                current = current.getVariation(0);
-            } else {
+        int currentPly = 0;
+
+        for (int i = 0; i < minHalfmove - 1; i++) {
+            if (!current.hasChild()) {
                 return false;
             }
+            current = current.getVariation(0);
+            currentPly++;
         }
-        return containsPositionRec(positionHash, current, maxHalfmove);
+
+        return containsPositionRec(positionHash, current, currentPly, maxHalfmove);
     }
 
     private GameNode findNodeByIdRec(int id, GameNode node) {
