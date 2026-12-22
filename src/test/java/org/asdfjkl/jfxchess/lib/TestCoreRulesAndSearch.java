@@ -895,6 +895,29 @@ public final class TestCoreRulesAndSearch {
         String blackHtml = new HtmlPrinter().printGame(blackStart);
         assertTrue(blackHtml.contains("12... e5"), "Custom FEN Black move number missing: " + blackHtml);
         assertTrue(blackHtml.contains("1/2-1/2"), "Draw result missing");
+
+        // Regression H23.6: HTML special characters in comments must be escaped across root, mainline, and variations
+        String rawComment = "<a href=\"x\">a < b & c</a>";
+        String expectedEscaped = "&lt;a href=&quot;x&quot;&gt;a &lt; b &amp; c&lt;/a&gt;";
+        String escapedPgn = "[Event \"HtmlEscape\"]\n"
+                + "[Result \"*\"]\n\n"
+                + "{ " + rawComment + " } 1. e4 { " + rawComment + " } ( 1. d4 { x > y & \"z\" } ) *\n";
+        Game escapedGame = new PgnReader().readGame(escapedPgn);
+        String escapedHtml = new HtmlPrinter().printGame(escapedGame);
+
+        assertTrue(escapedHtml.contains(expectedEscaped),
+                "Escaped comment missing in HTML: " + escapedHtml);
+        assertTrue(escapedHtml.contains("x &gt; y &amp; &quot;z&quot;"),
+                "Escaped variation comment missing in HTML: " + escapedHtml);
+        assertTrue(!escapedHtml.contains("<a href=\"x\">"),
+                "Raw anchor tag from comment must not appear in HTML: " + escapedHtml);
+        assertTrue(!escapedHtml.contains("a < b"),
+                "Raw '<' from comment must not appear in HTML: " + escapedHtml);
+        assertTrue(!escapedHtml.contains("b & c"),
+                "Raw '&' from comment must not appear in HTML: " + escapedHtml);
+        GameNode escapedE4 = escapedGame.getRootNode().getVariation(0);
+        assertTrue(escapedHtml.contains("href=\"#" + escapedE4.getId() + "\""),
+                "Move anchor href must remain intact alongside escaped comments");
     }
 
     private static void assertPerft(String fen, int depth, int expected) {
