@@ -285,40 +285,8 @@ public class SearchPattern {
                 }
             }
         }
-        if(!ignoreNameColor) {
-            if (!whiteName.isEmpty() && !(pgnGameInfo.getWhite().toLowerCase().contains(whiteName.toLowerCase()))) {
-                return false;
-            }
-            if (!blackName.isEmpty() && !(pgnGameInfo.getBlack().toLowerCase().contains(blackName.toLowerCase()))) {
-                return false;
-            }
-        } else {
-            boolean matchWhiteName = false;
-            boolean matchBlackName = false;
-            // if whiteName is not empty, it has to appear somewhere
-            if(!whiteName.isEmpty()) {
-                if(pgnGameInfo.getWhite().toLowerCase().contains(whiteName.toLowerCase())) {
-                    matchWhiteName = true;
-                }
-                if(pgnGameInfo.getBlack().toLowerCase().contains(whiteName.toLowerCase())) {
-                    matchWhiteName = true;
-                }
-            } else {
-                matchWhiteName = true;
-            }
-            if(!blackName.isEmpty()) {
-                if(pgnGameInfo.getWhite().toLowerCase().contains(blackName.toLowerCase())) {
-                    matchBlackName = true;
-                }
-                if(pgnGameInfo.getBlack().toLowerCase().contains(blackName.toLowerCase())) {
-                    matchBlackName = true;
-                }
-            } else {
-                matchBlackName = true;
-            }
-            if(!matchWhiteName || !matchBlackName) {
-                return false;
-            }
+        if (!matchesPlayerNames(pgnGameInfo)) {
+            return false;
         }
         if(!resultBlackWins && pgnGameInfo.getResult().equals("0-1")) {
             return false;
@@ -390,6 +358,48 @@ public class SearchPattern {
             }
         }
         return true;
+    }
+
+    // Match player filters against distinct sides when ignoring colors,
+    // e.g. White="Carlsen" + Black="Carl" must not both match "Carlsen".
+    private boolean matchesPlayerNames(GameInfo pgnGameInfo) {
+        boolean hasWhiteFilter = whiteName != null && !whiteName.isEmpty();
+        boolean hasBlackFilter = blackName != null && !blackName.isEmpty();
+        if (!hasWhiteFilter && !hasBlackFilter) {
+            return true;
+        }
+
+        if (!ignoreNameColor) {
+            if (hasWhiteFilter && !lowerOrEmpty(pgnGameInfo.getWhite()).contains(whiteName.toLowerCase())) {
+                return false;
+            }
+            if (hasBlackFilter && !lowerOrEmpty(pgnGameInfo.getBlack()).contains(blackName.toLowerCase())) {
+                return false;
+            }
+            return true;
+        }
+
+        String gameWhite = lowerOrEmpty(pgnGameInfo.getWhite());
+        String gameBlack = lowerOrEmpty(pgnGameInfo.getBlack());
+
+        if (hasWhiteFilter && hasBlackFilter) {
+            String whiteFilter = whiteName.toLowerCase();
+            String blackFilter = blackName.toLowerCase();
+            if (gameWhite.contains(whiteFilter) && gameBlack.contains(blackFilter)) {
+                return true;
+            }
+            return gameBlack.contains(whiteFilter) && gameWhite.contains(blackFilter);
+        }
+
+        String singleFilter = (hasWhiteFilter ? whiteName : blackName).toLowerCase();
+        return gameWhite.contains(singleFilter) || gameBlack.contains(singleFilter);
+    }
+
+    private static String lowerOrEmpty(String value) {
+        if (value == null) {
+            return "";
+        }
+        return value.toLowerCase();
     }
 
     public boolean matchesBoard(Board candidate) {

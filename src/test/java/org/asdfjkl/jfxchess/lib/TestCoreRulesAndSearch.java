@@ -507,6 +507,59 @@ public final class TestCoreRulesAndSearch {
         assertTrue(!colorIgnored.matchesHeader(g3), "Ignored color rejects unrelated players");
         assertTrue(!colorStrict.isIgnoreNameColor(), "makeCopy must keep original independent");
 
+        // Regression M17.1: ignoreNameColor with two filters must pair distinct sides
+        GameInfo carlsenVsSmith = makeGameInfo("Carlsen", "Smith", "Open", "Oslo",
+                "2024.01.01", "2830", "2200", "1-0");
+        GameInfo smithVsCarlsen = makeGameInfo("Smith", "Carlsen", "Open", "Oslo",
+                "2024.01.01", "2200", "2830", "0-1");
+        GameInfo carlsenVsCarlson = makeGameInfo("Carlsen", "Carlson", "Open", "Oslo",
+                "2024.01.01", "2830", "2400", "1-0");
+
+        SearchPattern overlappingSubstrings = new SearchPattern();
+        overlappingSubstrings.setWhiteName("Carlsen");
+        overlappingSubstrings.setBlackName("Carl");
+        overlappingSubstrings.setIgnoreNameColor(true);
+        assertTrue(!overlappingSubstrings.matchesHeader(carlsenVsSmith),
+                "Carlsen vs Smith must not match white='Carlsen', black='Carl' with ignoreNameColor=true");
+        assertTrue(!overlappingSubstrings.matchesHeader(smithVsCarlsen),
+                "Smith vs Carlsen must not match white='Carlsen', black='Carl' with ignoreNameColor=true");
+        assertTrue(overlappingSubstrings.matchesHeader(carlsenVsCarlson),
+                "Carlsen vs Carlson must match distinct sides with ignoreNameColor=true");
+
+        SearchPattern swappedPairing = new SearchPattern();
+        swappedPairing.setWhiteName("Carlsen");
+        swappedPairing.setBlackName("Smith");
+        swappedPairing.setIgnoreNameColor(true);
+        assertTrue(swappedPairing.matchesHeader(smithVsCarlsen),
+                "Smith vs Carlsen must match white='Carlsen', black='Smith' with ignoreNameColor=true");
+        assertTrue(swappedPairing.matchesHeader(carlsenVsSmith),
+                "Carlsen vs Smith must match white='Carlsen', black='Smith' with ignoreNameColor=true");
+
+        SearchPattern singleWhiteOnly = new SearchPattern();
+        singleWhiteOnly.setWhiteName("Carlsen");
+        singleWhiteOnly.setIgnoreNameColor(true);
+        assertTrue(singleWhiteOnly.matchesHeader(carlsenVsSmith),
+                "Single white filter with ignoreNameColor matches White side");
+        assertTrue(singleWhiteOnly.matchesHeader(smithVsCarlsen),
+                "Single white filter with ignoreNameColor matches Black side");
+        assertTrue(!singleWhiteOnly.matchesHeader(g3),
+                "Single white filter with ignoreNameColor rejects non-matching players");
+
+        SearchPattern singleBlackOnly = new SearchPattern();
+        singleBlackOnly.setBlackName("Carlsen");
+        singleBlackOnly.setIgnoreNameColor(true);
+        assertTrue(singleBlackOnly.matchesHeader(carlsenVsSmith),
+                "Single black filter with ignoreNameColor matches White side");
+        assertTrue(singleBlackOnly.matchesHeader(smithVsCarlsen),
+                "Single black filter with ignoreNameColor matches Black side");
+        assertTrue(!singleBlackOnly.matchesHeader(g3),
+                "Single black filter with ignoreNameColor rejects non-matching players");
+
+        SearchPattern emptyNamesIgnored = new SearchPattern();
+        emptyNamesIgnored.setIgnoreNameColor(true);
+        assertTrue(emptyNamesIgnored.matchesHeader(carlsenVsSmith),
+                "Empty player filters with ignoreNameColor must match");
+
         // 4. Site & Event case-insensitive filtering
         SearchPattern siteEvent = new SearchPattern();
         siteEvent.setEvent("linares");
