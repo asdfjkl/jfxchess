@@ -801,10 +801,16 @@ public class Board {
         } else {
             if(this.lastMoveWasNull) {
                 this.turn = !this.turn;
+
+                // Black null move incremented fullmoveNumber in apply(); revert it
+                if (this.turn == CONSTANTS.BLACK) {
+                    this.fullmoveNumber--;
+                }
+
                 this.enPassentTarget = this.prevEnPassentTarget;
                 this.prevEnPassentTarget = 0;
                 this.lastMoveWasNull = false;
-                this.undoAvailable = true;
+                this.undoAvailable = false;
             } else {
                 for(int i=0;i<120;i++) {
                     this.board[i] = this.oldBoard[i];

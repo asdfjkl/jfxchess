@@ -258,6 +258,12 @@ public final class TestCoreRulesAndSearch {
         assertApplyUndoRoundTrip("r3k2r/1P6/8/8/8/8/8/4K3 w kq - 0 1", "b7a8r",
                 "R3k2r/8/8/8/8/8/8/4K3 b k - 0 1");
 
+        // Null move apply/undo must restore fullmoveNumber, EP square, and clear undoAvailable
+        assertNullUndoRoundTrip("4k3/8/8/8/4P3/8/8/4K3 b - e3 0 5",
+                "4k3/8/8/8/4P3/8/8/4K3 w - - 0 6", 5);
+        assertNullUndoRoundTrip("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 5",
+                "4k3/8/8/3pP3/8/8/8/4K3 b - - 0 5", 5);
+
         // 3. Malformed FEN rejection (must throw IllegalArgumentException, never crash with NPE/AIOOBE)
         String[] badFens = {
             "",
@@ -530,6 +536,32 @@ public final class TestCoreRulesAndSearch {
         board.undo();
         assertEquals(beforeFen, board.fen(), "FEN after undo(" + uciMove + ")");
         assertEquals(zobristBefore, board.getZobrist(), "Zobrist after undo(" + uciMove + ")");
+    }
+
+    private static void assertNullUndoRoundTrip(String beforeFen,
+                                                String expectedAfterFen,
+                                                int expectedFullmove) {
+        Board board = new Board(beforeFen);
+        long zobristBefore = board.getZobrist();
+
+        board.apply(new Move());
+        assertEquals(expectedAfterFen, board.fen(), "FEN after apply(null)");
+        assertTrue(board.isUndoAvailable(), "undoAvailable must be true after apply(null)");
+
+        board.undo();
+        assertEquals(beforeFen, board.fen(), "FEN after undo(null)");
+        assertEquals(expectedFullmove, board.fullmoveNumber, "fullmoveNumber after undo(null)");
+        assertEquals(zobristBefore, board.getZobrist(), "Zobrist after undo(null)");
+        assertTrue(!board.isUndoAvailable(), "undoAvailable must be false after undo(null)");
+
+        // Second consecutive undo must fail because undoAvailable was cleared
+        boolean threw = false;
+        try {
+            board.undo();
+        } catch (IllegalArgumentException expected) {
+            threw = true;
+        }
+        assertTrue(threw, "Second undo() after null-move undo must throw");
     }
 
     private static GameInfo makeGameInfo(String white,
