@@ -3958,6 +3958,11 @@ public class TestCases {
             // 6. Verify replaceGame() clears storedLineCode for position search
             verifyStoredLineReset(scidFile);
 
+            // 7. Verify nested ply-1 variation stack, >520-ply late variation, and >64 depth overflow
+            verifyVarStackScan();
+            verifyLongGameVarScan();
+            verifyVarOverflowScan();
+
             System.out.println("testing SCID5 search ... pass");
         } catch (IOException e) {
             throw new RuntimeException(e);
@@ -4073,6 +4078,215 @@ public class TestCases {
             }
         }
         return false;
+    }
+
+    private static Scid5EncodeResult encodePgnStreamToSg5(String pgn) throws IOException {
+        Scid5MoveEncoder.Scid5StreamEncoder encoder = new Scid5MoveEncoder.Scid5StreamEncoder();
+        encoder.reset();
+        PgnReader reader = new PgnReader();
+        try (PgnByteLexer lexer = new PgnByteLexer(pgn.getBytes(StandardCharsets.UTF_8))) {
+            if (!reader.scanGame(lexer, encoder)) {
+                throw new RuntimeException("Failed to stream-encode PGN game");
+            }
+        }
+        return encoder.getResult();
+    }
+
+    private void verifyVarStackScan() throws IOException {
+        final String pgn = "[Event \"Nested Var Test\"]\n"
+                + "[White \"VarW\"]\n"
+                + "[Black \"VarB\"]\n"
+                + "[Result \"*\"]\n\n"
+                + "1. e4 e5 (1... c5 (1... e6) 2. Nf3) 2. Nf3 *\n";
+
+        Scid5EncodeResult enc = encodePgnStreamToSg5(pgn);
+
+        SearchPattern patE6 = buildExactPosPattern(playMoves("1. e4 e6"));
+        SearchPattern patC5Nf3 = buildExactPosPattern(playMoves("1. e4 c5 2. Nf3"));
+        SearchPattern patE5Nf3 = buildExactPosPattern(playMoves("1. e4 e5 2. Nf3"));
+        SearchPattern patE6Nf3 = buildExactPosPattern(playMoves("1. e4 e6 2. Nf3"));
+
+        // Direct scanner verification on nested ply-1 variation stream.
+        if (!new Scid5FastSearchScanner(patE6).scan(enc.data, 0, enc.dataSize)) {
+            throw new RuntimeException("Nested ply-1 variation 1... e6 was not matched");
+        }
+        if (!new Scid5FastSearchScanner(patC5Nf3).scan(enc.data, 0, enc.dataSize)) {
+            throw new RuntimeException("Outer variation 1... c5 2. Nf3 was not matched");
+        }
+        if (!new Scid5FastSearchScanner(patE5Nf3).scan(enc.data, 0, enc.dataSize)) {
+            throw new RuntimeException("Mainline 1... e5 2. Nf3 was not matched");
+        }
+        if (new Scid5FastSearchScanner(patE6Nf3).scan(enc.data, 0, enc.dataSize)) {
+            throw new RuntimeException("Non-existent line 1... e6 2. Nf3 falsely matched");
+        }
+
+        // Verify SKIP_HISTORY fallback re-scans cleanly on first '('.
+        Scid5FastSearchScanner fallbackScanner = new Scid5FastSearchScanner(patE6);
+        if (!fallbackScanner.scan(enc.data, 0, enc.dataSize, Scid5FastSearchScanner.VariationMode.SKIP_HISTORY)) {
+            throw new RuntimeException("SKIP_HISTORY fallback failed to match nested 1... e6");
+        }
+
+        // Verify through full SCID5 database import and search.
+        Path tempDir = Files.createTempDirectory("scid5_nested_var_");
+        Path pgnPath = tempDir.resolve("nested.pgn");
+        Path si5Path = tempDir.resolve("nested.si5");
+        Scid5ChessDatabase db = new Scid5ChessDatabase();
+        try {
+            Files.writeString(pgnPath, pgn, StandardCharsets.UTF_8);
+            db.createNew(si5Path.toString());
+            db.importPgn(pgnPath, null);
+            db.close();
+
+            db = new Scid5ChessDatabase();
+            db.open(si5Path.toString());
+            db.scanGames();
+
+            db.search(patE6);
+            if (db.getSearchResults().size() != 1) {
+                throw new RuntimeException("SCID5 DB search expected 1 hit for 1... e6, got: "
+                        + db.getSearchResults().size());
+            }
+
+            db.search(patE5Nf3);
+            if (db.getSearchResults().size() != 1) {
+                throw new RuntimeException("SCID5 DB search expected 1 hit for 1... e5 2. Nf3, got: "
+                        + db.getSearchResults().size());
+            }
+        } finally {
+            closeQuietly(db);
+            deleteDirQuietly(tempDir);
+        }
+    }
+
+    private void verifyLongGameVarScan() throws IOException {
+        final int longGameCycles = 130;
+
+        StringBuilder moves = new StringBuilder();
+        moves.append("1. e4 e5 ");
+        int moveNum = 2;
+        for (int i = 0; i < longGameCycles; i++) {
+            moves.append(moveNum++).append(". Nf3 Nf6 ");
+            moves.append(moveNum++).append(". Ng1 Ng8 ");
+        }
+        // Ply 523+ with late nested variation (well past the old 512-ply posHistory cap).
+        moves.append(moveNum).append(". Nc3 Nf6 (")
+                .append(moveNum).append("... Nc6 (")
+                .append(moveNum).append("... Nh6) ")
+                .append(moveNum + 1).append(". Nf3) ")
+                .append(moveNum + 1).append(". Nf3 *\n");
+
+        String pgn = "[Event \"Long Game Var Test\"]\n"
+                + "[White \"LongW\"]\n"
+                + "[Black \"LongB\"]\n"
+                + "[Result \"*\"]\n\n"
+                + moves;
+
+        SearchPattern patLateNh6 = buildExactPosPattern(playMoves("1. e4 e5 2. Nc3 Nh6"));
+        SearchPattern patLateNc6Nf3 = buildExactPosPattern(playMoves("1. e4 e5 2. Nc3 Nc6 3. Nf3"));
+        SearchPattern patLateNf6Nf3 = buildExactPosPattern(playMoves("1. e4 e5 2. Nc3 Nf6 3. Nf3"));
+        SearchPattern patMissing = buildExactPosPattern(playMoves("1. e4 e5 2. Nc3 Nh6 3. Nf3"));
+
+        Path tempDir = Files.createTempDirectory("scid5_long_var_");
+        Path pgnPath = tempDir.resolve("long.pgn");
+        Path si5Path = tempDir.resolve("long.si5");
+        Scid5ChessDatabase db = new Scid5ChessDatabase();
+        try {
+            Files.writeString(pgnPath, pgn, StandardCharsets.UTF_8);
+            db.createNew(si5Path.toString());
+            db.importPgn(pgnPath, null);
+            db.close();
+
+            db = new Scid5ChessDatabase();
+            db.open(si5Path.toString());
+            db.scanGames();
+
+            db.search(patLateNh6);
+            if (db.getSearchResults().size() != 1) {
+                throw new RuntimeException("Long game (>520 plies) missed late nested variation 262... Nh6");
+            }
+
+            db.search(patLateNc6Nf3);
+            if (db.getSearchResults().size() != 1) {
+                throw new RuntimeException("Long game (>520 plies) missed late variation 262... Nc6 263. Nf3");
+            }
+
+            db.search(patLateNf6Nf3);
+            if (db.getSearchResults().size() != 1) {
+                throw new RuntimeException("Long game (>520 plies) missed mainline 262... Nf6 263. Nf3");
+            }
+
+            db.search(patMissing);
+            if (!db.getSearchResults().isEmpty()) {
+                throw new RuntimeException("Long game (>520 plies) falsely matched non-existent Nh6+Nf3 line");
+            }
+        } finally {
+            closeQuietly(db);
+            deleteDirQuietly(tempDir);
+        }
+    }
+
+    private void verifyVarOverflowScan() {
+        final int overflowNesting = 66;
+        final int tokenNag = 0x0B;
+        final int tokenVarStart = 0x0D;
+        final int tokenVarEnd = 0x0E;
+        final int tokenEndGame = 0x0F;
+        final int nagValueSameAsVarEnd = 0x0E;
+
+        ByteArrayOutputStream blob = new ByteArrayOutputStream();
+        blob.write(0x00); // End of extra tags
+        blob.write(0x00); // Standard start board flags
+
+        ScidPosition pos = new ScidPosition();
+        pos.stdStart();
+        List<Integer> hp = new ArrayList<>();
+        int[] hpMask = new int[]{0xFFFF};
+        int[] flags = new int[]{0};
+
+        // Mainline prefix: 1. e4 e5 2. Nf3
+        Scid5MoveEncoder.encodeMove(new Move("e2e4"), pos, blob, hp, hpMask, flags, true);
+        Scid5MoveEncoder.encodeMove(new Move("e7e5"), pos, blob, hp, hpMask, flags, true);
+        ScidPosition posAfterE5 = pos.copy();
+        Scid5MoveEncoder.encodeMove(new Move("g1f3"), pos, blob, hp, hpMask, flags, true);
+
+        // Nest 66 variations (> MAX_VAR_DEPTH=64) with 2-byte diagonal Queen moves (Qh5).
+        ScidPosition lastQh5Pos = null;
+        for (int i = 0; i < overflowNesting; i++) {
+            blob.write(tokenVarStart);
+            ScidPosition varPos = posAfterE5.copy();
+            Scid5MoveEncoder.encodeMove(new Move("d1h5"), varPos, blob, hp, hpMask, flags, false);
+            lastQh5Pos = varPos;
+        }
+
+        // Inside depth 66 (varOverflow > 0): emit NAG $14 (0x0E payload) and another 2-byte diagonal Queen move.
+        blob.write(tokenNag);
+        blob.write(nagValueSameAsVarEnd);
+        Scid5MoveEncoder.encodeMove(new Move("g7g6"), lastQh5Pos, blob, hp, hpMask, flags, false);
+        Scid5MoveEncoder.encodeMove(new Move("h5e5"), lastQh5Pos, blob, hp, hpMask, flags, false);
+
+        for (int i = 0; i < overflowNesting; i++) {
+            blob.write(tokenVarEnd);
+        }
+
+        // Mainline continuation after unwinding all 66 variations: 2... Nc6
+        Scid5MoveEncoder.encodeMove(new Move("b8c6"), pos, blob, hp, hpMask, flags, true);
+        blob.write(tokenEndGame);
+
+        byte[] data = blob.toByteArray();
+
+        SearchPattern patMainNc6 = buildExactPosPattern(playMoves("1. e4 e5 2. Nf3 Nc6"));
+        SearchPattern patQh5 = buildExactPosPattern(playMoves("1. e4 e5 2. Qh5"));
+        SearchPattern patOverflowQxe5 = buildExactPosPattern(playMoves("1. e4 e5 2. Qh5 g6 3. Qxe5+"));
+
+        if (!new Scid5FastSearchScanner(patMainNc6).scan(data, 0, data.length)) {
+            throw new RuntimeException("Overflow variation (>64) corrupted state before mainline 2... Nc6");
+        }
+        if (!new Scid5FastSearchScanner(patQh5).scan(data, 0, data.length)) {
+            throw new RuntimeException("Variation within MAX_VAR_DEPTH (2. Qh5) was not matched");
+        }
+        if (new Scid5FastSearchScanner(patOverflowQxe5).scan(data, 0, data.length)) {
+            throw new RuntimeException("Overflowed depth-66 move 3. Qxe5+ should be skipped cleanly");
+        }
     }
 
     public void gameTreeVariationManipulationTest() {

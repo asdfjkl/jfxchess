@@ -1,5 +1,5 @@
 /* JFXChess - A Chess Graphical User Interface
- * Copyright (C) 2026 Dominik Klein
+ * Copyright (C) 2020-2026 Dominik Klein
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -67,9 +67,18 @@ public class Scid5FastSearchScanner {
         CONSTANTS.WHITE_PAWN    // 6 = PAWN (0x01)
     };
 
+    private static final int MAX_VAR_DEPTH = 64;
+    private static final int TOKEN_NAG = 11;
+    private static final int TOKEN_VAR_START = 13;
+    private static final int TOKEN_VAR_END = 14;
+    private static final int TOKEN_END_GAME = 0x0F;
+
     private final ScidPosition scidPos = new ScidPosition();
-    private final ScidPosition[] posHistory = new ScidPosition[512];
-    private final int[] varStack = new int[64];
+    private final ScidPosition prevPos = new ScidPosition();
+    private final ScidPosition[] savedCurPos = new ScidPosition[MAX_VAR_DEPTH];
+    private final ScidPosition[] savedPrevPos = new ScidPosition[MAX_VAR_DEPTH];
+    private int varDepth = 0;
+    private int varOverflow = 0;
     private byte[] buffer = new byte[65536];
 
     public Scid5FastSearchScanner(SearchPattern pattern) {
@@ -118,8 +127,9 @@ public class Scid5FastSearchScanner {
         this.targetBlackPieces = bCount;
         this.canCheckHomePawns = !disableHomePawn;
 
-        for (int i = 0; i < posHistory.length; i++) {
-            posHistory[i] = new ScidPosition();
+        for (int i = 0; i < MAX_VAR_DEPTH; i++) {
+            savedCurPos[i] = new ScidPosition();
+            savedPrevPos[i] = new ScidPosition();
         }
     }
 
@@ -242,21 +252,61 @@ public class Scid5FastSearchScanner {
             return true;
         }
 
-        int ply = 0;
-        if (trackHistory) {
-            posHistory[ply++].copyFrom(scidPos);
-        }
-        int varDepth = 0;
+        prevPos.copyFrom(scidPos);
+        varDepth = 0;
+        varOverflow = 0;
 
         // 3. Move stream
         while (pos < end) {
             int b = sg5[pos++] & 0xFF;
-            if (b == 0x0F) {
+            if (b == TOKEN_END_GAME) {
                 break;
             }
 
             int pieceNum = (b >> 4) & 0x0F;
             int moveCode = b & 0x0F;
+
+            // Handle control tokens before move skipping so NAG bytes (which may
+            // equal 0x0D/0x0E/0x0F) and nested '(' / ')' stay aligned on overflow.
+            if (pieceNum == 0 && moveCode >= TOKEN_NAG) {
+                if (moveCode == TOKEN_NAG) {
+                    pos++; // skip NAG byte
+                } else if (moveCode == TOKEN_VAR_START) {
+                    // Fallback if .si5 variationRating was stale/0 on a game with variations.
+                    if (!trackHistory) {
+                        return scan(sg5, offset, dataSize, VariationMode.TRACK_HISTORY);
+                    }
+                    // Save current and parent positions, then rewind one ply to branch parent.
+                    if (varDepth < MAX_VAR_DEPTH) {
+                        savedCurPos[varDepth].copyFrom(scidPos);
+                        savedPrevPos[varDepth].copyFrom(prevPos);
+                        varDepth++;
+                        scidPos.copyFrom(prevPos);
+                    } else {
+                        varOverflow++;
+                    }
+                } else if (moveCode == TOKEN_VAR_END) {
+                    if (varOverflow > 0) {
+                        varOverflow--;
+                    } else if (varDepth > 0) {
+                        varDepth--;
+                        scidPos.copyFrom(savedCurPos[varDepth]);
+                        prevPos.copyFrom(savedPrevPos[varDepth]);
+                    }
+                }
+                continue;
+            }
+
+            // Skip moves nested deeper than MAX_VAR_DEPTH. Second bytes of 2-byte
+            // Queen diagonal moves lie in 0x40..0x7F (pieceNum 4..7), so they never
+            // collide with 0x0B..0x0F control tokens and are skipped cleanly here too.
+            if (varOverflow > 0) {
+                continue;
+            }
+
+            if (trackHistory) {
+                prevPos.copyFrom(scidPos);
+            }
 
             int from = -1;
             int to = -1;
@@ -280,31 +330,6 @@ public class Scid5FastSearchScanner {
                     from = scidPos.list[scidPos.toMove][0];
                     to = (scidPos.toMove == ScidPosition.WHITE) ? 6 : 62;
                     scidPos.doMove(from, to, ScidPosition.EMPTY, true, false);
-                } else if (moveCode == 11) {
-                    pos++; // skip NAG byte
-                    continue;
-                } else if (moveCode == 12) {
-                    continue; // comment
-                } else if (moveCode == 13) {
-                    // Fallback if .si5 variationRating was stale/0 on a game with variations.
-                    if (!trackHistory) {
-                        return scan(sg5, offset, dataSize, VariationMode.TRACK_HISTORY);
-                    }
-                    // Start Variation '('
-                    if (varDepth < varStack.length) {
-                        varStack[varDepth++] = ply;
-                    }
-                    if (ply >= 2) {
-                        scidPos.copyFrom(posHistory[ply - 2]);
-                    }
-                    continue;
-                } else if (moveCode == 14) {
-                    // End Variation ')'
-                    if (varDepth > 0) {
-                        ply = varStack[--varDepth];
-                        scidPos.copyFrom(posHistory[ply - 1]);
-                    }
-                    continue;
                 }
             } else {
                 from = scidPos.list[scidPos.toMove][pieceNum];
@@ -350,8 +375,8 @@ public class Scid5FastSearchScanner {
                 return true;
             }
 
-            // Mid-game pruning:
-            if (checkHomePawns && varDepth == 0) {
+            // Mid-game pruning (only safe on variation-free mainlines):
+            if (!trackHistory && checkHomePawns && varDepth == 0) {
                 if (from >= 8 && from <= 15) {
                     curWhiteHomePawns &= ~(1 << (from - 8));
                     if ((curWhiteHomePawns & targetWhiteHomePawns) != targetWhiteHomePawns) {
@@ -374,15 +399,11 @@ public class Scid5FastSearchScanner {
                 }
             }
 
-            if (!hasWildcards && varDepth == 0) {
+            if (!trackHistory && !hasWildcards && varDepth == 0) {
                 if (scidPos.count[ScidPosition.WHITE] < targetWhitePieces ||
                     scidPos.count[ScidPosition.BLACK] < targetBlackPieces) {
                     break; // Insufficient material to reach target!
                 }
-            }
-
-            if (trackHistory && ply < posHistory.length) {
-                posHistory[ply++].copyFrom(scidPos);
             }
         }
 
