@@ -20,7 +20,6 @@ package org.asdfjkl.jfxchess.gui;
 
 import org.asdfjkl.jfxchess.lib.PlayerReport;
 import org.asdfjkl.jfxchess.lib.PlayerSide;
-import org.openpdf.text.Chunk;
 import org.openpdf.text.Document;
 import org.openpdf.text.DocumentException;
 import org.openpdf.text.Element;
@@ -32,6 +31,7 @@ import org.openpdf.text.Phrase;
 import org.openpdf.text.Rectangle;
 import org.openpdf.text.pdf.BaseFont;
 import org.openpdf.text.pdf.ColumnText;
+import org.openpdf.text.pdf.FontSelector;
 import org.openpdf.text.pdf.PdfContentByte;
 import org.openpdf.text.pdf.PdfPCell;
 import org.openpdf.text.pdf.PdfPTable;
@@ -45,7 +45,10 @@ import java.io.InputStream;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -58,8 +61,97 @@ public final class ReportPdfExporter {
     private static final String FONT_BOLD_RES = "/fonts/LiberationSans-Bold.ttf";
     private static final float PAGE_MARGIN = 36f;
     private static final float PAGE_BOTTOM_MARGIN = 44f;
+    private static final float LEADING_FACTOR = 1.5f;
+    private static final float OPENINGS_SPACING_AFTER = 8f;
+    private static final float SIZE_TITLE = 17f;
+    private static final float SIZE_SECTION = 11.5f;
+    private static final float SIZE_BODY = 9.5f;
+    private static final float SIZE_SMALL = 8.2f;
+    private static final float SIZE_MUTED = 8.8f;
     private static final int MAX_EXPORT_OPENINGS = 12;
     private static final int MAX_FIRST_MOVES = 5;
+
+    private static final String NO_OPENING_DATA = "No opening data recorded.";
+    private static final String TTC_EXTENSION = ".ttc";
+    private static final String TTC_INDEX_SUFFIX = ",0";
+    private static final String ENV_WINDIR = "WINDIR";
+    private static final String DEFAULT_WINDIR = "C:\\Windows";
+    private static final String WIN_FONTS_SUBDIR = "Fonts";
+    private static final String OS_NAME_PROP = "os.name";
+    private static final String OS_WIN = "win";
+    private static final String OS_MAC = "mac";
+
+    // Grouped by logical family so only the first loadable face per family is added.
+    private static final String[][] WIN_REGULAR_FAMILIES = {
+            {"segoeui.ttf"},
+            {"arial.ttf"},
+            {"YuGothR.ttc", "YuGothM.ttc"},
+            {"msyh.ttc"},
+            {"malgun.ttf"},
+            {"Nirmala.ttf", "Nirmala.ttc"}
+    };
+    private static final String[][] WIN_BOLD_FAMILIES = {
+            {"segoeuib.ttf", "segoeui.ttf"},
+            {"arialbd.ttf", "arial.ttf"},
+            {"YuGothB.ttc", "YuGothR.ttc", "YuGothM.ttc"},
+            {"msyhbd.ttc", "msyh.ttc"},
+            {"malgunbd.ttf", "malgun.ttf"},
+            {"NirmalaB.ttf", "Nirmala.ttc", "Nirmala.ttf"}
+    };
+    private static final String[][] MAC_REGULAR_FAMILIES = {
+            {"/Library/Fonts/Arial Unicode.ttf", "/System/Library/Fonts/Supplemental/Arial Unicode.ttf"},
+            {"/System/Library/Fonts/PingFang.ttc"},
+            {"/System/Library/Fonts/Hiragino Sans GB.ttc", "/System/Library/Fonts/\u30D2\u30E9\u30AE\u30CE\u89D2\u30B4\u30B7\u30C3\u30AF W3.ttc"},
+            {"/System/Library/Fonts/AppleSDGothicNeo.ttc"},
+            {"/System/Library/Fonts/GeezaPro.ttc"}
+    };
+    private static final String[][] MAC_BOLD_FAMILIES = {
+            {"/Library/Fonts/Arial Unicode.ttf", "/System/Library/Fonts/Supplemental/Arial Unicode.ttf"},
+            {"/System/Library/Fonts/PingFang.ttc"},
+            {"/System/Library/Fonts/Hiragino Sans GB.ttc", "/System/Library/Fonts/\u30D2\u30E9\u30AE\u30CE\u89D2\u30B4\u30B7\u30C3\u30AF W6.ttc", "/System/Library/Fonts/\u30D2\u30E9\u30AE\u30CE\u89D2\u30B4\u30B7\u30C3\u30AF W3.ttc"},
+            {"/System/Library/Fonts/AppleSDGothicNeo.ttc"},
+            {"/System/Library/Fonts/GeezaPro.ttc"}
+    };
+    private static final String[][] LINUX_REGULAR_FAMILIES = {
+            {"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                    "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+                    "/usr/share/fonts/TTF/DejaVuSans.ttf",
+                    "/usr/share/fonts/dejavu/DejaVuSans.ttf"},
+            {"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+                    "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+                    "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+                    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+                    "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf"},
+            {"/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
+                    "/usr/share/fonts/noto/NotoSansArabic-Regular.ttf",
+                    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"}
+    };
+    private static final String[][] LINUX_BOLD_FAMILIES = {
+            {"/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                    "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf",
+                    "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+                    "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
+                    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                    "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+                    "/usr/share/fonts/TTF/DejaVuSans.ttf"},
+            {"/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+                    "/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc",
+                    "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Bold.ttc",
+                    "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc",
+                    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+                    "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+                    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+                    "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf"},
+            {"/usr/share/fonts/truetype/noto/NotoSansArabic-Bold.ttf",
+                    "/usr/share/fonts/noto/NotoSansArabic-Bold.ttf",
+                    "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
+                    "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf"}
+    };
+
+    private static final Object FONT_LOCK = new Object();
+    private static volatile FontPack cachedFonts;
 
     private static final Color COLOR_ACCENT = new Color(31, 78, 121);
     private static final Color COLOR_TEXT = new Color(36, 41, 47);
@@ -68,23 +160,48 @@ public final class ReportPdfExporter {
     private static final Color COLOR_ALT_ROW = new Color(247, 249, 252);
     private static final Color COLOR_BORDER = new Color(208, 215, 222);
 
-    private static final class FontPack {
-        final Font title;
-        final Font section;
-        final Font body;
-        final Font bodyBold;
-        final Font small;
-        final Font muted;
-        final Font headerCell;
+    private enum FontWeight {
+        REGULAR,
+        BOLD
+    }
 
-        FontPack(BaseFont regular, BaseFont bold) {
-            this.title = new Font(bold, 17f, Font.NORMAL, COLOR_ACCENT);
-            this.section = new Font(bold, 11.5f, Font.NORMAL, COLOR_ACCENT);
-            this.body = new Font(regular, 9.5f, Font.NORMAL, COLOR_TEXT);
-            this.bodyBold = new Font(bold, 9.5f, Font.NORMAL, COLOR_TEXT);
-            this.small = new Font(regular, 8.2f, Font.NORMAL, COLOR_MUTED);
-            this.muted = new Font(regular, 8.8f, Font.NORMAL, COLOR_MUTED);
-            this.headerCell = new Font(bold, 8.8f, Font.NORMAL, COLOR_ACCENT);
+    // Immutable FontSelector + explicit leading so FontSelector.process() matches font size.
+    private static final class StyledFont {
+        final FontSelector selector;
+        final float leading;
+
+        StyledFont(BaseFont primary, List<BaseFont> fallbacks, float size, Color color) {
+            this.selector = new FontSelector();
+            this.selector.addFont(new Font(primary, size, Font.NORMAL, color));
+            for (BaseFont fallback : fallbacks) {
+                this.selector.addFont(new Font(fallback, size, Font.NORMAL, color));
+            }
+            this.selector.setDefaultSize(size);
+            this.selector.setDefaultColor(color);
+            this.leading = size * LEADING_FACTOR;
+        }
+    }
+
+    private static final class FontPack {
+        final StyledFont title;
+        final StyledFont section;
+        final StyledFont body;
+        final StyledFont bodyBold;
+        final StyledFont small;
+        final StyledFont muted;
+        final StyledFont headerCell;
+
+        FontPack(BaseFont regular,
+                 BaseFont bold,
+                 List<BaseFont> regularFallbacks,
+                 List<BaseFont> boldFallbacks) {
+            this.title = new StyledFont(bold, boldFallbacks, SIZE_TITLE, COLOR_ACCENT);
+            this.section = new StyledFont(bold, boldFallbacks, SIZE_SECTION, COLOR_ACCENT);
+            this.body = new StyledFont(regular, regularFallbacks, SIZE_BODY, COLOR_TEXT);
+            this.bodyBold = new StyledFont(bold, boldFallbacks, SIZE_BODY, COLOR_TEXT);
+            this.small = new StyledFont(regular, regularFallbacks, SIZE_SMALL, COLOR_MUTED);
+            this.muted = new StyledFont(regular, regularFallbacks, SIZE_MUTED, COLOR_MUTED);
+            this.headerCell = new StyledFont(bold, boldFallbacks, SIZE_MUTED, COLOR_ACCENT);
         }
     }
 
@@ -109,7 +226,7 @@ public final class ReportPdfExporter {
             Files.createDirectories(parent);
         }
 
-        FontPack fonts = loadFonts();
+        FontPack fonts = getFonts();
         Path tmp = Files.createTempFile(parent, ".jfxchess-pdf-", ".tmp");
         boolean moved = false;
 
@@ -142,22 +259,22 @@ public final class ReportPdfExporter {
         String fullTitle = r.getTitle().isEmpty()
                 ? r.getPlayerName()
                 : (r.getTitle() + " " + r.getPlayerName());
-        Paragraph title = new Paragraph(fullTitle + " — Player Report", f.title);
+        Paragraph title = makeParagraph(fullTitle + " — Player Report", f.title);
         title.setSpacingAfter(4f);
         doc.add(title);
 
-        Paragraph sub = new Paragraph(buildIdentityLine(r), f.muted);
+        Paragraph sub = makeParagraph(buildIdentityLine(r), f.muted);
         sub.setSpacingAfter(2f);
         doc.add(sub);
 
         if (r.getAliases().size() > 1) {
-            Paragraph aliases = new Paragraph(
+            Paragraph aliases = makeParagraph(
                     "Merged aliases: " + String.join(" · ", r.getAliases()), f.small);
             aliases.setSpacingAfter(2f);
             doc.add(aliases);
         }
 
-        Paragraph prov = new Paragraph(
+        Paragraph prov = makeParagraph(
                 "Source: " + orDash(r.getSourceDbName()) + "   |   Generated: " + orDash(r.getGeneratedAt()),
                 f.small);
         prov.setSpacingAfter(10f);
@@ -284,7 +401,7 @@ public final class ReportPdfExporter {
             }
         }
         double pct = ((w + 0.5 * d) / list.size()) * 100.0;
-        Paragraph p = new Paragraph(String.format(Locale.ROOT,
+        Paragraph p = makeParagraph(String.format(Locale.ROOT,
                 "%s   |   %.1f%% (%dW · %dD · %dL)", strip, pct, w, d, l), f.body);
         p.setSpacingAfter(8f);
         return p;
@@ -347,13 +464,20 @@ public final class ReportPdfExporter {
         return tbl;
     }
 
-    private static PdfPTable buildOpeningsTable(List<PlayerReport.OpeningStat> list,
-                                                int colorTotal,
-                                                FontPack f) {
+    private static Element buildOpeningsTable(List<PlayerReport.OpeningStat> list,
+                                              int colorTotal,
+                                              FontPack f) {
+        // Match DOCX and GUI view instead of leaving a dangling section heading.
+        if (list.isEmpty()) {
+            Paragraph empty = makeParagraph(NO_OPENING_DATA, f.muted);
+            empty.setSpacingAfter(OPENINGS_SPACING_AFTER);
+            return empty;
+        }
+
         PdfPTable tbl = new PdfPTable(new float[]{3.6f, 0.65f, 1.0f, 0.85f, 1.1f, 0.8f});
         tbl.setWidthPercentage(100f);
         tbl.setHeaderRows(1);
-        tbl.setSpacingAfter(8f);
+        tbl.setSpacingAfter(OPENINGS_SPACING_AFTER);
 
         addHeaderCells(tbl, new String[]{"Opening & Canonical Moves", "ECO", "Games", "Score", "W/D/L", "Perf"}, f);
         int limit = Math.min(MAX_EXPORT_OPENINGS, list.size());
@@ -361,10 +485,9 @@ public final class ReportPdfExporter {
             PlayerReport.OpeningStat o = list.get(i);
             Color bg = ((i % 2) == 1) ? COLOR_ALT_ROW : Color.WHITE;
 
-            Phrase namePhrase = new Phrase();
-            namePhrase.add(new Chunk(o.getName(), f.bodyBold));
+            Phrase namePhrase = makePhrase(o.getName(), f.bodyBold);
             if (!o.getMoves().isEmpty()) {
-                namePhrase.add(new Chunk("\n" + o.getMoves(), f.small));
+                namePhrase.add(makePhrase("\n" + o.getMoves(), f.small));
             }
             PdfPCell nameCell = new PdfPCell(namePhrase);
             styleCell(nameCell, bg, Element.ALIGN_LEFT);
@@ -412,7 +535,7 @@ public final class ReportPdfExporter {
     }
 
     private static void addHeading(Document doc, String text, FontPack f) throws DocumentException {
-        Paragraph p = new Paragraph(text, f.section);
+        Paragraph p = makeParagraph(text, f.section);
         p.setSpacingBefore(8f);
         p.setSpacingAfter(4f);
         p.setKeepTogether(true);
@@ -437,7 +560,7 @@ public final class ReportPdfExporter {
             double pct = (ms.getGames() * 100.0) / total;
             sb.append(ms.getSan()).append(String.format(Locale.ROOT, " (%.0f%%, %d)", pct, ms.getGames()));
         }
-        Paragraph p = new Paragraph(sb.toString(), f.muted);
+        Paragraph p = makeParagraph(sb.toString(), f.muted);
         p.setSpacingAfter(4f);
         doc.add(p);
     }
@@ -449,10 +572,21 @@ public final class ReportPdfExporter {
         }
     }
 
-    private static PdfPCell makeCell(String text, Font font, Color bg, int align) {
-        PdfPCell cell = new PdfPCell(new Phrase(text, font));
+    private static PdfPCell makeCell(String text, StyledFont font, Color bg, int align) {
+        PdfPCell cell = new PdfPCell(makePhrase(text, font));
         styleCell(cell, bg, align);
         return cell;
+    }
+
+    private static Phrase makePhrase(String text, StyledFont font) {
+        String safe = (text == null) ? "" : text;
+        Phrase phrase = font.selector.process(safe);
+        phrase.setLeading(font.leading);
+        return phrase;
+    }
+
+    private static Paragraph makeParagraph(String text, StyledFont font) {
+        return new Paragraph(makePhrase(text, font));
     }
 
     private static void styleCell(PdfPCell cell, Color bg, int align) {
@@ -468,19 +602,90 @@ public final class ReportPdfExporter {
         cell.setBorderWidthBottom(0.5f);
     }
 
+    // Cache FontPack (and its FontSelectors) once to avoid re-probing OS fonts per export.
+    private static FontPack getFonts() throws IOException {
+        FontPack existing = cachedFonts;
+        if (existing != null) {
+            return existing;
+        }
+        synchronized (FONT_LOCK) {
+            if (cachedFonts == null) {
+                cachedFonts = loadFonts();
+            }
+            return cachedFonts;
+        }
+    }
+
     private static FontPack loadFonts() throws IOException {
+        List<BaseFont> regularFallbacks = probeFallbackFonts(FontWeight.REGULAR);
+        List<BaseFont> boldFallbacks = probeFallbackFonts(FontWeight.BOLD);
+
         try {
             BaseFont regular = loadEmbeddedTtf("LiberationSans-Regular.ttf", FONT_REGULAR_RES);
             BaseFont bold = loadEmbeddedTtf("LiberationSans-Bold.ttf", FONT_BOLD_RES);
-            return new FontPack(regular, bold);
+            return new FontPack(regular, bold, regularFallbacks, boldFallbacks);
         } catch (Exception ex) {
             try {
                 BaseFont regFallback = BaseFont.createFont(BaseFont.HELVETICA, BaseFont.WINANSI, false);
                 BaseFont boldFallback = BaseFont.createFont(BaseFont.HELVETICA_BOLD, BaseFont.WINANSI, false);
-                return new FontPack(regFallback, boldFallback);
+                return new FontPack(regFallback, boldFallback, regularFallbacks, boldFallbacks);
             } catch (DocumentException docEx) {
                 throw new IOException("Failed to initialize PDF fonts", docEx);
             }
+        }
+    }
+
+    // Probe installed OS fonts for CJK, Korean, Arabic, and Indic fallback without bloating the JAR.
+    private static List<BaseFont> probeFallbackFonts(FontWeight weight) {
+        String os = System.getProperty(OS_NAME_PROP, "").toLowerCase(Locale.ROOT);
+        if (os.contains(OS_WIN)) {
+            Path winFontsDir = resolveWinFontDir();
+            String[][] families = (weight == FontWeight.BOLD) ? WIN_BOLD_FAMILIES : WIN_REGULAR_FAMILIES;
+            return probeFontFamilies(winFontsDir, families);
+        }
+        if (os.contains(OS_MAC)) {
+            String[][] families = (weight == FontWeight.BOLD) ? MAC_BOLD_FAMILIES : MAC_REGULAR_FAMILIES;
+            return probeFontFamilies(null, families);
+        }
+        String[][] families = (weight == FontWeight.BOLD) ? LINUX_BOLD_FAMILIES : LINUX_REGULAR_FAMILIES;
+        return probeFontFamilies(null, families);
+    }
+
+    private static List<BaseFont> probeFontFamilies(Path baseDir, String[][] families) {
+        List<BaseFont> loaded = new ArrayList<>();
+        for (String[] candidates : families) {
+            for (String candidate : candidates) {
+                Path fontPath = (baseDir != null) ? baseDir.resolve(candidate) : Paths.get(candidate);
+                BaseFont bf = loadSystemFont(fontPath);
+                if (bf != null) {
+                    loaded.add(bf);
+                    break;
+                }
+            }
+        }
+        return Collections.unmodifiableList(loaded);
+    }
+
+    private static Path resolveWinFontDir() {
+        String winDir = System.getenv(ENV_WINDIR);
+        if (winDir == null || winDir.isBlank()) {
+            winDir = DEFAULT_WINDIR;
+        }
+        return Paths.get(winDir, WIN_FONTS_SUBDIR);
+    }
+
+    private static BaseFont loadSystemFont(Path fontPath) {
+        if (fontPath == null || !Files.isRegularFile(fontPath) || !Files.isReadable(fontPath)) {
+            return null;
+        }
+        String spec = fontPath.toAbsolutePath().toString();
+        if (spec.toLowerCase(Locale.ROOT).endsWith(TTC_EXTENSION)) {
+            spec = spec + TTC_INDEX_SUFFIX;
+        }
+        try {
+            return BaseFont.createFont(spec, BaseFont.IDENTITY_H, BaseFont.EMBEDDED);
+        } catch (Exception ignored) {
+            return null;
         }
     }
 
@@ -542,9 +747,9 @@ public final class ReportPdfExporter {
     private static final class FooterHelper extends PdfPageEventHelper {
 
         private final String playerName;
-        private final Font footerFont;
+        private final StyledFont footerFont;
 
-        FooterHelper(String playerName, Font footerFont) {
+        FooterHelper(String playerName, StyledFont footerFont) {
             this.playerName = playerName;
             this.footerFont = footerFont;
         }
@@ -566,10 +771,10 @@ public final class ReportPdfExporter {
             cb.restoreState();
 
             ColumnText.showTextAligned(cb, Element.ALIGN_LEFT,
-                    new Phrase("JFXChess Player Report · " + playerName, footerFont),
+                    makePhrase("JFXChess Player Report · " + playerName, footerFont),
                     left, yText, 0f);
             ColumnText.showTextAligned(cb, Element.ALIGN_RIGHT,
-                    new Phrase("Page " + writer.getPageNumber(), footerFont),
+                    makePhrase("Page " + writer.getPageNumber(), footerFont),
                     right, yText, 0f);
         }
     }

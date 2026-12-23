@@ -40,6 +40,10 @@ public final class ReportDocxExporter {
     public static final String DOCX_EXTENSION = ".docx";
     private static final int MAX_EXPORT_OPENINGS = 12;
     private static final int MAX_FIRST_MOVES = 5;
+    private static final int SPLIT_KEEP_TRAILING = -1;
+    private static final int CORE_PROPS_INIT_CAP = 512;
+    private static final int XML_MIN_CHAR = 0x20;
+    private static final int XML_MAX_BMP_CHAR = 0xFFFD;
     private static final long CHART_EMU_WIDTH = 5_760_000L;   // ~6.3 in
     private static final long CHART_EMU_HEIGHT = 2_160_000L;  // ~2.36 in
 
@@ -453,7 +457,9 @@ public final class ReportDocxExporter {
             }
             sb.append("</w:tcPr>");
 
-            String[] lines = cells[i].split("\n");
+            // Keep trailing empty lines so every <w:tc> contains >= 1 <w:p> (OOXML requirement).
+            String cellText = (cells[i] == null) ? "" : cells[i];
+            String[] lines = cellText.split("\n", SPLIT_KEEP_TRAILING);
             for (int l = 0; l < lines.length; l++) {
                 sb.append("<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"20\"/></w:pPr><w:r><w:rPr>");
                 if (header) {
@@ -532,15 +538,26 @@ public final class ReportDocxExporter {
     }
 
     private static String buildCoreProps(PlayerReport r) {
-        return "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
-                + "<cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" "
-                + "xmlns:dc=\"http://purl.org/dc/elements/1.1/\" "
-                + "xmlns:dcterms=\"http://purl.org/dc/terms/\" "
-                + "xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">"
-                + "<dc:title>" + escapeXml(r.getPlayerName() + " - Player Report") + "</dc:title>"
-                + "<dc:creator>JFXChess</dc:creator>"
-                + "<dcterms:created xsi:type=\"dcterms:W3CDTF\">" + escapeXml(r.getGeneratedAt()) + "</dcterms:created>"
-                + "</cp:coreProperties>";
+        StringBuilder sb = new StringBuilder(CORE_PROPS_INIT_CAP);
+        sb.append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n")
+                .append("<cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" ")
+                .append("xmlns:dc=\"http://purl.org/dc/elements/1.1/\" ")
+                .append("xmlns:dcterms=\"http://purl.org/dc/terms/\" ")
+                .append("xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">")
+                .append("<dc:title>").append(escapeXml(r.getPlayerName() + " - Player Report")).append("</dc:title>")
+                .append("<dc:creator>JFXChess</dc:creator>");
+        // Omit dcterms:created when blank to avoid invalid empty W3CDTF metadata.
+        String created = r.getGeneratedAt();
+        if (created != null && !created.isBlank()) {
+            String escaped = escapeXml(created.trim());
+            if (!escaped.isEmpty()) {
+                sb.append("<dcterms:created xsi:type=\"dcterms:W3CDTF\">")
+                        .append(escaped)
+                        .append("</dcterms:created>");
+            }
+        }
+        sb.append("</cp:coreProperties>");
+        return sb.toString();
     }
 
     private static String buildIdentitySubtitle(PlayerReport r) {
@@ -596,13 +613,14 @@ public final class ReportDocxExporter {
         }
     }
 
-    // Escape XML reserved characters and drop illegal XML 1.0 control bytes.
+    // Escape XML reserved chars and drop illegal XML 1.0 code units (nonchars, lone surrogates, controls).
     static String escapeXml(String raw) {
         if (raw == null || raw.isEmpty()) {
             return "";
         }
-        StringBuilder sb = new StringBuilder(raw.length() + 16);
-        for (int i = 0; i < raw.length(); i++) {
+        int len = raw.length();
+        StringBuilder sb = new StringBuilder(len + 16);
+        for (int i = 0; i < len; i++) {
             char c = raw.charAt(i);
             if (c == '&') {
                 sb.append("&amp;");
@@ -614,7 +632,15 @@ public final class ReportDocxExporter {
                 sb.append("&quot;");
             } else if (c == '\'') {
                 sb.append("&apos;");
-            } else if (c == '\t' || c == '\n' || c == '\r' || c >= 0x20) {
+            } else if (Character.isHighSurrogate(c)) {
+                if (i + 1 < len && Character.isLowSurrogate(raw.charAt(i + 1))) {
+                    sb.append(c).append(raw.charAt(i + 1));
+                    i++;
+                }
+            } else if (Character.isLowSurrogate(c)) {
+                // Strip unpaired low surrogate.
+            } else if (c == '\t' || c == '\n' || c == '\r'
+                    || (c >= XML_MIN_CHAR && c <= XML_MAX_BMP_CHAR)) {
                 sb.append(c);
             }
         }
