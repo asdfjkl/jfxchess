@@ -6276,6 +6276,195 @@ public class TestCases {
                 throw new AssertionError("s3 MUST be marked stale after its game was deleted from database!");
             }
 
+            // 3. Model_JFXChess comment, NAG, Result, and variation edits must mark session dirty
+            //    so external DB updates mark the session stale instead of overwriting user edits.
+            PgnReader reader = new PgnReader();
+            Game baseVarGame = reader.readGame(
+                    "[Event \"Model Edit Base\"]\n" +
+                    "[White \"Alpha\"]\n" +
+                    "[Black \"Beta\"]\n" +
+                    "[Result \"*\"]\n\n" +
+                    "1. e4 e5 (1... c5 2. Nf3) 2. Nf3 Nc6 *\n");
+            final GameInfo[] appendedInfoHolder = new GameInfo[1];
+            SwingUtilities.invokeAndWait(() -> {
+                try {
+                    appendedInfoHolder[0] = db.appendGame(baseVarGame);
+                } catch (IOException ex) {
+                    throw new RuntimeException(ex);
+                }
+            });
+            SwingUtilities.invokeAndWait(() -> {}); // flush EDT
+            GameInfo varGameInfo = appendedInfoHolder[0];
+
+            Model_JFXChess model = new Model_JFXChess();
+            model.setWorkspace(workspace);
+
+            // 3a. Comment edit marks clean session dirty; external DB update marks stale, not overwritten.
+            GameSession sComment = workspace.createSession(db.loadGame(varGameInfo));
+            sComment.setPgnSourceReference(new PgnSourceReference(db.getPath(), varGameInfo.getId(), db.getRevision()));
+            sComment.markClean();
+            model.setGameSession(sComment);
+            GameNode commentNode = sComment.getGame().getRootNode().getVariation(0);
+            model.setComment(commentNode.getId(), "Local comment edit");
+            if (!sComment.isDirty() || sComment.isStale()) {
+                throw new AssertionError("setComment(nodeId, s) must mark session dirty without marking stale");
+            }
+
+            Game extCommentUpdate = db.loadGame(varGameInfo);
+            extCommentUpdate.setHeader("Event", "External Update After Comment");
+            SwingUtilities.invokeAndWait(() -> {
+                try {
+                    db.replaceGame(extCommentUpdate, varGameInfo);
+                } catch (IOException ex) {
+                    throw new RuntimeException(ex);
+                }
+            });
+            SwingUtilities.invokeAndWait(() -> {}); // flush EDT
+
+            if (!sComment.isDirty() || !sComment.isStale()) {
+                throw new AssertionError("Comment-edited session must become stale on external DB update");
+            }
+            if (!"Local comment edit".equals(commentNode.getComment())
+                    || "External Update After Comment".equals(sComment.getGame().getHeader("Event"))) {
+                throw new AssertionError("Comment-edited session was overwritten by external DB update");
+            }
+
+            // 3b. NAG edit marks clean session dirty; external DB update marks stale, not overwritten.
+            GameInfo afterCommentInfo = db.getIndex().get(db.getIndex().size() - 1);
+            GameSession sNag = workspace.createSession(db.loadGame(afterCommentInfo));
+            sNag.setPgnSourceReference(new PgnSourceReference(db.getPath(), afterCommentInfo.getId(), db.getRevision()));
+            sNag.markClean();
+            model.setGameSession(sNag);
+            GameNode nagNode = sNag.getGame().getRootNode().getVariation(0);
+            model.addNag(nagNode.getId(), CONSTANTS.NAG_GOOD_MOVE);
+            if (!sNag.isDirty() || sNag.isStale()) {
+                throw new AssertionError("addNag must mark session dirty without marking stale");
+            }
+
+            Game extNagUpdate = db.loadGame(afterCommentInfo);
+            extNagUpdate.setHeader("Event", "External Update After NAG");
+            SwingUtilities.invokeAndWait(() -> {
+                try {
+                    db.replaceGame(extNagUpdate, afterCommentInfo);
+                } catch (IOException ex) {
+                    throw new RuntimeException(ex);
+                }
+            });
+            SwingUtilities.invokeAndWait(() -> {}); // flush EDT
+
+            if (!sNag.isDirty() || !sNag.isStale()) {
+                throw new AssertionError("NAG-edited session must become stale on external DB update");
+            }
+            if (!nagNode.getNags().contains(CONSTANTS.NAG_GOOD_MOVE)
+                    || "External Update After NAG".equals(sNag.getGame().getHeader("Event"))) {
+                throw new AssertionError("NAG-edited session was overwritten by external DB update");
+            }
+
+            // 3c. Variant deletion marks clean session dirty; external DB update marks stale, not overwritten.
+            GameInfo afterNagInfo = db.getIndex().get(db.getIndex().size() - 1);
+            GameSession sVar = workspace.createSession(db.loadGame(afterNagInfo));
+            sVar.setPgnSourceReference(new PgnSourceReference(db.getPath(), afterNagInfo.getId(), db.getRevision()));
+            sVar.markClean();
+            model.setGameSession(sVar);
+            GameNode e4Node = sVar.getGame().getRootNode().getVariation(0);
+            GameNode c5VarNode = e4Node.getVariation(1);
+            model.deleteVariant(c5VarNode.getId());
+            if (!sVar.isDirty() || sVar.isStale()) {
+                throw new AssertionError("deleteVariant must mark session dirty without marking stale");
+            }
+            if (e4Node.getVariations().size() != 1) {
+                throw new AssertionError("Expected side variation to be deleted");
+            }
+
+            Game extVarUpdate = db.loadGame(afterNagInfo);
+            extVarUpdate.setHeader("Event", "External Update After Variant Delete");
+            SwingUtilities.invokeAndWait(() -> {
+                try {
+                    db.replaceGame(extVarUpdate, afterNagInfo);
+                } catch (IOException ex) {
+                    throw new RuntimeException(ex);
+                }
+            });
+            SwingUtilities.invokeAndWait(() -> {}); // flush EDT
+
+            if (!sVar.isDirty() || !sVar.isStale()) {
+                throw new AssertionError("Variant-edited session must become stale on external DB update");
+            }
+            if (e4Node.getVariations().size() != 1
+                    || "External Update After Variant Delete".equals(sVar.getGame().getHeader("Event"))) {
+                throw new AssertionError("Variant-edited session was overwritten by external DB update");
+            }
+
+            // 3d. Verify remaining Model_JFXChess mutators also mark the active session dirty.
+            GameInfo afterVarInfo = db.getIndex().get(db.getIndex().size() - 1);
+            GameSession sAll = workspace.createSession(db.loadGame(afterVarInfo));
+            model.setGameSession(sAll);
+            GameNode rootChild = sAll.getGame().getRootNode().getVariation(0);
+
+            sAll.markClean();
+            model.setComment("Current node comment");
+            if (!sAll.isDirty()) {
+                throw new AssertionError("setComment(String) must mark session dirty");
+            }
+
+            sAll.markClean();
+            model.setGameResult(CONSTANTS.RES_DRAW);
+            if (!sAll.isDirty()) {
+                throw new AssertionError("setGameResult must mark session dirty");
+            }
+
+            model.addNag(rootChild.getId(), CONSTANTS.NAG_GOOD_MOVE);
+            sAll.markClean();
+            model.removeMoveAnnotations(rootChild.getId());
+            if (!sAll.isDirty()) {
+                throw new AssertionError("removeMoveAnnotations must mark session dirty");
+            }
+
+            model.addNag(rootChild.getId(), CONSTANTS.NAG_WHITE_SLIGHT_ADVANTAGE);
+            sAll.markClean();
+            model.removePosAnnotations(rootChild.getId());
+            if (!sAll.isDirty()) {
+                throw new AssertionError("removePosAnnotations must mark session dirty");
+            }
+
+            model.addNag(rootChild.getId(), CONSTANTS.NAG_GOOD_MOVE);
+            sAll.markClean();
+            model.removeMoveAndPosAnnotation(rootChild.getId());
+            if (!sAll.isDirty()) {
+                throw new AssertionError("removeMoveAndPosAnnotation must mark session dirty");
+            }
+
+            GameNode sideVar = rootChild.getVariation(1);
+            sAll.markClean();
+            model.moveVariantUp(sideVar.getId());
+            if (!sAll.isDirty()) {
+                throw new AssertionError("moveVariantUp must mark session dirty");
+            }
+
+            sAll.markClean();
+            model.moveVariantDown(sideVar.getId());
+            if (!sAll.isDirty()) {
+                throw new AssertionError("moveVariantDown must mark session dirty");
+            }
+
+            sAll.markClean();
+            model.deleteAllComments();
+            if (!sAll.isDirty()) {
+                throw new AssertionError("deleteAllComments must mark session dirty");
+            }
+
+            sAll.markClean();
+            model.deleteAllVariants();
+            if (!sAll.isDirty()) {
+                throw new AssertionError("deleteAllVariants must mark session dirty");
+            }
+
+            sAll.markClean();
+            model.deleteFromHere(rootChild.getId());
+            if (!sAll.isDirty()) {
+                throw new AssertionError("deleteFromHere must mark session dirty");
+            }
+
             db.close();
             System.out.println("testing multi-session database event synchronization and stale/clean semantics ... pass");
         } catch (Exception e) {

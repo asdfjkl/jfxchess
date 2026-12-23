@@ -555,6 +555,9 @@ private boolean shortcutsEnabled = true;
         try {
             GameNode node = getGame().findNodeById(nodeId);
             node.setComment(s);
+            if (gameSession != null) {
+                gameSession.markDirty();
+            }
             pcs.firePropertyChange("treeChanged", null, null);
         } catch(IllegalArgumentException ignored) {
         }
@@ -574,6 +577,9 @@ private boolean shortcutsEnabled = true;
         if(resultCode == CONSTANTS.RES_UNDEF) {
             getGame().setHeader("Result", "*");
         }
+        if (gameSession != null) {
+            gameSession.markDirty();
+        }
         pcs.firePropertyChange("treeChanged", null, null);
     }
 
@@ -581,6 +587,9 @@ private boolean shortcutsEnabled = true;
         try {
             GameNode node = getGame().getCurrentNode();
             node.setComment(s);
+            if (gameSession != null) {
+                gameSession.markDirty();
+            }
             pcs.firePropertyChange("treeChanged", null, null);
         } catch(IllegalArgumentException ignored) {
         }
@@ -590,6 +599,9 @@ private boolean shortcutsEnabled = true;
         try {
             GameNode node = getGame().findNodeById(nodeId);
             node.addNag(nag);
+            if (gameSession != null) {
+                gameSession.markDirty();
+            }
             pcs.firePropertyChange("treeChanged", null, null);
         } catch(IllegalArgumentException ignored) {
 
@@ -600,6 +612,9 @@ private boolean shortcutsEnabled = true;
         try {
             GameNode selectedNode = getGame().findNodeById(nodeId);
             selectedNode.removeNagsInRange(0, CONSTANTS.MOVE_ANNOTATION_UPPER_LIMIT);
+            if (gameSession != null) {
+                gameSession.markDirty();
+            }
             pcs.firePropertyChange("treeChanged", null, null);
         } catch(IllegalArgumentException ignored) {
 
@@ -611,6 +626,9 @@ private boolean shortcutsEnabled = true;
             GameNode selectedNode = getGame().findNodeById(nodeId);
             selectedNode.removeNagsInRange(CONSTANTS.POSITION_ANNOTATION_LOWER_LIMIT,
                     CONSTANTS.POSITION_ANNOTATION_UPPER_LIMIT);
+            if (gameSession != null) {
+                gameSession.markDirty();
+            }
             pcs.firePropertyChange("treeChanged", null, null);
         } catch(IllegalArgumentException ignored) {
 
@@ -621,6 +639,9 @@ private boolean shortcutsEnabled = true;
         try {
             GameNode selectedNode = getGame().findNodeById(nodeId);
             selectedNode.removeNagsInRange(0, CONSTANTS.POSITION_ANNOTATION_UPPER_LIMIT);
+            if (gameSession != null) {
+                gameSession.markDirty();
+            }
             pcs.firePropertyChange("treeChanged", null, null);
         } catch(IllegalArgumentException ignored) {
 
@@ -641,6 +662,9 @@ private boolean shortcutsEnabled = true;
         try {
             GameNode selectedNode = getGame().findNodeById(nodeId);
             getGame().moveUp(selectedNode);
+            if (gameSession != null) {
+                gameSession.markDirty();
+            }
             pcs.firePropertyChange("treeChanged", null, null);
         } catch(IllegalArgumentException ignored) {
 
@@ -651,6 +675,9 @@ private boolean shortcutsEnabled = true;
         try {
             GameNode selectedNode = getGame().findNodeById(nodeId);
             getGame().moveDown(selectedNode);
+            if (gameSession != null) {
+                gameSession.markDirty();
+            }
             pcs.firePropertyChange("treeChanged", null, null);
         } catch(IllegalArgumentException ignored) {
 
@@ -661,6 +688,9 @@ private boolean shortcutsEnabled = true;
         try {
             GameNode selectedNode = getGame().findNodeById(nodeId);
             getGame().delVariant(selectedNode);
+            if (gameSession != null) {
+                gameSession.markDirty();
+            }
             pcs.firePropertyChange("treeChanged", null, null);
         } catch(IllegalArgumentException ignored) {
 
@@ -671,6 +701,9 @@ private boolean shortcutsEnabled = true;
         try {
             GameNode selectedNode = getGame().findNodeById(nodeId);
             getGame().delBelow(selectedNode);
+            if (gameSession != null) {
+                gameSession.markDirty();
+            }
             pcs.firePropertyChange("treeChanged", null, null);
         } catch(IllegalArgumentException ignored) {
 
@@ -680,6 +713,9 @@ private boolean shortcutsEnabled = true;
     public void deleteAllComments() {
         try {
             getGame().removeAllComments();
+            if (gameSession != null) {
+                gameSession.markDirty();
+            }
             pcs.firePropertyChange("treeChanged", null, null);
         } catch(IllegalArgumentException ignored) {
 
@@ -700,6 +736,9 @@ private boolean shortcutsEnabled = true;
 
     public void deleteAllVariants() {
         getGame().removeAllVariants();
+        if (gameSession != null) {
+            gameSession.markDirty();
+        }
         pcs.firePropertyChange("treeChanged", null, null);
     }
 
