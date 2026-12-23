@@ -553,32 +553,44 @@ public class PgnChessDatabase implements ChessDatabase {
     @Override
     public void search(SearchPattern pattern, ProgressListener listener) {
         Objects.requireNonNull(pattern, "pattern");
-        searchResults.clear();
+        if (isCancelled(listener)) {
+            return;
+        }
         if (entries.isEmpty() || (!pattern.isSearchGameData() && !pattern.isSearchPosition())) {
+            searchResults.clear();
             searchActive = true;
             return;
         }
 
+        // Collect hits locally so a cancelled search never overwrites searchResults or searchActive.
+        ArrayList<GameInfo> hits = new ArrayList<>();
+
         if (!pattern.isSearchPosition()) {
             // Header-only search: fast in-memory scan
             for (int i = 0; i < entries.size(); i++) {
-                if (listener != null && listener.isCancelled()) {
-                    break;
+                if (isCancelled(listener)) {
+                    return;
                 }
                 PgnGameInfo entry = entries.get(i);
                 if (pattern.matchesHeader(entry)) {
-                    searchResults.add(entry);
+                    hits.add(entry);
                 }
                 if (listener != null && (i % 10000 == 0)) {
                     listener.onProgress((int) ((long) i * 100 / entries.size()));
                 }
             }
+            if (isCancelled(listener)) {
+                return;
+            }
+            searchResults.clear();
+            searchResults.addAll(hits);
             searchActive = true;
             return;
         }
 
         // Position search: use streaming scanGame with persistent lexer and early-exit consumer
         if (path == null) {
+            searchResults.clear();
             searchActive = true;
             return;
         }
@@ -613,8 +625,8 @@ public class PgnChessDatabase implements ChessDatabase {
         PosConsumer consumer = new PosConsumer();
         try (PgnByteLexer lexer = new PgnByteLexer(path.toFile())) {
             for (int i = 0; i < entries.size(); i++) {
-                if (listener != null && listener.isCancelled()) {
-                    break;
+                if (isCancelled(listener)) {
+                    return;
                 }
                 PgnGameInfo entry = entries.get(i);
                 if (pattern.isSearchGameData() && !pattern.matchesHeader(entry)) {
@@ -630,7 +642,7 @@ public class PgnChessDatabase implements ChessDatabase {
                 } catch (Exception e) {
                     continue;
                 }
-                searchResults.add(entry);
+                hits.add(entry);
                 if (listener != null && (i % 50 == 0)) {
                     listener.onProgress((int) ((long) i * 100 / entries.size()));
                 }
@@ -638,6 +650,11 @@ public class PgnChessDatabase implements ChessDatabase {
         } catch (IOException e) {
             e.printStackTrace();
         }
+        if (isCancelled(listener)) {
+            return;
+        }
+        searchResults.clear();
+        searchResults.addAll(hits);
         searchActive = true;
     }
 
@@ -670,6 +687,11 @@ public class PgnChessDatabase implements ChessDatabase {
         if (path == null) {
             return;
         }
+        // Only standalone rescans may abort; post-write rescans must finish to keep offsets in sync.
+        boolean allowCancel = (eventType == ChessDatabaseEvent.Type.INDEX_REBUILT);
+        if (allowCancel && isCancelled(listener)) {
+            return;
+        }
 
         ArrayList<PgnGameInfo> scannedEntries = new ArrayList<>();
         File file = path.toFile();
@@ -681,8 +703,8 @@ public class PgnChessDatabase implements ChessDatabase {
             PgnGameInfo current = null;
 
             while ((tkn = lexer.nextToken()) != PgnByteLexer.TOKEN_EOF) {
-                if (listener != null && listener.isCancelled()) {
-                    break;
+                if (allowCancel && isCancelled(listener)) {
+                    return;
                 }
 
                 if (tkn == PgnByteLexer.TOKEN_TAG) {
@@ -755,7 +777,15 @@ public class PgnChessDatabase implements ChessDatabase {
             e.printStackTrace();
         }
 
+        if (allowCancel && isCancelled(listener)) {
+            return;
+        }
+
         rebuildEntries(scannedEntries, eventType, forcedAffectedId, knownUnchangedGames, excludedIds);
+    }
+
+    private static boolean isCancelled(ProgressListener listener) {
+        return listener != null && listener.isCancelled();
     }
 
     private void rebuildEntries(ArrayList<PgnGameInfo> scannedEntries,

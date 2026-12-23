@@ -78,7 +78,7 @@ public class Scid5ChessDatabase implements ChessDatabase {
     private boolean searchActive;
     private boolean includeDeleted = false;
 
-    private final Scid5Namebase namebase = new Scid5Namebase();
+    private Scid5Namebase namebase = new Scid5Namebase();
     private final List<ChessDatabaseListener> listeners = new ArrayList<>();
     private long revision;
 
@@ -216,24 +216,35 @@ public class Scid5ChessDatabase implements ChessDatabase {
 
     @Override
     public void scanGames(ProgressListener listener) {
-        if (!open || si5Path == null) {
+        if (!open || si5Path == null || isCancelled(listener)) {
             return;
         }
         try {
+            // Stage namebase and entries locally so cancelled scans leave live state intact.
+            Scid5Namebase scannedNamebase = new Scid5Namebase();
             if (sn5Path != null && Files.exists(sn5Path)) {
-                namebase.read(sn5Path);
+                scannedNamebase.read(sn5Path);
             }
-            ArrayList<Scid5GameInfo> scanned = Scid5Index.readAll(si5Path, namebase, listener);
+            if (isCancelled(listener)) {
+                return;
+            }
+            ArrayList<Scid5GameInfo> scanned = Scid5Index.readAll(si5Path, scannedNamebase, listener);
+            if (isCancelled(listener)) {
+                return;
+            }
+            ArrayList<Scid5GameInfo> activeEntries = new ArrayList<>(scanned.size());
+            for (Scid5GameInfo info : scanned) {
+                if (includeDeleted || !info.isDeleted()) {
+                    activeEntries.add(info);
+                }
+            }
+            this.namebase = scannedNamebase;
             allEntries.clear();
             allEntries.ensureCapacity(scanned.size());
             allEntries.addAll(scanned);
             entries.clear();
-            entries.ensureCapacity(scanned.size());
-            for (Scid5GameInfo info : scanned) {
-                if (includeDeleted || !info.isDeleted()) {
-                    entries.add(info);
-                }
-            }
+            entries.ensureCapacity(activeEntries.size());
+            entries.addAll(activeEntries);
             refreshSnapshot();
             revision++;
             publish(new ChessDatabaseEvent(ChessDatabaseEvent.Type.INDEX_REBUILT, this, revision, null));
@@ -1201,7 +1212,14 @@ public class Scid5ChessDatabase implements ChessDatabase {
 
     @Override
     public void search(SearchPattern pattern, ProgressListener listener) {
+        Objects.requireNonNull(pattern, "pattern");
+        if (isCancelled(listener)) {
+            return;
+        }
         List<GameInfo> hits = searchSnapshot(pattern, listener);
+        if (isCancelled(listener)) {
+            return;
+        }
         searchResults.clear();
         searchResults.addAll(hits);
         searchActive = true;

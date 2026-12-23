@@ -337,20 +337,23 @@ public class TwoCbhChessDatabase implements ChessDatabase {
 
     @Override
     public void scanGames(ProgressListener listener) {
-        if (!open || twoCbhChannel == null) {
+        if (!open || twoCbhChannel == null || isCancelled(listener)) {
             return;
         }
-        entries.clear();
-        searchResults.clear();
-        searchActive = false;
 
         try {
             long fileSize = twoCbhChannel.size();
             if (fileSize <= TWO_CBH_HEADER_SIZE) {
+                if (isCancelled(listener)) {
+                    return;
+                }
                 this.totalRawRecords = 0;
                 this.annotatorUsesSlot0Fallback = false;
                 this.annotatorFallbackChecked = true;
-                if (listener != null && !listener.isCancelled()) {
+                entries.clear();
+                searchResults.clear();
+                searchActive = false;
+                if (listener != null) {
                     listener.onProgress(100);
                 }
                 revision++;
@@ -358,18 +361,18 @@ public class TwoCbhChessDatabase implements ChessDatabase {
                 return;
             }
             int totalRecords = (int) ((fileSize - TWO_CBH_HEADER_SIZE) / TWO_CBH_RECORD_SIZE);
-            this.totalRawRecords = totalRecords;
             boolean checkSlot0Fallback = (namebase.getEntryCount(3) == 0L);
             boolean sawSlot0Annotator = false;
-            entries.ensureCapacity(totalRecords);
+            // Collect into a local list so cancelled scans leave prior entries intact.
+            ArrayList<TwoCbhGameInfo> scanned = new ArrayList<>(totalRecords);
 
             byte[] buf = new byte[SCAN_BATCH_RECORDS * TWO_CBH_RECORD_SIZE];
             long offset = TWO_CBH_HEADER_SIZE;
             int rawIndex = 0;
 
             while (rawIndex < totalRecords) {
-                if (listener != null && listener.isCancelled()) {
-                    break;
+                if (isCancelled(listener)) {
+                    return;
                 }
                 int batchCount = Math.min(SCAN_BATCH_RECORDS, totalRecords - rawIndex);
                 int bytesWanted = batchCount * TWO_CBH_RECORD_SIZE;
@@ -379,11 +382,9 @@ public class TwoCbhChessDatabase implements ChessDatabase {
                     break;
                 }
 
-                boolean cancelled = false;
                 for (int i = 0; i < recordsRead; i++) {
-                    if (i > 0 && (i % CANCEL_POLL_STRIDE) == 0 && listener != null && listener.isCancelled()) {
-                        cancelled = true;
-                        break;
+                    if (i > 0 && (i % CANCEL_POLL_STRIDE) == 0 && isCancelled(listener)) {
+                        return;
                     }
                     int off = i * TWO_CBH_RECORD_SIZE;
                     long flags = CbCommon.readI64LE(buf, off);
@@ -408,7 +409,7 @@ public class TwoCbhChessDatabase implements ChessDatabase {
                         int ecoRaw = CbCommon.readU16LE(buf, off + 0x80);
                         int packedDate = CbCommon.readI32LE(buf, off + 0xBC);
 
-                        entries.add(new TwoCbhGameInfo(
+                        scanned.add(new TwoCbhGameInfo(
                                 namebase,
                                 rawIndex + i,
                                 cbgOffset,
@@ -427,10 +428,6 @@ public class TwoCbhChessDatabase implements ChessDatabase {
                     }
                 }
 
-                if (cancelled) {
-                    break;
-                }
-
                 rawIndex += recordsRead;
                 offset += (long) recordsRead * TWO_CBH_RECORD_SIZE;
 
@@ -440,11 +437,20 @@ public class TwoCbhChessDatabase implements ChessDatabase {
                 }
             }
 
-            if (listener == null || !listener.isCancelled()) {
-                this.annotatorUsesSlot0Fallback = sawSlot0Annotator;
-                this.annotatorFallbackChecked = true;
+            if (isCancelled(listener)) {
+                return;
             }
-            if (listener != null && !listener.isCancelled()) {
+
+            this.totalRawRecords = totalRecords;
+            this.annotatorUsesSlot0Fallback = sawSlot0Annotator;
+            this.annotatorFallbackChecked = true;
+            entries.clear();
+            entries.ensureCapacity(scanned.size());
+            entries.addAll(scanned);
+            searchResults.clear();
+            searchActive = false;
+
+            if (listener != null) {
                 listener.onProgress(100);
             }
             revision++;
@@ -1687,8 +1693,11 @@ public class TwoCbhChessDatabase implements ChessDatabase {
 
     @Override
     public void search(SearchPattern pattern, ProgressListener listener) {
-        searchResults.clear();
+        if (isCancelled(listener)) {
+            return;
+        }
         if (pattern == null || !open) {
+            searchResults.clear();
             searchActive = false;
             return;
         }
@@ -1720,33 +1729,45 @@ public class TwoCbhChessDatabase implements ChessDatabase {
             }
         }
 
+        // Collect hits locally so cancelled searches never overwrite searchResults or searchActive.
+        ArrayList<GameInfo> hits = new ArrayList<>();
+
         if (!searchPos) {
             int total = entries.size();
             for (int i = 0; i < total; i++) {
-                if (listener != null && listener.isCancelled()) {
-                    break;
+                if (isCancelled(listener)) {
+                    return;
                 }
                 TwoCbhGameInfo e = entries.get(i);
                 if (!searchHeader || matchesTwoCbhHeader(e, pattern, whiteMask, blackMask, eventMask, siteMask, ignoreColor)) {
-                    searchResults.add(e);
+                    hits.add(e);
                 }
                 if (listener != null && (i % 4096 == 0) && total > 0) {
                     listener.onProgress((int) (((long) i * 100L) / total));
                 }
             }
-            if (listener != null && !listener.isCancelled()) {
+            if (isCancelled(listener)) {
+                return;
+            }
+            searchResults.clear();
+            searchResults.addAll(hits);
+            searchActive = true;
+            if (listener != null) {
                 listener.onProgress(100);
             }
-            searchActive = true;
             return;
         }
 
         int total = entries.size();
         if (total == 0) {
-            if (listener != null && !listener.isCancelled()) {
+            if (isCancelled(listener)) {
+                return;
+            }
+            searchResults.clear();
+            searchActive = true;
+            if (listener != null) {
                 listener.onProgress(100);
             }
-            searchActive = true;
             return;
         }
 
@@ -1776,7 +1797,7 @@ public class TwoCbhChessDatabase implements ChessDatabase {
                 int localCount = 0;
                 try {
                     for (int i = start; i < end; i++) {
-                        if (listener != null && listener.isCancelled()) {
+                        if (isCancelled(listener)) {
                             break;
                         }
                         TwoCbhGameInfo entry = entries.get(i);
@@ -1818,7 +1839,7 @@ public class TwoCbhChessDatabase implements ChessDatabase {
             // Isolate worker chunk errors so one failed Future never drops later chunks.
             for (Future<List<GameInfo>> f : futures) {
                 try {
-                    searchResults.addAll(f.get());
+                    hits.addAll(f.get());
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     break;
@@ -1831,10 +1852,19 @@ public class TwoCbhChessDatabase implements ChessDatabase {
             executor.shutdown();
         }
 
-        if (listener != null && !listener.isCancelled()) {
+        if (isCancelled(listener)) {
+            return;
+        }
+        searchResults.clear();
+        searchResults.addAll(hits);
+        searchActive = true;
+        if (listener != null) {
             listener.onProgress(100);
         }
-        searchActive = true;
+    }
+
+    private static boolean isCancelled(ProgressListener listener) {
+        return listener != null && listener.isCancelled();
     }
 
     private static boolean matchesTwoCbhHeader(

@@ -37,12 +37,15 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 
 public class Controller_Pgn {
 
     private static final String EXPORT_DIALOG_TITLE = "Export Games";
     private static final String BOOK_DIALOG_TITLE = "Create Opening Book";
     private static final String DEFAULT_BOOK_FILENAME = "book.bin";
+    private static final String REPLACE_RESULT_SUCCESS = "SUCCESS";
+    private static final String REPLACE_RESULT_CANCELLED = "CANCELLED";
     private static final int EXPORT_OPT_SELECTION = 0;
     private static final int EXPORT_OPT_COMPLETE_DB = 1;
     private static final String[] EXPORT_SCOPE_OPTIONS = {
@@ -197,19 +200,19 @@ public class Controller_Pgn {
                                 JOptionPane.ERROR_MESSAGE);
                         return;
                     }
-                    ChessScanWorker worker = new ChessScanWorker(sourceDatabase,
-                            entriesFromWorker -> onScanImportSourceCompletion(sourceDatabase, targetDatabase)
+                    // Close sourceDatabase only in worker abort/completion callback, never concurrently on EDT.
+                    ManagedScanWorker worker = new ManagedScanWorker(
+                            sourceDatabase,
+                            entriesFromWorker -> onScanImportSourceCompletion(sourceDatabase, targetDatabase),
+                            () -> closeDbQuietly(sourceDatabase)
                     );
                     DialogProgress dlgProgress = new DialogProgress(model.mainFrameRef, worker, "Scanning Database");
                     model.setShortcutsEnabled(false);
-                    worker.execute();
-                    dlgProgress.setVisible(true);
-                    model.setShortcutsEnabled(true);
-                    if (worker.isCancelled()) {
-                        try {
-                            sourceDatabase.close();
-                        } catch (IOException ignored) {
-                        }
+                    try {
+                        worker.execute();
+                        dlgProgress.setVisible(true);
+                    } finally {
+                        model.setShortcutsEnabled(true);
                     }
                 } else {
                     JOptionPane.showMessageDialog(model.mainFrameRef,
@@ -667,8 +670,10 @@ public class Controller_Pgn {
 
         try {
             ChessDatabase database = getDatabase(filename);
-            ChessScanWorker worker = new ChessScanWorker(database,
-                    entriesFromWorker -> onScanPgnCompletion(database)
+            ManagedScanWorker worker = new ManagedScanWorker(
+                    database,
+                    entriesFromWorker -> onScanPgnCompletion(database),
+                    () -> cleanupAbortedOpen(database)
             );
             DialogProgress dlgProgress = new DialogProgress(model.mainFrameRef, worker, "Scanning Database");
             model.setShortcutsEnabled(false);
@@ -916,9 +921,9 @@ public class Controller_Pgn {
                                              ChessDatabase database,
                                              GameInfo currentGameInfo,
                                              String resultString) {
-        if (!resultString.equals("SUCCESS")) {
+        if (!REPLACE_RESULT_SUCCESS.equals(resultString)) {
             String msg = "Error replacing Game";
-            if (!resultString.equals("CANCELLED")) {
+            if (!REPLACE_RESULT_CANCELLED.equals(resultString) && resultString != null) {
                 msg += "\n" + resultString;
             }
             JOptionPane.showMessageDialog(null,
@@ -939,7 +944,11 @@ public class Controller_Pgn {
             model.setGame(gameSession, database.loadGame(freshInfo));
             setCurrentSessionSource(gameSession, database, freshInfo);
         } catch (IOException exception) {
-            throw new RuntimeException(exception);
+            exception.printStackTrace();
+            JOptionPane.showMessageDialog(model.mainFrameRef,
+                    "Error reloading replaced game: " + exception.getMessage(),
+                    "Error",
+                    JOptionPane.ERROR_MESSAGE);
         }
     }
 
@@ -1181,5 +1190,83 @@ public class Controller_Pgn {
         long rev = database.getRevision();
         gameSession.setPgnSourceReference(new PgnSourceReference(database.getPath(), gameInfo.getId(), rev));
         gameSession.markClean();
+    }
+
+    private void cleanupAbortedOpen(ChessDatabase database) {
+        if (database == null || database == model.getActiveDatabase()) {
+            return;
+        }
+        Workspace workspace = model.getWorkspace();
+        if (workspace != null) {
+            workspace.closeAndRemoveDatabase(database.getPath());
+        }
+    }
+
+    private static void closeDbQuietly(ChessDatabase database) {
+        if (database == null) {
+            return;
+        }
+        try {
+            database.close();
+        } catch (IOException ignored) {
+        }
+    }
+
+    private enum ScanCleanupState {
+        PENDING,
+        RUNNING,
+        FINISHED,
+        CLEANED
+    }
+
+    // Runs abort cleanup on EDT only once doInBackground() exited or never started,
+    // so a cancel never closes a database the scan is still reading.
+    //   PENDING --start--> RUNNING --exit--> FINISHED --abort--> CLEANED
+    //   PENDING --cancel before start-----------------> CLEANED
+    private static final class ManagedScanWorker extends ChessScanWorker {
+
+        private final AtomicReference<ScanCleanupState> state =
+                new AtomicReference<>(ScanCleanupState.PENDING);
+        private final Runnable onAbort;
+        private volatile boolean failed;
+
+        private ManagedScanWorker(ChessDatabase database,
+                                  ChessScanListener listener,
+                                  Runnable onAbort) {
+            super(database, listener);
+            this.onAbort = onAbort;
+        }
+
+        @Override
+        protected ArrayList<GameInfo> doInBackground() throws Exception {
+            if (!state.compareAndSet(ScanCleanupState.PENDING, ScanCleanupState.RUNNING)) {
+                return new ArrayList<>();
+            }
+            try {
+                return super.doInBackground();
+            } catch (Exception | Error e) {
+                failed = true;
+                throw e;
+            } finally {
+                state.set(ScanCleanupState.FINISHED);
+                SwingUtilities.invokeLater(this::cleanupIfAborted);
+            }
+        }
+
+        @Override
+        protected void done() {
+            super.done();
+            SwingUtilities.invokeLater(this::cleanupIfAborted);
+        }
+
+        private void cleanupIfAborted() {
+            if (!isCancelled() && !failed) {
+                return;
+            }
+            if (state.compareAndSet(ScanCleanupState.FINISHED, ScanCleanupState.CLEANED)
+                    || state.compareAndSet(ScanCleanupState.PENDING, ScanCleanupState.CLEANED)) {
+                onAbort.run();
+            }
+        }
     }
 }

@@ -338,18 +338,21 @@ public class CbhChessDatabase implements ChessDatabase {
 
     @Override
     public void scanGames(ProgressListener listener) {
-        if (!open || cbhChannel == null) {
+        if (!open || cbhChannel == null || isCancelled(listener)) {
             return;
         }
-        entries.clear();
-        searchResults.clear();
-        searchActive = false;
 
         try {
             long fileSize = cbhChannel.size();
             if (fileSize <= CBH_HEADER_SIZE) {
+                if (isCancelled(listener)) {
+                    return;
+                }
                 this.totalRawRecords = 0;
-                if (listener != null && !listener.isCancelled()) {
+                entries.clear();
+                searchResults.clear();
+                searchActive = false;
+                if (listener != null) {
                     listener.onProgress(100);
                 }
                 revision++;
@@ -357,16 +360,16 @@ public class CbhChessDatabase implements ChessDatabase {
                 return;
             }
             int totalRecords = (int) ((fileSize - CBH_HEADER_SIZE) / CBH_RECORD_SIZE);
-            this.totalRawRecords = totalRecords;
-            entries.ensureCapacity(totalRecords);
+            // Collect into a local list so cancelled scans leave prior entries intact.
+            ArrayList<CbhGameInfo> scanned = new ArrayList<>(totalRecords);
 
             byte[] buf = new byte[SCAN_BATCH_RECORDS * CBH_RECORD_SIZE];
             long offset = CBH_HEADER_SIZE;
             int rawIndex = 0;
 
             while (rawIndex < totalRecords) {
-                if (listener != null && listener.isCancelled()) {
-                    break;
+                if (isCancelled(listener)) {
+                    return;
                 }
                 int batchCount = Math.min(SCAN_BATCH_RECORDS, totalRecords - rawIndex);
                 int bytesWanted = batchCount * CBH_RECORD_SIZE;
@@ -376,11 +379,9 @@ public class CbhChessDatabase implements ChessDatabase {
                     break;
                 }
 
-                boolean cancelled = false;
                 for (int i = 0; i < recordsRead; i++) {
-                    if (i > 0 && (i % CANCEL_POLL_STRIDE) == 0 && listener != null && listener.isCancelled()) {
-                        cancelled = true;
-                        break;
+                    if (i > 0 && (i % CANCEL_POLL_STRIDE) == 0 && isCancelled(listener)) {
+                        return;
                     }
                     int off = i * CBH_RECORD_SIZE;
                     int flags = buf[off] & 0xFF;
@@ -399,7 +400,7 @@ public class CbhChessDatabase implements ChessDatabase {
                         int blackElo = CbCommon.readU16BE(buf, off + 0x21);
                         int ecoRaw = CbCommon.readU16BE(buf, off + 0x23);
 
-                        entries.add(new CbhGameInfo(
+                        scanned.add(new CbhGameInfo(
                                 namebase,
                                 rawIndex + i,
                                 cbgOffset,
@@ -418,10 +419,6 @@ public class CbhChessDatabase implements ChessDatabase {
                     }
                 }
 
-                if (cancelled) {
-                    break;
-                }
-
                 rawIndex += recordsRead;
                 offset += (long) recordsRead * CBH_RECORD_SIZE;
 
@@ -431,7 +428,18 @@ public class CbhChessDatabase implements ChessDatabase {
                 }
             }
 
-            if (listener != null && !listener.isCancelled()) {
+            if (isCancelled(listener)) {
+                return;
+            }
+
+            this.totalRawRecords = totalRecords;
+            entries.clear();
+            entries.ensureCapacity(scanned.size());
+            entries.addAll(scanned);
+            searchResults.clear();
+            searchActive = false;
+
+            if (listener != null) {
                 listener.onProgress(100);
             }
             revision++;
@@ -1703,8 +1711,11 @@ public class CbhChessDatabase implements ChessDatabase {
 
     @Override
     public void search(SearchPattern pattern, ProgressListener listener) {
-        searchResults.clear();
+        if (isCancelled(listener)) {
+            return;
+        }
         if (pattern == null || !open) {
+            searchResults.clear();
             searchActive = false;
             return;
         }
@@ -1741,33 +1752,45 @@ public class CbhChessDatabase implements ChessDatabase {
             }
         }
 
+        // Collect hits locally so cancelled searches never overwrite searchResults or searchActive.
+        ArrayList<GameInfo> hits = new ArrayList<>();
+
         if (!searchPos) {
             int total = entries.size();
             for (int i = 0; i < total; i++) {
-                if (listener != null && listener.isCancelled()) {
-                    break;
+                if (isCancelled(listener)) {
+                    return;
                 }
                 CbhGameInfo e = entries.get(i);
                 if (!searchHeader || matchesCbhHeader(e, pattern, whiteMask, blackMask, eventMask, siteMask, ignoreColor)) {
-                    searchResults.add(e);
+                    hits.add(e);
                 }
                 if (listener != null && (i % 4096 == 0) && total > 0) {
                     listener.onProgress((int) (((long) i * 100L) / total));
                 }
             }
-            if (listener != null && !listener.isCancelled()) {
+            if (isCancelled(listener)) {
+                return;
+            }
+            searchResults.clear();
+            searchResults.addAll(hits);
+            searchActive = true;
+            if (listener != null) {
                 listener.onProgress(100);
             }
-            searchActive = true;
             return;
         }
 
         int total = entries.size();
         if (total == 0) {
-            if (listener != null && !listener.isCancelled()) {
+            if (isCancelled(listener)) {
+                return;
+            }
+            searchResults.clear();
+            searchActive = true;
+            if (listener != null) {
                 listener.onProgress(100);
             }
-            searchActive = true;
             return;
         }
 
@@ -1797,7 +1820,7 @@ public class CbhChessDatabase implements ChessDatabase {
                 int localCount = 0;
                 try {
                     for (int i = start; i < end; i++) {
-                        if (listener != null && listener.isCancelled()) {
+                        if (isCancelled(listener)) {
                             break;
                         }
                         CbhGameInfo entry = entries.get(i);
@@ -1839,7 +1862,7 @@ public class CbhChessDatabase implements ChessDatabase {
             // Isolate worker chunk errors so one failed Future never drops later chunks.
             for (Future<List<GameInfo>> f : futures) {
                 try {
-                    searchResults.addAll(f.get());
+                    hits.addAll(f.get());
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     break;
@@ -1852,10 +1875,19 @@ public class CbhChessDatabase implements ChessDatabase {
             executor.shutdown();
         }
 
-        if (listener != null && !listener.isCancelled()) {
+        if (isCancelled(listener)) {
+            return;
+        }
+        searchResults.clear();
+        searchResults.addAll(hits);
+        searchActive = true;
+        if (listener != null) {
             listener.onProgress(100);
         }
-        searchActive = true;
+    }
+
+    private static boolean isCancelled(ProgressListener listener) {
+        return listener != null && listener.isCancelled();
     }
 
     private static boolean matchesCbhHeader(

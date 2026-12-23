@@ -24,6 +24,8 @@ import com.formdev.flatlaf.util.UIScale;
 import org.asdfjkl.jfxchess.gui.BrowserTabBar;
 import org.asdfjkl.jfxchess.gui.BrowserTabItem;
 import org.asdfjkl.jfxchess.gui.ChessExportGamesWorker;
+import org.asdfjkl.jfxchess.gui.ChessReplaceGameWorker;
+import org.asdfjkl.jfxchess.gui.ChessSaveGameWorker;
 import org.asdfjkl.jfxchess.gui.Controller_Board;
 import org.asdfjkl.jfxchess.gui.Controller_Engine;
 import org.asdfjkl.jfxchess.gui.Controller_Pgn;
@@ -106,7 +108,11 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.prefs.Preferences;
 
 public class TestCases {
@@ -1631,6 +1637,9 @@ public class TestCases {
             verifyStaleGameInfoBinding();
             verifySearchResultsRemap();
             verifyReplaceFinishRebind();
+            verifyPgnCancelSafety();
+            verifyCbhCancelSafety();
+            verifyWorkerCancelSafety();
 
             System.out.println("testing chess database session synchronization ... pass");
         } catch (Exception e) {
@@ -1948,6 +1957,310 @@ public class TestCases {
             }
         } finally {
             spyDb.close();
+        }
+    }
+
+    private static ProgressListener makeCancelAfterPolls(int allowCalls) {
+        AtomicInteger polls = new AtomicInteger(0);
+        return new ProgressListener() {
+            @Override
+            public void onProgress(int percent) {
+            }
+
+            @Override
+            public boolean isCancelled() {
+                return polls.incrementAndGet() > allowCalls;
+            }
+        };
+    }
+
+    private static ProgressListener makeCancelOnProgress() {
+        AtomicBoolean cancelled = new AtomicBoolean(false);
+        return new ProgressListener() {
+            @Override
+            public void onProgress(int percent) {
+                cancelled.set(true);
+            }
+
+            @Override
+            public boolean isCancelled() {
+                return cancelled.get();
+            }
+        };
+    }
+
+    private void verifyPgnCancelSafety() throws IOException {
+        File tempFile = File.createTempFile("test_pgn_cancel_", ".pgn");
+        tempFile.deleteOnExit();
+
+        PgnChessDatabase db = new PgnChessDatabase();
+        try {
+            db.createNew(tempFile.getAbsolutePath());
+            db.appendGame(makeSyncTestGame("Event 1", "Alice", "Opp1", "1-0", "e2e4"));
+            db.appendGame(makeSyncTestGame("Event 2", "Bob", "Opp2", "0-1", "d2d4"));
+            db.appendGame(makeSyncTestGame("Event 3", "Alice", "Opp3", "1/2-1/2", "c2c4"));
+            db.appendGame(makeSyncTestGame("Event 4", "Carol", "Opp4", "1-0", "g1f3"));
+
+            ArrayList<GameInfo> priorIndex = db.getIndex();
+            long priorRev = db.getRevision();
+            AtomicInteger rebuiltEvents = new AtomicInteger(0);
+            db.addListener(ev -> {
+                if (ev.getType() == ChessDatabaseEvent.Type.INDEX_REBUILT) {
+                    rebuiltEvents.incrementAndGet();
+                }
+            });
+
+            // Mid-way cancelled scanGames() must leave prior index and revision intact.
+            db.scanGames(makeCancelAfterPolls(4));
+            ArrayList<GameInfo> afterCancelScan = db.getIndex();
+            if (afterCancelScan.size() != priorIndex.size()) {
+                throw new RuntimeException("PGN cancelled scanGames overwrote index: expected "
+                        + priorIndex.size() + " got " + afterCancelScan.size());
+            }
+            for (int i = 0; i < priorIndex.size(); i++) {
+                if (!priorIndex.get(i).getId().equals(afterCancelScan.get(i).getId())) {
+                    throw new RuntimeException("PGN cancelled scanGames altered UUID at index " + i);
+                }
+            }
+            if (db.getRevision() != priorRev || rebuiltEvents.get() != 0) {
+                throw new RuntimeException("PGN cancelled scanGames bumped revision or published INDEX_REBUILT");
+            }
+
+            // Mid-way cancelled header search must leave searchActive=false and results empty.
+            SearchPattern alicePat = new SearchPattern();
+            alicePat.setSearchGameData(true);
+            alicePat.setWhiteName("Alice");
+            db.search(alicePat, makeCancelAfterPolls(2));
+            if (db.isSearchActive() || !db.getSearchResults().isEmpty()) {
+                throw new RuntimeException("PGN cancelled header search mutated searchActive/results");
+            }
+
+            // Mid-way cancelled position search must leave searchActive=false and results empty.
+            SearchPattern posPat = buildExactPosPattern(new Board(true));
+            db.search(posPat, makeCancelAfterPolls(2));
+            if (db.isSearchActive() || !db.getSearchResults().isEmpty()) {
+                throw new RuntimeException("PGN cancelled position search mutated searchActive/results");
+            }
+
+            // Mid-way cancelled search must preserve an existing active search filter.
+            SearchPattern carolPat = new SearchPattern();
+            carolPat.setSearchGameData(true);
+            carolPat.setWhiteName("Carol");
+            db.search(carolPat);
+            if (!db.isSearchActive() || db.getSearchResults().size() != 1) {
+                throw new RuntimeException("Expected 1 hit for Carol before cancel check");
+            }
+            db.search(alicePat, makeCancelAfterPolls(2));
+            if (!db.isSearchActive()
+                    || db.getSearchResults().size() != 1
+                    || !"Event 4".equals(db.getSearchResults().get(0).getEvent())) {
+                throw new RuntimeException("PGN cancelled search overwrote prior active search results");
+            }
+        } finally {
+            db.close();
+        }
+    }
+
+    private void verifyCbhCancelSafety() throws IOException {
+        Path tempDir = Files.createTempDirectory("test_cbh_cancel_");
+        CbhChessDatabase cbhDb = new CbhChessDatabase();
+        TwoCbhChessDatabase twoCbhDb = new TwoCbhChessDatabase();
+        try {
+            cbhDb.createNew(tempDir.resolve("cancel_classic.cbh").toString());
+            verifyCbFormatCancelSafety(cbhDb, "CBH");
+
+            twoCbhDb.createNew(tempDir.resolve("cancel_modern.2cbh").toString());
+            verifyCbFormatCancelSafety(twoCbhDb, "2CBH");
+        } finally {
+            closeQuietly(cbhDb);
+            closeQuietly(twoCbhDb);
+            deleteDirQuietly(tempDir);
+        }
+    }
+
+    private void verifyCbFormatCancelSafety(ChessDatabase db, String label) throws IOException {
+        db.appendGame(makeSyncTestGame("Event 1", "Alice", "Opp1", "1-0", "e2e4"));
+        db.appendGame(makeSyncTestGame("Event 2", "Bob", "Opp2", "0-1", "d2d4"));
+        db.appendGame(makeSyncTestGame("Event 3", "Alice", "Opp3", "1/2-1/2", "c2c4"));
+        db.appendGame(makeSyncTestGame("Event 4", "Carol", "Opp4", "1-0", "g1f3"));
+        db.appendGame(makeSyncTestGame("Event 5", "Dave", "Opp5", "0-1", "b1c3"));
+
+        ArrayList<GameInfo> priorIndex = db.getIndex();
+        long priorRev = db.getRevision();
+        AtomicInteger rebuiltEvents = new AtomicInteger(0);
+        db.addListener(ev -> {
+            if (ev.getType() == ChessDatabaseEvent.Type.INDEX_REBUILT) {
+                rebuiltEvents.incrementAndGet();
+            }
+        });
+
+        // Cancelled scanGames() must keep prior index intact without INDEX_REBUILT.
+        db.scanGames(makeCancelOnProgress());
+        ArrayList<GameInfo> afterCancelScan = db.getIndex();
+        if (afterCancelScan.size() != priorIndex.size()) {
+            throw new RuntimeException(label + " cancelled scanGames overwrote index: expected "
+                    + priorIndex.size() + " got " + afterCancelScan.size());
+        }
+        for (int i = 0; i < priorIndex.size(); i++) {
+            if (!priorIndex.get(i).getId().equals(afterCancelScan.get(i).getId())) {
+                throw new RuntimeException(label + " cancelled scanGames altered UUID at index " + i);
+            }
+        }
+        if (db.getRevision() != priorRev || rebuiltEvents.get() != 0) {
+            throw new RuntimeException(label + " cancelled scanGames bumped revision or published INDEX_REBUILT");
+        }
+
+        // Cancelled header search must keep searchActive=false and results empty.
+        SearchPattern alicePat = new SearchPattern();
+        alicePat.setSearchGameData(true);
+        alicePat.setWhiteName("Alice");
+        db.search(alicePat, makeCancelAfterPolls(2));
+        if (db.isSearchActive() || !db.getSearchResults().isEmpty()) {
+            throw new RuntimeException(label + " cancelled header search mutated searchActive/results");
+        }
+
+        // Cancelled position search must keep searchActive=false and results empty.
+        SearchPattern posPat = buildExactPosPattern(new Board(true));
+        db.search(posPat, makeCancelAfterPolls(2));
+        if (db.isSearchActive() || !db.getSearchResults().isEmpty()) {
+            throw new RuntimeException(label + " cancelled position search mutated searchActive/results");
+        }
+
+        // Cancelled search must preserve prior active search hits.
+        SearchPattern carolPat = new SearchPattern();
+        carolPat.setSearchGameData(true);
+        carolPat.setWhiteName("Carol");
+        db.search(carolPat);
+        if (!db.isSearchActive() || db.getSearchResults().size() != 1) {
+            throw new RuntimeException(label + " expected 1 Carol hit before cancel check");
+        }
+        db.search(alicePat, makeCancelAfterPolls(2));
+        if (!db.isSearchActive()
+                || db.getSearchResults().size() != 1
+                || !"Event 4".equals(db.getSearchResults().get(0).getEvent())) {
+            throw new RuntimeException(label + " cancelled search overwrote prior active search results");
+        }
+    }
+
+    private void verifyWorkerCancelSafety() throws Exception {
+        File replaceFile = File.createTempFile("test_worker_replace_", ".pgn");
+        File saveFile = File.createTempFile("test_worker_save_", ".pgn");
+        replaceFile.deleteOnExit();
+        saveFile.deleteOnExit();
+
+        // 1. Cancelled ChessReplaceGameWorker must deliver "CANCELLED", never a stack trace.
+        CountDownLatch enteredReplace = new CountDownLatch(1);
+        CountDownLatch releaseReplace = new CountDownLatch(1);
+        PgnChessDatabase blockingReplaceDb = new PgnChessDatabase() {
+            @Override
+            public void replaceGame(Game newGame, GameInfo info, ProgressListener listener)
+                    throws IOException {
+                enteredReplace.countDown();
+                try {
+                    releaseReplace.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                super.replaceGame(newGame, info, listener);
+            }
+        };
+
+        try {
+            blockingReplaceDb.createNew(replaceFile.getAbsolutePath());
+            GameInfo info = blockingReplaceDb.appendGame(
+                    makeSyncTestGame("Replace Orig", "W", "B", "1-0", "e2e4"));
+            Game updated = makeSyncTestGame("Replace New", "W", "B", "0-1", "d2d4");
+
+            CountDownLatch replaceDone = new CountDownLatch(1);
+            AtomicReference<String> replaceResult = new AtomicReference<>();
+            ChessReplaceGameWorker replaceWorker = new ChessReplaceGameWorker(
+                    blockingReplaceDb, updated, info, result -> {
+                        replaceResult.set(result);
+                        replaceDone.countDown();
+                    });
+            replaceWorker.execute();
+            if (!enteredReplace.await(5, TimeUnit.SECONDS)) {
+                throw new RuntimeException("ChessReplaceGameWorker did not enter replaceGame");
+            }
+            replaceWorker.cancel(false);
+            releaseReplace.countDown();
+            if (!replaceDone.await(5, TimeUnit.SECONDS)) {
+                throw new RuntimeException("ChessReplaceGameWorker listener was not invoked");
+            }
+            if (!"CANCELLED".equals(replaceResult.get())) {
+                throw new RuntimeException("Cancelled ChessReplaceGameWorker returned unexpected result: "
+                        + replaceResult.get());
+            }
+        } finally {
+            blockingReplaceDb.close();
+        }
+
+        // 2. ChessSaveGameWorker cancelled BEFORE appendGame() must skip disk write.
+        AtomicInteger appendCalls = new AtomicInteger(0);
+        PgnChessDatabase preCancelSaveDb = new PgnChessDatabase() {
+            @Override
+            public GameInfo appendGame(Game game) throws IOException {
+                appendCalls.incrementAndGet();
+                return super.appendGame(game);
+            }
+        };
+        try {
+            preCancelSaveDb.createNew(saveFile.getAbsolutePath());
+            Game g = makeSyncTestGame("Skip Save", "W", "B", "*", "e2e4");
+            ChessSaveGameWorker preCancelledWorker = new ChessSaveGameWorker(preCancelSaveDb, g, null) {
+                GameInfo invokeBackground() throws Exception {
+                    return doInBackground();
+                }
+            };
+            preCancelledWorker.cancel(false);
+            java.lang.reflect.Method bg = preCancelledWorker.getClass().getDeclaredMethod("invokeBackground");
+            bg.setAccessible(true);
+            Object res = bg.invoke(preCancelledWorker);
+            if (appendCalls.get() != 0 || res != null) {
+                throw new RuntimeException("Pre-cancelled ChessSaveGameWorker must not call appendGame");
+            }
+        } finally {
+            preCancelSaveDb.close();
+        }
+
+        // 3. ChessSaveGameWorker cancelled AFTER appendGame() committed must still deliver GameInfo.
+        AtomicReference<ChessSaveGameWorker> saveWorkerRef = new AtomicReference<>();
+        AtomicReference<GameInfo> committedInfoRef = new AtomicReference<>();
+        PgnChessDatabase postCancelSaveDb = new PgnChessDatabase() {
+            @Override
+            public GameInfo appendGame(Game game) throws IOException {
+                GameInfo appended = super.appendGame(game);
+                committedInfoRef.set(appended);
+                ChessSaveGameWorker w = saveWorkerRef.get();
+                if (w != null) {
+                    w.cancel(false);
+                }
+                return appended;
+            }
+        };
+        try {
+            postCancelSaveDb.createNew(saveFile.getAbsolutePath());
+            Game g = makeSyncTestGame("Committed Save", "W", "B", "1-0", "e2e4");
+            CountDownLatch saveDone = new CountDownLatch(1);
+            AtomicReference<GameInfo> deliveredInfo = new AtomicReference<>();
+            AtomicReference<Throwable> deliveredError = new AtomicReference<>();
+            ChessSaveGameWorker saveWorker = new ChessSaveGameWorker(postCancelSaveDb, g, (info, err) -> {
+                deliveredInfo.set(info);
+                deliveredError.set(err);
+                saveDone.countDown();
+            });
+            saveWorkerRef.set(saveWorker);
+            saveWorker.execute();
+            if (!saveDone.await(5, TimeUnit.SECONDS)) {
+                throw new RuntimeException("ChessSaveGameWorker dropped callback after appendGame committed");
+            }
+            if (deliveredError.get() != null
+                    || deliveredInfo.get() == null
+                    || !committedInfoRef.get().getId().equals(deliveredInfo.get().getId())) {
+                throw new RuntimeException("ChessSaveGameWorker failed to deliver committed GameInfo after cancel");
+            }
+        } finally {
+            postCancelSaveDb.close();
         }
     }
 
@@ -4543,9 +4856,83 @@ public class TestCases {
             verifyCorruptScannerBounds();
             verifyCorruptParallelSearch();
 
+            // 9. Verify mid-way scanGames() and search() cancel safety on SCID5
+            verifyScid5CancelSafety(scidFile);
+
             System.out.println("testing SCID5 search ... pass");
         } catch (IOException e) {
             throw new RuntimeException(e);
+        }
+    }
+
+    private void verifyScid5CancelSafety(String sampleSi5Path) throws IOException {
+        Scid5ChessDatabase db = new Scid5ChessDatabase();
+        try {
+            db.open(sampleSi5Path);
+            db.scanGames();
+
+            ArrayList<GameInfo> priorIndex = db.getIndex();
+            int priorAllCount = db.getAllEntries().size();
+            long priorRev = db.getRevision();
+            if (priorIndex.size() < 4) {
+                throw new RuntimeException("Expected at least 4 games in sample SCID5 DB");
+            }
+
+            AtomicInteger rebuiltEvents = new AtomicInteger(0);
+            db.addListener(ev -> {
+                if (ev.getType() == ChessDatabaseEvent.Type.INDEX_REBUILT) {
+                    rebuiltEvents.incrementAndGet();
+                }
+            });
+
+            // Mid-way cancelled scanGames() must leave prior index, allEntries, and revision intact.
+            db.scanGames(makeCancelAfterPolls(4));
+            ArrayList<GameInfo> afterCancelScan = db.getIndex();
+            if (afterCancelScan.size() != priorIndex.size()
+                    || db.getAllEntries().size() != priorAllCount) {
+                throw new RuntimeException("SCID5 cancelled scanGames overwrote index/allEntries: expected "
+                        + priorIndex.size() + "/" + priorAllCount + " got "
+                        + afterCancelScan.size() + "/" + db.getAllEntries().size());
+            }
+            for (int i = 0; i < priorIndex.size(); i++) {
+                if (!priorIndex.get(i).getId().equals(afterCancelScan.get(i).getId())) {
+                    throw new RuntimeException("SCID5 cancelled scanGames altered UUID at index " + i);
+                }
+            }
+            if (db.getRevision() != priorRev || rebuiltEvents.get() != 0) {
+                throw new RuntimeException("SCID5 cancelled scanGames bumped revision or published INDEX_REBUILT");
+            }
+
+            // Mid-way cancelled header search must keep isSearchActive() == false and results empty.
+            db.resetSearch();
+            SearchPattern eventPattern = new SearchPattern();
+            eventPattern.setEvent("Paris Opera");
+            db.search(eventPattern, makeCancelOnProgress());
+            if (db.isSearchActive() || !db.getSearchResults().isEmpty()) {
+                throw new RuntimeException("SCID5 cancelled header search mutated searchActive/results");
+            }
+
+            // Mid-way cancelled position search must keep isSearchActive() == false and results empty.
+            SearchPattern posPattern = buildExactPosPattern(playMoves("1. e4 e5"));
+            db.search(posPattern, makeCancelAfterPolls(3));
+            if (db.isSearchActive() || !db.getSearchResults().isEmpty()) {
+                throw new RuntimeException("SCID5 cancelled position search mutated searchActive/results");
+            }
+
+            // Mid-way cancelled search must preserve prior active search results.
+            db.search(eventPattern);
+            if (!db.isSearchActive() || db.getSearchResults().size() != 2) {
+                throw new RuntimeException("Expected 2 Paris Opera hits before cancel check");
+            }
+            SearchPattern kasparovPattern = new SearchPattern();
+            kasparovPattern.setWhiteName("Kasparov");
+            kasparovPattern.setIgnoreNameColor(true);
+            db.search(kasparovPattern, makeCancelOnProgress());
+            if (!db.isSearchActive() || db.getSearchResults().size() != 2) {
+                throw new RuntimeException("SCID5 cancelled search overwrote prior active search results");
+            }
+        } finally {
+            closeQuietly(db);
         }
     }
 
