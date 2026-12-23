@@ -102,9 +102,15 @@ public class GameSession {
         Game oldGame = this.game;
         this.game = Objects.requireNonNull(game, "game");
         boolean wasDirty = dirty;
+        boolean wasStale = stale;
         dirty = false;
+        stale = false;
+        previousPlayMode = Model_JFXChess.MODE_ENTER_MOVES;
         propertyChangeSupport.firePropertyChange(PROP_GAME_CHANGED, oldGame, game);
         propertyChangeSupport.firePropertyChange("dirtyChanged", wasDirty, false);
+        if (wasStale) {
+            propertyChangeSupport.firePropertyChange("staleChanged", true, false);
+        }
     }
 
     // Update PGN headers on the session's game, mark dirty, and notify listeners.
@@ -256,6 +262,7 @@ public class GameSession {
     }
 
     public void close() {
+        mode = Model_JFXChess.MODE_ENTER_MOVES;
         cancelPendingBookMove();
         EngineSession toStop;
         synchronized (this) {
@@ -436,7 +443,7 @@ public class GameSession {
     }
 
     private Engine activeEngine;
-    private int previousPlayMode = -1;
+    private int previousPlayMode = Model_JFXChess.MODE_ENTER_MOVES;
 
     public Engine getActiveEngine() {
         if (activeEngine != null) {
