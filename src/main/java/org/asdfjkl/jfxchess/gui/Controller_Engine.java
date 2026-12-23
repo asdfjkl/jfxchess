@@ -236,22 +236,31 @@ public class Controller_Engine implements PropertyChangeListener {
 
     public ActionListener incMultiPV(GameSession session) {
         return e -> {
-            if (session.getMode() == Model_JFXChess.MODE_ANALYSIS) {
-                Engine activeEngine = session.getActiveEngine();
-                if (activeEngine != null && activeEngine.supportsMultiPV()) {
-                    int currentMultiPv = activeEngine.getMultiPV();
-                    int maxPv = Math.min(activeEngine.getMaxMultiPV(), Model_JFXChess.MAX_PV);
-                    if (currentMultiPv < maxPv) {
-                        currentMultiPv++;
-                        activeEngine.setMultiPV(currentMultiPv);
-                        model.setMultiPv(currentMultiPv);
-                        sendCommand(session, "stop");
-                        sendCommand(session, "isready");
-                        sendCommand(session, "setoption name MultiPV value " + currentMultiPv);
-                        sendCommand(session, "isready");
-                        sendCommand(session, "go infinite");
-                    }
+            if (session == null || session.getMode() != Model_JFXChess.MODE_ANALYSIS) {
+                return;
+            }
+
+            Engine activeEngine = session.getActiveEngine();
+            if (activeEngine == null || !activeEngine.supportsMultiPV()) {
+                return;
+            }
+
+            int currentMultiPv = activeEngine.getMultiPV();
+            int maxPv = Math.min(activeEngine.getMaxMultiPV(), Model_JFXChess.MAX_PV);
+            if (currentMultiPv < maxPv) {
+                currentMultiPv++;
+                activeEngine.setMultiPV(currentMultiPv);
+                if (session == model.getGameSession()
+                        && model.activeEngine != null
+                        && model.activeEngine.equals(activeEngine)) {
+                    model.setMultiPv(currentMultiPv);
                 }
+                syncCatalogMultiPv(activeEngine, currentMultiPv);
+                sendCommand(session, "stop");
+                sendCommand(session, "isready");
+                sendCommand(session, "setoption name MultiPV value " + currentMultiPv);
+                sendCommand(session, "isready");
+                sendCommand(session, "go infinite");
             }
         };
     }
@@ -262,23 +271,76 @@ public class Controller_Engine implements PropertyChangeListener {
 
     public ActionListener decMultiPV(GameSession session) {
         return e -> {
-            if (session.getMode() == Model_JFXChess.MODE_ANALYSIS) {
-                Engine activeEngine = session.getActiveEngine();
-                if (activeEngine != null && activeEngine.supportsMultiPV()) {
-                    int currentMultiPv = activeEngine.getMultiPV();
-                    if (currentMultiPv > 1) {
-                        currentMultiPv--;
-                        activeEngine.setMultiPV(currentMultiPv);
-                        model.setMultiPv(currentMultiPv);
-                        sendCommand(session, "stop");
-                        sendCommand(session, "isready");
-                        sendCommand(session, "setoption name MultiPV value " + currentMultiPv);
-                        sendCommand(session, "isready");
-                        sendCommand(session, "go infinite");
-                    }
+            if (session == null || session.getMode() != Model_JFXChess.MODE_ANALYSIS) {
+                return;
+            }
+
+            Engine activeEngine = session.getActiveEngine();
+            if (activeEngine == null || !activeEngine.supportsMultiPV()) {
+                return;
+            }
+
+            int currentMultiPv = activeEngine.getMultiPV();
+            if (currentMultiPv > 1) {
+                currentMultiPv--;
+                activeEngine.setMultiPV(currentMultiPv);
+                if (session == model.getGameSession()
+                        && model.activeEngine != null
+                        && model.activeEngine.equals(activeEngine)) {
+                    model.setMultiPv(currentMultiPv);
                 }
+                syncCatalogMultiPv(activeEngine, currentMultiPv);
+                sendCommand(session, "stop");
+                sendCommand(session, "isready");
+                sendCommand(session, "setoption name MultiPV value " + currentMultiPv);
+                sendCommand(session, "isready");
+                sendCommand(session, "go infinite");
             }
         };
+    }
+
+    // Propagate MultiPV edits to the matching catalog engine and analysis selection.
+    private void syncCatalogMultiPv(Engine source, int multiPv) {
+        if (source == null) {
+            return;
+        }
+
+        if (model.engines != null) {
+            int idx = model.engines.indexOf(source);
+            if (idx >= 0) {
+                model.engines.get(idx).setMultiPV(multiPv);
+            }
+        }
+
+        if (model.selectedAnalysisEngine != null && model.selectedAnalysisEngine.equals(source)) {
+            model.selectedAnalysisEngine.setMultiPV(multiPv);
+        }
+
+        if (model.activeEngine != null && model.activeEngine.equals(source)) {
+            model.activeEngine.setMultiPV(multiPv);
+        }
+    }
+
+    // Propagate Threads edits to the matching catalog engine and analysis selection.
+    private void syncCatalogThreads(Engine source, int nrThreads) {
+        if (source == null) {
+            return;
+        }
+
+        if (model.engines != null) {
+            int idx = model.engines.indexOf(source);
+            if (idx >= 0) {
+                model.engines.get(idx).setThreads(nrThreads);
+            }
+        }
+
+        if (model.selectedAnalysisEngine != null && model.selectedAnalysisEngine.equals(source)) {
+            model.selectedAnalysisEngine.setThreads(nrThreads);
+        }
+
+        if (model.activeEngine != null && model.activeEngine.equals(source)) {
+            model.activeEngine.setThreads(nrThreads);
+        }
     }
 
     public void sendNewPosition(GameSession session, String s) {
@@ -1248,9 +1310,12 @@ public class Controller_Engine implements PropertyChangeListener {
                         int newNrThreads = dlgThreads.getNrThreads();
                         if (newNrThreads != currentNrThreads) {
                             activeEngine.setThreads(newNrThreads);
-                            if (targetSession == model.getGameSession()) {
+                            if (targetSession == model.getGameSession()
+                                    && model.activeEngine != null
+                                    && model.activeEngine.equals(activeEngine)) {
                                 model.setNrThreads(newNrThreads);
                             }
+                            syncCatalogThreads(activeEngine, newNrThreads);
                         }
                     }
                 }

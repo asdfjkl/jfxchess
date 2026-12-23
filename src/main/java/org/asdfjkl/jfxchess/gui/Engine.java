@@ -22,6 +22,8 @@ import static java.lang.Integer.min;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Objects;
+import java.util.UUID;
 import org.asdfjkl.jfxchess.lib.CONSTANTS;
 
 public class Engine implements Comparator<Engine>{
@@ -31,6 +33,7 @@ public class Engine implements Comparator<Engine>{
     private static final String BOOL_TRUE = "true";
     private static final String BOOL_FALSE = "false";
 
+    private UUID engineId = UUID.randomUUID();
     private String name = "";
     private String path = "";
 
@@ -183,11 +186,12 @@ public class Engine implements Comparator<Engine>{
     public Engine makeCopy() {
 
         Engine copy = new Engine();
+        copy.engineId = this.engineId;
         copy.name = this.name;
         copy.path = this.path;
         copy.isInternal = this.isInternal;
 
-        for(EngineOption option : options) {
+        for (EngineOption option : options) {
             copy.addEngineOption(option.makeCopy());
         }
 
@@ -342,6 +346,25 @@ public class Engine implements Comparator<Engine>{
             }
         }
         return false;
+    }
+
+    // Identify engines by logical UUID so makeCopy() instances match catalog entries.
+    @Override
+    public boolean equals(Object other) {
+        if (this == other) {
+            return true;
+        }
+        if (!(other instanceof Engine)) {
+            return false;
+        }
+
+        Engine that = (Engine) other;
+        return Objects.equals(engineId, that.engineId);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(engineId);
     }
 
     @Override
