@@ -25,9 +25,25 @@ import org.asdfjkl.jfxchess.lib.Move;
 
 import java.beans.PropertyChangeListener;
 import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 public class TabEngineMismatchTest {
+
+    private static final int IDLE_TAB_COUNT = 5;
+    private static final long IDLE_WAIT_MS = 350L;
+    private static final long EXPECTED_IDLE_POLL_MS = 100L;
+    private static final long THREAD_JOIN_MS = 2000L;
+    private static final int MIN_IDLE_POLLS = 2;
+    private static final int MAX_IDLE_POLLS = 10;
 
     public static void runAll() {
         testEngineAssociationMismatch();
@@ -35,6 +51,8 @@ public class TabEngineMismatchTest {
         testEngineLabelConfusion();
         testEngineListenerDroppedOnTabSwitch();
         testButtonStatesMismatch();
+        testLazyEngineSessionStartup();
+        testEngineThreadIdleAndVol();
     }
 
     public static void main(String[] args) {
@@ -352,6 +370,190 @@ public class TabEngineMismatchTest {
         }
 
         System.out.println("--> [OK]: Toggling engine switch correctly pauses and resumes previous play mode.");
+    }
+
+    /**
+     * Test 6: Lazy EngineSession startup on idle MODE_ENTER_MOVES tabs.
+     * Verifies creating 5 idle tabs starts 0 EngineThreads, while activating
+     * analysis/play lazily starts EngineSessions and attaches listeners only for them.
+     */
+    public static void testLazyEngineSessionStartup() {
+        System.out.println("\n--- [TEST 6] Testing Lazy EngineSession Startup on Idle Tabs ---");
+
+        Set<Thread> baselineThreads = liveEngineThreads();
+        Model_JFXChess model = new Model_JFXChess();
+        Workspace workspace = new Workspace();
+        model.setWorkspace(workspace);
+        Controller_Engine controllerEngine = new Controller_Engine(model);
+
+        List<GameSession> sessions = new ArrayList<>();
+        try {
+            for (int i = 0; i < IDLE_TAB_COUNT; i++) {
+                Game g = new Game();
+                g.getRootNode().setBoard(new Board(true));
+                GameSession session = workspace.createSession(g);
+                model.setGameSession(session);
+                session.setActiveEngine(model.selectedAnalysisEngine.makeCopy());
+                controllerEngine.activateEnterMovesMode(session);
+                sessions.add(session);
+            }
+
+            // Switch back across idle tabs to confirm tab switching stays lazy.
+            for (GameSession session : sessions) {
+                model.setGameSession(session);
+                workspace.setActiveSession(session);
+            }
+
+            for (int i = 0; i < sessions.size(); i++) {
+                GameSession s = sessions.get(i);
+                if (getRawEngineSession(s) != null) {
+                    throw new AssertionError("Idle tab " + i + " eagerly created an EngineSession!");
+                }
+                if (s.getActiveEngine() == null) {
+                    throw new AssertionError("Idle tab " + i + " lost its configured activeEngine!");
+                }
+            }
+
+            int idleSpawned = countNewEngineThreads(baselineThreads);
+            if (idleSpawned != 0) {
+                throw new AssertionError("Expected 0 EngineThreads for 5 idle tabs, found: " + idleSpawned);
+            }
+
+            // Activate analysis on tab 0 and play white on tab 1.
+            GameSession analysisTab = sessions.get(0);
+            GameSession playTab = sessions.get(1);
+            controllerEngine.activateAnalysisMode(analysisTab);
+            controllerEngine.activatePlayWhiteMode(playTab, model.botEngines.get(0).makeCopy());
+
+            EngineSession analysisEs = getRawEngineSession(analysisTab);
+            EngineSession playEs = getRawEngineSession(playTab);
+            if (analysisEs == null || !hasListener(analysisEs)) {
+                throw new AssertionError("Activating analysis did not lazily attach EngineSession listener!");
+            }
+            if (playEs == null || !hasListener(playEs)) {
+                throw new AssertionError("Activating play mode did not lazily attach EngineSession listener!");
+            }
+            if (analysisEs.getActiveEngine() == null || playEs.getActiveEngine() == null) {
+                throw new AssertionError("Lazily created EngineSession did not sync activeEngine!");
+            }
+
+            for (int i = 2; i < sessions.size(); i++) {
+                if (getRawEngineSession(sessions.get(i)) != null) {
+                    throw new AssertionError("Unaffected idle tab " + i + " created an EngineSession!");
+                }
+            }
+
+            int activeSpawned = countNewEngineThreads(baselineThreads);
+            if (activeSpawned != 2) {
+                throw new AssertionError("Expected 2 EngineThreads after activating 2 tabs, found: " + activeSpawned);
+            }
+
+            System.out.println("--> [OK]: 5 idle tabs spawned 0 EngineThreads; activating 2 tabs attached listeners lazily.");
+        } finally {
+            workspace.closeAllSessions();
+        }
+    }
+
+    /**
+     * Test 7: EngineThread volatile fields and blocking idle poll.
+     */
+    public static void testEngineThreadIdleAndVol() {
+        System.out.println("\n--- [TEST 7] Testing EngineThread Volatile Fields & Idle Poll ---");
+
+        try {
+            Field processField = EngineThread.class.getDeclaredField("engineProcess");
+            if (!Modifier.isVolatile(processField.getModifiers())) {
+                throw new AssertionError("EngineThread.engineProcess must be volatile!");
+            }
+            Field pvField = EngineInfo.class.getDeclaredField("nrPvLines");
+            if (!Modifier.isVolatile(pvField.getModifiers())) {
+                throw new AssertionError("EngineInfo.nrPvLines must be volatile!");
+            }
+        } catch (NoSuchFieldException e) {
+            throw new AssertionError("Expected field missing", e);
+        }
+
+        AtomicInteger pollCount = new AtomicInteger(0);
+        AtomicLong lastPollMs = new AtomicLong(-1L);
+        AtomicInteger infoEvents = new AtomicInteger(0);
+
+        LinkedBlockingQueue<String> trackingQueue = new LinkedBlockingQueue<>() {
+            @Override
+            public String poll(long timeout, TimeUnit unit) throws InterruptedException {
+                pollCount.incrementAndGet();
+                lastPollMs.set(unit.toMillis(timeout));
+                return super.poll(timeout, unit);
+            }
+        };
+
+        EngineThread thread = new EngineThread(trackingQueue);
+        thread.addPropertyChangeListener(evt -> infoEvents.incrementAndGet());
+        thread.start();
+
+        try {
+            Thread.sleep(IDLE_WAIT_MS);
+            int polls = pollCount.get();
+            if (polls < MIN_IDLE_POLLS || polls > MAX_IDLE_POLLS) {
+                throw new AssertionError("Idle EngineThread must block on poll(100ms); expected "
+                        + MIN_IDLE_POLLS + ".." + MAX_IDLE_POLLS + " polls in "
+                        + IDLE_WAIT_MS + "ms, got " + polls);
+            }
+            if (lastPollMs.get() != EXPECTED_IDLE_POLL_MS) {
+                throw new AssertionError("Expected idle poll timeout " + EXPECTED_IDLE_POLL_MS
+                        + "ms, got " + lastPollMs.get() + "ms");
+            }
+            if (infoEvents.get() != 0) {
+                throw new AssertionError("Idle EngineThread emitted " + infoEvents.get()
+                        + " INFO events while no engine was running!");
+            }
+
+            thread.terminate();
+            thread.join(THREAD_JOIN_MS);
+            if (thread.isAlive()) {
+                throw new AssertionError("Idle EngineThread did not exit promptly after terminate()!");
+            }
+            System.out.println("--> [OK]: EngineThread volatile fields and 100ms idle poll verified (polls=" + polls + ").");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError("Interrupted while testing idle EngineThread", e);
+        } finally {
+            thread.terminate();
+            try {
+                thread.join(THREAD_JOIN_MS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    private static EngineSession getRawEngineSession(GameSession session) {
+        try {
+            Field f = GameSession.class.getDeclaredField("engineSession");
+            f.setAccessible(true);
+            return (EngineSession) f.get(session);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError("Cannot read GameSession.engineSession", e);
+        }
+    }
+
+    private static Set<Thread> liveEngineThreads() {
+        Set<Thread> threads = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (Thread t : Thread.getAllStackTraces().keySet()) {
+            if (t instanceof EngineThread && t.isAlive()) {
+                threads.add(t);
+            }
+        }
+        return threads;
+    }
+
+    private static int countNewEngineThreads(Set<Thread> baseline) {
+        int count = 0;
+        for (Thread t : Thread.getAllStackTraces().keySet()) {
+            if (t instanceof EngineThread && t.isAlive() && !baseline.contains(t)) {
+                count++;
+            }
+        }
+        return count;
     }
 
     private static boolean hasListener(EngineSession session) {

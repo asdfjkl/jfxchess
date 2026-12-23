@@ -79,13 +79,18 @@ public class Controller_Engine implements PropertyChangeListener {
         this.model = model;
         model.addListener(this);
         initWorkspaceListeners();
-        ensureSessionEngineListener(model.getGameSession());
+        listenToActiveEngineSession();
+    }
+
+    private boolean isEngineActiveMode(GameSession session) {
+        return session != null && session.getMode() != Model_JFXChess.MODE_ENTER_MOVES;
     }
 
     private void ensureSessionEngineListener(GameSession session) {
         if (session == null) {
             return;
         }
+        initWorkspaceListeners();
         EngineSession engineSession = session.getEngineSession();
         if (engineSession == null || registeredEngineSessions.contains(engineSession)) {
             return;
@@ -125,15 +130,21 @@ public class Controller_Engine implements PropertyChangeListener {
             observedWorkspace.removePropertyChangeListener(workspaceListener);
         }
         observedWorkspace = ws;
+        // Skip idle MODE_ENTER_MOVES tabs; attach listeners lazily when an engine starts.
         for (GameSession s : ws.getSessions()) {
-            ensureSessionEngineListener(s);
+            if (isEngineActiveMode(s)) {
+                ensureSessionEngineListener(s);
+            }
         }
         ws.addPropertyChangeListener(workspaceListener);
     }
 
     private void onWorkspaceChanged(PropertyChangeEvent evt) {
         if (PROP_SESSION_ADDED.equals(evt.getPropertyName())) {
-            ensureSessionEngineListener((GameSession) evt.getNewValue());
+            GameSession added = (GameSession) evt.getNewValue();
+            if (isEngineActiveMode(added)) {
+                ensureSessionEngineListener(added);
+            }
             return;
         }
         if (PROP_SESSION_REMOVED.equals(evt.getPropertyName())) {
@@ -146,16 +157,22 @@ public class Controller_Engine implements PropertyChangeListener {
     }
 
     private void listenToActiveEngineSession() {
-        ensureSessionEngineListener(model.getGameSession());
+        initWorkspaceListeners();
+        GameSession active = model.getGameSession();
+        if (isEngineActiveMode(active)) {
+            ensureSessionEngineListener(active);
+        }
     }
 
     public void sendCommand(GameSession session, String cmd) {
-        if (session != null) {
-            try {
-                session.getEngineSession().sendCommand(cmd);
-            } catch (InterruptedException e) {
-                e.printStackTrace();
-            }
+        if (session == null) {
+            return;
+        }
+        ensureSessionEngineListener(session);
+        try {
+            session.getEngineSession().sendCommand(cmd);
+        } catch (InterruptedException e) {
+            e.printStackTrace();
         }
     }
 
@@ -164,6 +181,14 @@ public class Controller_Engine implements PropertyChangeListener {
     }
 
     public void stopEngine(GameSession session) {
+        if (session == null) {
+            return;
+        }
+        // Avoid spawning an EngineSession just to stop an already idle tab.
+        if (!trackedSessionEngines.containsKey(session)
+                && session.getMode() == Model_JFXChess.MODE_ENTER_MOVES) {
+            return;
+        }
         sendCommand(session, "stop");
         sendCommand(session, "quit");
     }
@@ -177,6 +202,7 @@ public class Controller_Engine implements PropertyChangeListener {
             return;
         }
         session.setActiveEngine(activeEngine);
+        ensureSessionEngineListener(session);
         stopEngine(session);
 
         // Fail fast if engine binary path is blank or missing on disk (avoids 1.5s UI stall).
