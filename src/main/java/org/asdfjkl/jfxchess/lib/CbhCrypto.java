@@ -50,8 +50,34 @@ final class CbhCrypto {
     static final int[] OP_DY = new int[256];
 
     static final int[] SBOX_INV = new int[256];
-    static final int[] SBOX_FWD = new int[256];
+    static final int[] SBOX_FWD = {
+        0xAA, 0x49, 0x39, 0xD8, 0x5D, 0xC2, 0xB1, 0xB2, 0x47, 0x76, 0xB5, 0xA5, 0xB8, 0xCB, 0x53, 0x7F,
+        0x6B, 0x8D, 0x79, 0xBE, 0xEB, 0x21, 0x99, 0xD2, 0x57, 0x4D, 0xB4, 0xBF, 0x62, 0xBD, 0x24, 0x96,
+        0xA7, 0x48, 0x28, 0x6E, 0x2F, 0x5A, 0x18, 0x4E, 0xF8, 0x43, 0xD7, 0x63, 0x9C, 0xE6, 0x2E, 0xC6,
+        0x26, 0x88, 0x30, 0x61, 0x6F, 0x14, 0xA9, 0x68, 0xEE, 0xFB, 0x77, 0xE2, 0xA6, 0x05, 0x8B, 0xA1,
+        0x98, 0x32, 0x52, 0x02, 0x97, 0xE1, 0x41, 0xC3, 0x7C, 0xE4, 0x06, 0xB7, 0x55, 0xD9, 0x2C, 0xAE,
+        0x37, 0xF6, 0x3F, 0x08, 0x93, 0x73, 0x5E, 0x78, 0x35, 0xF2, 0x6D, 0x71, 0xA2, 0xF3, 0x16, 0x58,
+        0x3D, 0xFA, 0xE9, 0xBA, 0xD4, 0xDD, 0x4A, 0xC4, 0x0E, 0xFE, 0x5F, 0x75, 0x07, 0x89, 0x34, 0x2D,
+        0xC1, 0x8E, 0xF5, 0x64, 0x17, 0x70, 0xA4, 0x7B, 0xDA, 0xE0, 0x85, 0xC5, 0x0B, 0x90, 0xF9, 0x84,
+        0xFF, 0x15, 0x36, 0x09, 0x9E, 0x7D, 0xDE, 0xBB, 0xDF, 0xBC, 0x3A, 0x12, 0x33, 0x13, 0x19, 0xE5,
+        0x94, 0x50, 0x11, 0xEA, 0x31, 0x01, 0x5C, 0x95, 0xCA, 0xD3, 0x1D, 0x7E, 0xEF, 0x44, 0x80, 0xA0,
+        0x1F, 0x83, 0x00, 0x4B, 0x67, 0x20, 0x5B, 0x2A, 0x92, 0xB6, 0x60, 0x1A, 0x42, 0x0F, 0x0D, 0xB0,
+        0xD1, 0x23, 0xF0, 0x7A, 0x54, 0x4F, 0xF4, 0xA8, 0x72, 0xE7, 0x40, 0x38, 0x59, 0x87, 0xE8, 0x6C,
+        0x86, 0x04, 0xF1, 0x8C, 0xCE, 0x6A, 0xDB, 0x81, 0x82, 0x9A, 0x1B, 0x9D, 0x0A, 0x2B, 0x8F, 0xCD,
+        0xED, 0x10, 0x74, 0x69, 0xD6, 0x51, 0xB9, 0x45, 0x3B, 0x56, 0x91, 0xFD, 0xAB, 0x66, 0x3E, 0x46,
+        0xB3, 0xFC, 0xC8, 0x9B, 0xC0, 0xE3, 0xA3, 0xAC, 0xC9, 0xEC, 0x27, 0x29, 0x9F, 0x25, 0xC7, 0xCC,
+        0x65, 0x4C, 0xD5, 0x1E, 0xCF, 0x03, 0x8A, 0xAF, 0xF7, 0xAD, 0x3C, 0xD0, 0x22, 0x1C, 0xDC, 0x0C
+    };
     private static final int[][][][] MOVE_ENCODE_TABLE = new int[6][8][8][8];
+
+    private static final int SLIDE_STEPS = 7;
+    private static final int Q3_SBOX_BASE = 171;
+    private static final int R3_SBOX_BASE = 199;
+    private static final int B3_SBOX_BASE = 213;
+    private static final int PROMO_CODE_QUEEN = 0;
+    private static final int PROMO_CODE_ROOK = 1;
+    private static final int PROMO_CODE_BISHOP = 2;
+    private static final int PROMO_CODE_KNIGHT = 3;
 
     private static final int[] KNIGHT_DELTAS = {
         2, 1, 1, 2, -1, 2, -2, 1, -2, -1, -1, -2, 1, -2, 2, -1
@@ -60,7 +86,6 @@ final class CbhCrypto {
     static {
         Arrays.fill(OP_KIND, OP_UNMAPPED);
         Arrays.fill(SBOX_INV, -1);
-        Arrays.fill(SBOX_FWD, -1);
         for (int t = 0; t < 6; t++) {
             for (int s = 0; s < 8; s++) {
                 for (int dx = 0; dx < 8; dx++) {
@@ -97,42 +122,55 @@ final class CbhCrypto {
             reg(q1DiagDn[s - 1], ROSTER_QUEEN, 0, s, -s);
         }
 
-        // Q2 (27 unique mod-8 wrapped vectors)
+        // Q2 (28, including DiagDn s=4 at SBOX_FWD[167] = 0x2A)
         int[] q2Up = {0xE5, 0x94, 0x50, 0x11, 0xEA, 0x31, 0x01};
         int[] q2Right = {0x5C, 0x95, 0xCA, 0xD3, 0x1D, 0x7E, 0xEF};
         int[] q2DiagUp = {0x44, 0x80, 0xA0, 0x1F, 0x83, 0x00, 0x4B};
-        int[] q2DiagDn = {0x67, 0x20, 0x5B, 0x1F, 0x92, 0xB6, 0x60};
+        int[] q2DiagDn = {0x67, 0x20, 0x5B, 0x2A, 0x92, 0xB6, 0x60};
         for (int s = 1; s <= 7; s++) {
             reg(q2Up[s - 1], ROSTER_QUEEN, 1, 0, s);
             reg(q2Right[s - 1], ROSTER_QUEEN, 1, s, 0);
             reg(q2DiagUp[s - 1], ROSTER_QUEEN, 1, s, s);
-            if (s != 4) {
-                reg(q2DiagDn[s - 1], ROSTER_QUEEN, 1, s, -s);
-            }
+            reg(q2DiagDn[s - 1], ROSTER_QUEEN, 1, s, -s);
         }
 
-        // R1 & R2 (14 each)
+        // Q3 (28, slot 2, SBOX_FWD[171..198])
+        for (int s = 1; s <= SLIDE_STEPS; s++) {
+            int i = s - 1;
+            reg(SBOX_FWD[Q3_SBOX_BASE + i], ROSTER_QUEEN, 2, 0, s);
+            reg(SBOX_FWD[Q3_SBOX_BASE + SLIDE_STEPS + i], ROSTER_QUEEN, 2, s, 0);
+            reg(SBOX_FWD[Q3_SBOX_BASE + (2 * SLIDE_STEPS) + i], ROSTER_QUEEN, 2, s, s);
+            reg(SBOX_FWD[Q3_SBOX_BASE + (3 * SLIDE_STEPS) + i], ROSTER_QUEEN, 2, s, -s);
+        }
+
+        // R1, R2, R3 (14 each; R3 is slot 2, SBOX_FWD[199..212])
         int[] r1Up = {0x4E, 0xF8, 0x43, 0xD7, 0x63, 0x9C, 0xE6};
         int[] r1Right = {0x2E, 0xC6, 0x26, 0x88, 0x30, 0x61, 0x6F};
         int[] r2Up = {0x14, 0xA9, 0x68, 0xEE, 0xFB, 0x77, 0xE2};
         int[] r2Right = {0xA6, 0x05, 0x8B, 0xA1, 0x98, 0x32, 0x52};
-        for (int s = 1; s <= 7; s++) {
-            reg(r1Up[s - 1], ROSTER_ROOK, 0, 0, s);
-            reg(r1Right[s - 1], ROSTER_ROOK, 0, s, 0);
-            reg(r2Up[s - 1], ROSTER_ROOK, 1, 0, s);
-            reg(r2Right[s - 1], ROSTER_ROOK, 1, s, 0);
+        for (int s = 1; s <= SLIDE_STEPS; s++) {
+            int i = s - 1;
+            reg(r1Up[i], ROSTER_ROOK, 0, 0, s);
+            reg(r1Right[i], ROSTER_ROOK, 0, s, 0);
+            reg(r2Up[i], ROSTER_ROOK, 1, 0, s);
+            reg(r2Right[i], ROSTER_ROOK, 1, s, 0);
+            reg(SBOX_FWD[R3_SBOX_BASE + i], ROSTER_ROOK, 2, 0, s);
+            reg(SBOX_FWD[R3_SBOX_BASE + SLIDE_STEPS + i], ROSTER_ROOK, 2, s, 0);
         }
 
-        // B1 & B2 (14 each)
+        // B1, B2, B3 (14 each; B3 is slot 2, SBOX_FWD[213..226])
         int[] b1Up = {0x02, 0x97, 0xE1, 0x41, 0xC3, 0x7C, 0xE4};
         int[] b1Dn = {0x06, 0xB7, 0x55, 0xD9, 0x2C, 0xAE, 0x37};
         int[] b2Up = {0xF6, 0x3F, 0x08, 0x93, 0x73, 0x5E, 0x78};
         int[] b2Dn = {0x35, 0xF2, 0x6D, 0x71, 0xA2, 0xF3, 0x16};
-        for (int s = 1; s <= 7; s++) {
-            reg(b1Up[s - 1], ROSTER_BISHOP, 0, s, s);
-            reg(b1Dn[s - 1], ROSTER_BISHOP, 0, s, -s);
-            reg(b2Up[s - 1], ROSTER_BISHOP, 1, s, s);
-            reg(b2Dn[s - 1], ROSTER_BISHOP, 1, s, -s);
+        for (int s = 1; s <= SLIDE_STEPS; s++) {
+            int i = s - 1;
+            reg(b1Up[i], ROSTER_BISHOP, 0, s, s);
+            reg(b1Dn[i], ROSTER_BISHOP, 0, s, -s);
+            reg(b2Up[i], ROSTER_BISHOP, 1, s, s);
+            reg(b2Dn[i], ROSTER_BISHOP, 1, s, -s);
+            reg(SBOX_FWD[B3_SBOX_BASE + i], ROSTER_BISHOP, 2, s, s);
+            reg(SBOX_FWD[B3_SBOX_BASE + SLIDE_STEPS + i], ROSTER_BISHOP, 2, s, -s);
         }
 
         // N1, N2, N3 (8 each)
@@ -166,37 +204,9 @@ final class CbhCrypto {
             }
         }
 
-        // S-Box entries 0..63 (canonical order: NULL, K, O-O, O-O-O, Q1, R1, R2[0..10])
-        int[] sbox0To63 = {
-            0xAA,
-            0x49, 0x39, 0xD8, 0x5D, 0xC2, 0xB1, 0xB2, 0x47,
-            0x76, 0xB5,
-            0xA5, 0xB8, 0xCB, 0x53, 0x7F, 0x6B, 0x8D,
-            0x79, 0xBE, 0xEB, 0x21, 0x99, 0xD2, 0x57,
-            0x4D, 0xB4, 0xBF, 0x62, 0xBD, 0x24, 0x96,
-            0xA7, 0x48, 0x28, 0x6E, 0x2F, 0x5A, 0x18,
-            0x4E, 0xF8, 0x43, 0xD7, 0x63, 0x9C, 0xE6,
-            0x2E, 0xC6, 0x26, 0x88, 0x30, 0x61, 0x6F,
-            0x14, 0xA9, 0x68, 0xEE, 0xFB, 0x77, 0xE2,
-            0xA6, 0x05, 0x8B, 0xA1
-        };
-        for (int i = 0; i < sbox0To63.length; i++) {
-            SBOX_INV[sbox0To63[i]] = i;
-        }
-        SBOX_INV[0xDB] = 198;
-        SBOX_INV[0x8F] = 206;
-        SBOX_INV[0xB9] = 214;
-        SBOX_INV[0x3E] = 222;
-        SBOX_INV[0xA3] = 230;
-        SBOX_INV[0xC7] = 238;
-        SBOX_INV[0x8A] = 246;
-        SBOX_INV[0xDC] = 254;
-
-        for (int d = 0; d < 256; d++) {
-            int val = SBOX_INV[d];
-            if (val >= 0 && val < 256) {
-                SBOX_FWD[val] = d;
-            }
+        // Derive full 256-entry inverse S-box from verified SBOX_FWD bijection.
+        for (int i = 0; i < SBOX_FWD.length; i++) {
+            SBOX_INV[SBOX_FWD[i]] = i;
         }
     }
 
@@ -222,28 +232,29 @@ final class CbhCrypto {
         return MOVE_ENCODE_TABLE[pieceType][slot][dxMod8 & 7][dyMod8 & 7];
     }
 
+    // Verified ChessBase 0x29 promotion codes: 0=Q, 1=R, 2=B, 3=N.
     static int promoCodeToConstant(int promoIdx) {
-        if (promoIdx == 0) {
+        if (promoIdx == PROMO_CODE_QUEEN) {
             return CONSTANTS.QUEEN;
-        } else if (promoIdx == 1) {
-            return CONSTANTS.KNIGHT;
-        } else if (promoIdx == 2) {
-            return CONSTANTS.BISHOP;
-        } else if (promoIdx == 3) {
+        } else if (promoIdx == PROMO_CODE_ROOK) {
             return CONSTANTS.ROOK;
+        } else if (promoIdx == PROMO_CODE_BISHOP) {
+            return CONSTANTS.BISHOP;
+        } else if (promoIdx == PROMO_CODE_KNIGHT) {
+            return CONSTANTS.KNIGHT;
         }
         return CONSTANTS.EMPTY;
     }
 
     static int constantToPromoCode(int promoConst) {
         if (promoConst == CONSTANTS.QUEEN) {
-            return 0;
-        } else if (promoConst == CONSTANTS.KNIGHT) {
-            return 1;
-        } else if (promoConst == CONSTANTS.BISHOP) {
-            return 2;
+            return PROMO_CODE_QUEEN;
         } else if (promoConst == CONSTANTS.ROOK) {
-            return 3;
+            return PROMO_CODE_ROOK;
+        } else if (promoConst == CONSTANTS.BISHOP) {
+            return PROMO_CODE_BISHOP;
+        } else if (promoConst == CONSTANTS.KNIGHT) {
+            return PROMO_CODE_KNIGHT;
         }
         return -1;
     }

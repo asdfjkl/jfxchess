@@ -1369,12 +1369,16 @@ public final class CbhToScid5Converter {
                                 if (b1 < 0 || b2 < 0) {
                                     break;
                                 }
-                                int promoIdx = (b1 >>> 4) & 0x03;
                                 int tsqCm = ((b1 & 0x0F) << 2) | ((b2 >>> 6) & 0x03);
                                 int fsqCm = b2 & 0x3F;
                                 fromSq = ((fsqCm & 7) << 3) | (fsqCm >> 3);
-                                toSq = ((tsqCm & 7) << 3) | (tsqCm >> 3);
-                                int promoConst = CbhCrypto.promoCodeToConstant(promoIdx);
+                                int ty = tsqCm & 7;
+                                toSq = (ty << 3) | (tsqCm >> 3);
+                                int movingPiece = roster.board[fromSq];
+                                int promoConst = CONSTANTS.EMPTY;
+                                if ((movingPiece & 0x07) == CONSTANTS.PAWN && (ty == 0 || ty == 7)) {
+                                    promoConst = CbhCrypto.promoCodeToConstant((b1 >>> 4) & 0x03);
+                                }
                                 scidPromo = CbhChessDatabase.toScidPromo(promoConst);
                                 roster.applyMove(fromSq, toSq, promoConst);
                             } else {

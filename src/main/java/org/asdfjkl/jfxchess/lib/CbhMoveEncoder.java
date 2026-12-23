@@ -212,10 +212,15 @@ final class CbhMoveEncoder {
                 }
                 int op = CbhCrypto.encodeMoveOpcode(rosterType, slot, dxMod8, dyMod8);
                 if (op < 0) {
-                    throw new IOException("Move cannot be encoded in classic CBH 1-byte cipher: "
-                            + m.getUci() + " (pieceType=" + rosterType + ", slot=" + slot + ")");
+                    // Fallback to 3-byte 0x29 escape (promoIdx=0) for 4th+ Q/R/B/N or slot overflow.
+                    int fsqCm = (fx << 3) | fy;
+                    int tsqCm = (tx << 3) | ty;
+                    int b1 = tsqCm >>> 2;
+                    int b2 = ((tsqCm & 0x03) << 6) | fsqCm;
+                    ctx.emitEscape(CbhCrypto.SBOX_FWD[b1], CbhCrypto.SBOX_FWD[b2]);
+                } else {
+                    ctx.emitMoveByte(op);
                 }
-                ctx.emitMoveByte(op);
                 state.applyMove(fromSq, toSq, CONSTANTS.EMPTY);
             }
         }

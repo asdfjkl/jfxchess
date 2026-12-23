@@ -81,12 +81,337 @@ public final class TestCbhSupport {
             writeSyntheticCbhDatabase(legacyBase, 28, 26);
             verifyCbhDatabase(legacyBase.toString() + ".cbh");
 
+            // 3. Full 256 S-box, Q2/Q3/R3/B3 opcodes, all 4 promos, 0x29 escapes & real probe
+            verifySboxAndOpcodes();
+            verifyAllPromotions(tempDir);
+            verifyMultiPieceRoundTrip(tempDir);
+            verifyRealSboxProbe(tempDir);
+
             System.out.println("  syntheticCbhStandardAndFeaturesTest PASSED.");
         } catch (IOException e) {
             throw new RuntimeException(e);
         } finally {
             deleteDirRecursive(tempDir);
         }
+    }
+
+    private static void verifySboxAndOpcodes() {
+        final int tableSize = 256;
+        final int q2DiagDnStep4Idx = 167;
+        final int q2DiagDnStep4Op = 0x2A;
+        final int q3Start = 171;
+        final int q3End = 198;
+        final int r3Start = 199;
+        final int r3End = 212;
+        final int b3Start = 213;
+        final int b3End = 226;
+
+        assertEquals(tableSize, CbhCrypto.SBOX_FWD.length, "SBOX_FWD length");
+        assertEquals(tableSize, CbhCrypto.SBOX_INV.length, "SBOX_INV length");
+
+        boolean[] seenFwd = new boolean[tableSize];
+        for (int i = 0; i < tableSize; i++) {
+            int encoded = CbhCrypto.SBOX_FWD[i];
+            assertTrue(encoded >= 0 && encoded < tableSize,
+                    "SBOX_FWD[" + i + "] out of byte range: " + encoded);
+            assertTrue(!seenFwd[encoded],
+                    "Duplicate SBOX_FWD value 0x" + Integer.toHexString(encoded) + " at " + i);
+            seenFwd[encoded] = true;
+            assertEquals(i, CbhCrypto.SBOX_INV[encoded],
+                    "SBOX_INV[SBOX_FWD[" + i + "]] must invert cleanly");
+        }
+        for (int d = 0; d < tableSize; d++) {
+            int plain = CbhCrypto.SBOX_INV[d];
+            assertTrue(plain >= 0 && plain < tableSize,
+                    "SBOX_INV[" + d + "] out of byte range: " + plain);
+            assertEquals(d, CbhCrypto.SBOX_FWD[plain],
+                    "SBOX_FWD[SBOX_INV[" + d + "]] must invert cleanly");
+        }
+
+        // ChessBase promotion nibble mapping: 0=Q, 1=R, 2=B, 3=N.
+        assertEquals(CONSTANTS.QUEEN, CbhCrypto.promoCodeToConstant(0), "promo 0 -> QUEEN");
+        assertEquals(CONSTANTS.ROOK, CbhCrypto.promoCodeToConstant(1), "promo 1 -> ROOK");
+        assertEquals(CONSTANTS.BISHOP, CbhCrypto.promoCodeToConstant(2), "promo 2 -> BISHOP");
+        assertEquals(CONSTANTS.KNIGHT, CbhCrypto.promoCodeToConstant(3), "promo 3 -> KNIGHT");
+        assertEquals(0, CbhCrypto.constantToPromoCode(CONSTANTS.QUEEN), "QUEEN -> promo 0");
+        assertEquals(1, CbhCrypto.constantToPromoCode(CONSTANTS.ROOK), "ROOK -> promo 1");
+        assertEquals(2, CbhCrypto.constantToPromoCode(CONSTANTS.BISHOP), "BISHOP -> promo 2");
+        assertEquals(3, CbhCrypto.constantToPromoCode(CONSTANTS.KNIGHT), "KNIGHT -> promo 3");
+
+        // Q2 DiagDn s=4 (0x2A at index 167) and 3rd-piece 1-byte opcodes (Q3/R3/B3).
+        assertEquals(q2DiagDnStep4Op, CbhCrypto.SBOX_FWD[q2DiagDnStep4Idx], "SBOX_FWD[167] == 0x2A");
+        assertEquals(CbhCrypto.OP_MOVE, CbhCrypto.OP_KIND[q2DiagDnStep4Op], "Q2 DiagDn s=4 mapped");
+        assertEquals(CbhCrypto.ROSTER_QUEEN, CbhCrypto.OP_PIECE_TYPE[q2DiagDnStep4Op], "Q2 DiagDn s=4 type");
+        assertEquals(1, CbhCrypto.OP_SLOT[q2DiagDnStep4Op], "Q2 DiagDn s=4 slot");
+        assertEquals(4, CbhCrypto.OP_DX[q2DiagDnStep4Op], "Q2 DiagDn s=4 dx");
+        assertEquals(-4, CbhCrypto.OP_DY[q2DiagDnStep4Op], "Q2 DiagDn s=4 dy");
+
+        for (int i = q3Start; i <= q3End; i++) {
+            int op = CbhCrypto.SBOX_FWD[i];
+            assertEquals(CbhCrypto.OP_MOVE, CbhCrypto.OP_KIND[op], "Q3 opcode mapped at " + i);
+            assertEquals(CbhCrypto.ROSTER_QUEEN, CbhCrypto.OP_PIECE_TYPE[op], "Q3 type at " + i);
+            assertEquals(2, CbhCrypto.OP_SLOT[op], "Q3 slot at " + i);
+        }
+        for (int i = r3Start; i <= r3End; i++) {
+            int op = CbhCrypto.SBOX_FWD[i];
+            assertEquals(CbhCrypto.OP_MOVE, CbhCrypto.OP_KIND[op], "R3 opcode mapped at " + i);
+            assertEquals(CbhCrypto.ROSTER_ROOK, CbhCrypto.OP_PIECE_TYPE[op], "R3 type at " + i);
+            assertEquals(2, CbhCrypto.OP_SLOT[op], "R3 slot at " + i);
+        }
+        for (int i = b3Start; i <= b3End; i++) {
+            int op = CbhCrypto.SBOX_FWD[i];
+            assertEquals(CbhCrypto.OP_MOVE, CbhCrypto.OP_KIND[op], "B3 opcode mapped at " + i);
+            assertEquals(CbhCrypto.ROSTER_BISHOP, CbhCrypto.OP_PIECE_TYPE[op], "B3 type at " + i);
+            assertEquals(2, CbhCrypto.OP_SLOT[op], "B3 slot at " + i);
+        }
+    }
+
+    private static void verifyAllPromotions(Path tempDir) throws IOException {
+        final String whiteFen = "7k/4P3/8/8/8/8/8/4K3 w - - 0 1";
+        final String blackFen = "4k3/8/8/8/8/8/3p4/7K b - - 0 1";
+        final int customMoveOffset = 4 + 28;
+        final int escapeOpcode = 0x29;
+
+        String[][] cases = {
+            {"Promo WQ", whiteFen, "e7e8q", "e8=Q+", "0"},
+            {"Promo WR", whiteFen, "e7e8r", "e8=R+", "1"},
+            {"Promo WB", whiteFen, "e7e8b", "e8=B", "2"},
+            {"Promo WN", whiteFen, "e7e8n", "e8=N", "3"},
+            {"Promo BQ", blackFen, "d2d1q", "d1=Q+", "0"},
+            {"Promo BR", blackFen, "d2d1r", "d1=R+", "1"},
+            {"Promo BB", blackFen, "d2d1b", "d1=B", "2"},
+            {"Promo BN", blackFen, "d2d1n", "d1=N", "3"}
+        };
+
+        Path cbhPath = tempDir.resolve("all_promos.cbh");
+        ArrayList<Game> expectedGames = new ArrayList<>(cases.length);
+        CbhChessDatabase db = new CbhChessDatabase();
+        db.createNew(cbhPath.toString());
+        try {
+            for (int i = 0; i < cases.length; i++) {
+                Game g = buildCustomGame(cases[i][0], cases[i][1], new String[]{cases[i][2]});
+                expectedGames.add(g);
+
+                // Verify raw ChessBase 0x29 promotion nibble (0=Q, 1=R, 2=B, 3=N).
+                CbhMoveEncoder.EncodeResult enc = CbhMoveEncoder.encode(g, i + 1);
+                assertEquals(escapeOpcode, enc.cbgBlock[customMoveOffset] & 0xFF,
+                        cases[i][0] + " must emit 0x29 escape");
+                int b1 = CbhCrypto.SBOX_INV[enc.cbgBlock[customMoveOffset + 1] & 0xFF];
+                int expectedCode = Integer.parseInt(cases[i][4]);
+                assertEquals(expectedCode, (b1 >>> 4) & 0x03, cases[i][0] + " raw promo code");
+
+                db.appendGame(g);
+            }
+        } finally {
+            db.close();
+        }
+
+        // Reopen, verify load + SAN + position search.
+        CbhChessDatabase reopened = new CbhChessDatabase(cbhPath.toString());
+        try {
+            reopened.scanGames();
+            ArrayList<GameInfo> index = reopened.getIndex();
+            assertEquals(cases.length, index.size(), "All 8 promotion games indexed");
+            for (int i = 0; i < cases.length; i++) {
+                Game loaded = reopened.loadGame(index.get(i));
+                GameNode moveNode = loaded.getRootNode().getVariation(0);
+                assertEquals(cases[i][3], moveNode.getSan(), cases[i][0] + " SAN");
+                assertPositionMatch(reopened, expectedGames.get(i).getEndNode().getBoard(), cases[i][0]);
+            }
+        } finally {
+            reopened.close();
+        }
+
+        // Direct CBH -> SCID5 conversion round-trip.
+        Path scidPath = tempDir.resolve("all_promos.si5");
+        int converted = CbhToScid5Converter.convert(cbhPath, scidPath, null);
+        assertEquals(cases.length, converted, "All 8 promotion games converted to SCID5");
+        assertRoundTripEquivalent(cbhPath, scidPath, "All promotions CBH -> SCID5");
+    }
+
+    private static void verifyMultiPieceRoundTrip(Path tempDir) throws IOException {
+        final int customMoveOffset = 4 + 28;
+        final int escapeOpcode = 0x29;
+
+        String[] names = {
+            "Q2 DiagDn s=4",
+            "Q3 1-byte",
+            "Q4 ranks 1..8",
+            "R3 1-byte",
+            "R4 ranks 1..8",
+            "B3 1-byte",
+            "B4 escape",
+            "N4 escape"
+        };
+        String[] fens = {
+            "8/8/7k/Q7/8/8/8/Q5K1 w - - 0 1",
+            "8/8/7k/8/3Q4/8/Q7/Q4K2 w - - 0 1",
+            "8/8/7k/8/3Q4/Q7/Q7/Q4K2 w - - 0 1",
+            "8/8/7k/8/3R4/8/R7/R4K2 w - - 0 1",
+            "8/8/7k/8/3R4/R7/R7/R4K2 w - - 0 1",
+            "8/8/7k/8/3B4/8/B7/B4K2 w - - 0 1",
+            "8/8/7k/8/3B4/B7/B7/B4K2 w - - 0 1",
+            "8/8/7k/8/3N4/N7/N7/N4K2 w - - 0 1"
+        };
+        String[][] moveLists = {
+            {"a5e1"},
+            {"d4d5", "h6h7", "d5e5", "h7h6", "e5d4", "h6h7", "d4e3"},
+            {"d4d8", "h6h5", "d8d7", "h5h4", "d7d6", "h4h5", "d6d4", "h5h6",
+                "d4d5", "h6h7", "d5d2", "h7g6", "d2d1", "g6h6", "d1d3"},
+            {"d4d5", "h6g6", "d5g5"},
+            {"d4d8", "h6g5", "d8d7", "g5g4", "d7d6", "g4h5", "d6d4", "h5h6",
+                "d4d5", "h6h7", "d5d3", "h7h6", "d3d2", "h6h7", "d2d1"},
+            {"d4e5", "h6g5", "e5d6", "g5h5", "d6c5"},
+            {"d4e5", "h6g6", "e5d6", "g6g5", "d6b8", "g5g4", "b8g3", "g4h5", "g3e1"},
+            {"d4e6", "h6g6", "e6f8", "g6f7", "f8d7", "f7e6", "d7b6", "e6d6",
+                "b6c4", "d6d5", "c4b2", "d5d4", "b2d1"}
+        };
+        boolean[] expectFirstMoveEscape = {
+            false, false, true, false, true, false, true, true
+        };
+
+        Path cbhPath = tempDir.resolve("multi_piece_escape.cbh");
+        ArrayList<Game> expectedGames = new ArrayList<>(names.length);
+        CbhChessDatabase db = new CbhChessDatabase();
+        db.createNew(cbhPath.toString());
+        try {
+            for (int i = 0; i < names.length; i++) {
+                Game g = buildCustomGame(names[i], fens[i], moveLists[i]);
+                expectedGames.add(g);
+
+                CbhMoveEncoder.EncodeResult enc = CbhMoveEncoder.encode(g, i + 1);
+                int firstOp = enc.cbgBlock[customMoveOffset] & 0xFF;
+                if (expectFirstMoveEscape[i]) {
+                    assertEquals(escapeOpcode, firstOp, names[i] + " first move uses 0x29 escape");
+                } else {
+                    assertTrue(firstOp != escapeOpcode, names[i] + " first move uses 1-byte opcode");
+                }
+                db.appendGame(g);
+            }
+        } finally {
+            db.close();
+        }
+
+        // Reopen, verify load, SANs, and position search (including intermediate rank 1 & 8 boards).
+        CbhChessDatabase reopened = new CbhChessDatabase(cbhPath.toString());
+        try {
+            reopened.scanGames();
+            ArrayList<GameInfo> index = reopened.getIndex();
+            assertEquals(names.length, index.size(), "Multi-piece game count");
+            for (int i = 0; i < names.length; i++) {
+                Game loaded = reopened.loadGame(index.get(i));
+                assertEquals(collectMainlineSans(expectedGames.get(i)), collectMainlineSans(loaded),
+                        names[i] + " SAN sequence");
+
+                // Search every White ply board (covers Q4/R4/B4/N4 on ranks 1..8).
+                GameNode cursor = expectedGames.get(i).getRootNode();
+                int ply = 0;
+                while (!cursor.isLeaf()) {
+                    cursor = cursor.getVariation(0);
+                    ply++;
+                    if ((ply & 1) == 1) {
+                        assertPositionMatch(reopened, cursor.getBoard(), names[i] + " ply " + ply);
+                    }
+                }
+            }
+        } finally {
+            reopened.close();
+        }
+
+        // Direct CBH -> SCID5 conversion round-trip.
+        Path scidPath = tempDir.resolve("multi_piece_escape.si5");
+        int converted = CbhToScid5Converter.convert(cbhPath, scidPath, null);
+        assertEquals(names.length, converted, "Multi-piece converted count");
+        assertRoundTripEquivalent(cbhPath, scidPath, "Multi-piece CBH -> SCID5");
+    }
+
+    private static void verifyRealSboxProbe(Path tempDir) throws IOException {
+        Path probeCbh = Path.of("cbh_probe", "cbh_sbox_probe.cbh");
+        Path probePgn = Path.of("cbh_probe", "cbh_sbox_probe.pgn");
+        if (!Files.exists(probeCbh) || !Files.exists(probePgn)) {
+            return;
+        }
+        final int expectedProbeGames = 82;
+
+        CbhChessDatabase cbhDb = new CbhChessDatabase(probeCbh.toString());
+        PgnChessDatabase pgnDb = new PgnChessDatabase(probePgn.toString());
+        try {
+            cbhDb.scanGames();
+            pgnDb.scanGames();
+            ArrayList<GameInfo> cbhIdx = cbhDb.getIndex();
+            ArrayList<GameInfo> pgnIdx = pgnDb.getIndex();
+            assertEquals(expectedProbeGames, cbhIdx.size(), "Real probe CBH game count");
+            assertEquals(expectedProbeGames, pgnIdx.size(), "Real probe PGN game count");
+
+            for (int i = 0; i < expectedProbeGames; i++) {
+                Game cbhGame = cbhDb.loadGame(cbhIdx.get(i));
+                Game pgnGame = pgnDb.loadGame(pgnIdx.get(i));
+                ArrayList<String> expectedSans = collectMainlineSans(pgnGame);
+                ArrayList<String> actualSans = collectMainlineSans(cbhGame);
+                assertTrue(!expectedSans.isEmpty(), "Probe game " + i + " has moves");
+                assertEquals(expectedSans, actualSans,
+                        "Probe game " + i + " (" + cbhIdx.get(i).getEvent() + ") SANs");
+            }
+
+            // Verify position search on real ChessBase diagnostic games (64..81: Q3..N4 + all 8 promos).
+            for (int i = 64; i < expectedProbeGames; i++) {
+                Game pgnGame = pgnDb.loadGame(pgnIdx.get(i));
+                assertPositionMatch(cbhDb, pgnGame.getEndNode().getBoard(),
+                        "Real probe search game " + i + " (" + pgnIdx.get(i).getEvent() + ")");
+            }
+        } finally {
+            pgnDb.close();
+            cbhDb.close();
+        }
+
+        // Verify direct CBH -> SCID5 conversion of all 82 real ChessBase games.
+        Path scidOut = tempDir.resolve("real_probe_out.si5");
+        int converted = CbhToScid5Converter.convert(probeCbh, scidOut, null);
+        assertEquals(expectedProbeGames, converted, "Real probe SCID5 converted count");
+        assertRoundTripEquivalent(probeCbh, scidOut, "Real probe CBH -> SCID5");
+    }
+
+    private static Game buildCustomGame(String event, String fen, String[] ucis) {
+        Game g = new Game();
+        g.setHeader("Event", event);
+        g.setHeader("Site", "Test");
+        g.setHeader("Date", "2026.12.22");
+        g.setHeader("Round", "1");
+        g.setHeader("White", "White, Test");
+        g.setHeader("Black", "Black, Test");
+        g.setHeader("Result", "*");
+        g.setHeader("SetUp", "1");
+        g.setResult(CONSTANTS.RES_UNDEF);
+        g.getRootNode().setBoard(new Board(fen));
+        for (int i = 0; i < ucis.length; i++) {
+            Move m = new Move(ucis[i]);
+            assertTrue(g.getCurrentNode().getBoard().isLegal(m),
+                    event + " move " + ucis[i] + " must be legal");
+            g.applyMove(m);
+        }
+        g.setCurrent(g.getRootNode());
+        return g;
+    }
+
+    private static ArrayList<String> collectMainlineSans(Game game) {
+        ArrayList<String> sans = new ArrayList<>();
+        GameNode node = game.getRootNode();
+        while (!node.isLeaf()) {
+            node = node.getVariation(0);
+            sans.add(node.getSan());
+        }
+        return sans;
+    }
+
+    private static void assertPositionMatch(CbhChessDatabase db, Board target, String label) {
+        SearchPattern pat = new SearchPattern();
+        pat.setSearchGameData(false);
+        pat.setSearchPosition(true);
+        pat.setSearchTurn(SearchPattern.TURN_ANY);
+        pat.setSearchBoard(target.makeCopy());
+        db.search(pat);
+        assertTrue(!db.getSearchResults().isEmpty(), label + " position search hit");
+        db.resetSearch();
     }
 
     private static void verifyCbhDatabase(String openPath) throws IOException {
@@ -1430,7 +1755,7 @@ public final class TestCbhSupport {
         // 6. Nc3 (N1 b1 +1,+2 = 0x3D) b3 (0x64)
         // 7. Nb1 (N1 c3 -1,-2 = 0xD4)? No wait clear b1: 7. Nb5 (N1 c3 -1,+2 = 0xFA) b2 (0x64)
         // 8. Qf3 (Qe8=f8 is 47 -> d6: Q1 -2,-2?! Let's keep Queen on f8: move Ke1 0,+1 -> Ke2 (0x49))
-        // 8... b1=N (0x29: promo=1 N, b2=9 -> b1=8: b1=(1<<4)|(8>>2)=18, b2=9)
+        // 8... b1=N (0x29: promo=3 N, b2=9 -> b1=8: b1=(3<<4)|(8>>2)=50, b2=9)
         List<Integer> dec = new ArrayList<>();
         dec.add(0xFF); // 1. e4
         dec.add(0x0B); // 1... d5
@@ -1455,7 +1780,7 @@ public final class TestCbhSupport {
         dec.add(0x64); // 7... b2
         dec.add(0x49); // 8. Ke2 (K: 0, +1)
         dec.add(0x29); // 8... b1=N
-        dec.add(0x79); // SBOX[18] = 0x79
+        dec.add(0x30); // SBOX[50] = 0x30
         dec.add(0x76); // SBOX[9]  = 0x76
         dec.add(0x0C); // POP EOF
 
