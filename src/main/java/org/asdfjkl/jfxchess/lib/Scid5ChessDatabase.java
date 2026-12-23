@@ -55,6 +55,12 @@ public class Scid5ChessDatabase implements ChessDatabase {
     private static final int HEADER_MIN_CHUNK = 5000;
     private static final int STORED_LINE_NONE = 0;
     private static final int STORED_LINE_NO_MATCH = -2;
+    private static final int NO_INDEX_HINT = -1;
+    private static final String DEFAULT_RESULT = "*";
+    private static final int COMPUTED_FLAGS_MASK =
+            Scid5GameInfo.FLAG_CUSTOM_START
+                    | Scid5GameInfo.FLAG_PROMO
+                    | Scid5GameInfo.FLAG_UNDER_PROMO;
 
     private static final AtomicInteger WORKER_SEQ = new AtomicInteger(1);
     private static volatile ExecutorService sharedSearchPool;
@@ -806,12 +812,13 @@ public class Scid5ChessDatabase implements ChessDatabase {
             sn5Out.flush();
             sg5Out.flush();
             si5Out.flush();
-        }
-
-        if (!importedEntries.isEmpty()) {
-            refreshSnapshot();
-            revision++;
-            publish(new ChessDatabaseEvent(ChessDatabaseEvent.Type.GAME_APPENDED, this, revision, importedEntries));
+        } finally {
+            // Publish partial batch state whenever at least one imported game hit disk.
+            if (!importedEntries.isEmpty()) {
+                refreshSnapshot();
+                revision++;
+                publish(new ChessDatabaseEvent(ChessDatabaseEvent.Type.GAME_APPENDED, this, revision, importedEntries));
+            }
         }
     }
 
@@ -988,54 +995,94 @@ public class Scid5ChessDatabase implements ChessDatabase {
             Files.write(sg5Path, Arrays.copyOf(blob, dataSize), StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         }
 
-        // 4. Update target fields
-        target.setSg5Offset(actualOffset);
-        target.setSg5Length(dataSize);
+        // 4. Build an updated copy so concurrent searchSnapshot() threads never see partial writes
+        int mergedFlags = (target.getFlags() & ~COMPUTED_FLAGS_MASK)
+                | (enc.flags & COMPUTED_FLAGS_MASK);
+        Scid5GameInfo updated = new Scid5GameInfo(target.getId());
+        updated.setGameNumber(target.getGameNumber());
+        updated.setSg5Offset(actualOffset);
+        updated.setSg5Length(dataSize);
 
-        target.setWhiteId(whiteId);
-        target.setWhite(white);
-        target.setBlackId(blackId);
-        target.setBlack(black);
-        target.setEventId(eventId);
-        target.setEvent(event);
-        target.setSiteId(siteId);
-        target.setSite(site);
-        target.setRoundId(roundId);
-        target.setRound(round);
+        updated.setWhiteId(whiteId);
+        updated.setWhite(white);
+        updated.setBlackId(blackId);
+        updated.setBlack(black);
+        updated.setEventId(eventId);
+        updated.setEvent(event);
+        updated.setSiteId(siteId);
+        updated.setSite(site);
+        updated.setRoundId(roundId);
+        updated.setRound(round);
+        updated.setVariant(target.getVariant());
 
-        target.setWhiteEloVal(parseElo(whiteElo));
-        target.setBlackEloVal(parseElo(blackElo));
-        target.setGameDatePacked(Scid5GameInfo.encodeDate(date));
-        target.setEventDatePacked(Scid5GameInfo.encodeDate(eventDate));
+        updated.setWhiteEloVal(parseElo(whiteElo));
+        updated.setBlackEloVal(parseElo(blackElo));
+        updated.setWhiteRatingType(target.getWhiteRatingType());
+        updated.setBlackRatingType(target.getBlackRatingType());
+        updated.setGameDatePacked(Scid5GameInfo.encodeDate(date));
+        updated.setEventDatePacked(Scid5GameInfo.encodeDate(eventDate));
 
-        target.setResult(result != null ? result : "*");
-        target.setEcoCode(Scid5GameInfo.encodeEco(eco));
+        updated.setResult(normalizeResult(result));
+        updated.setEcoCode(Scid5GameInfo.encodeEco(eco));
 
-        target.setHalfMoves(enc.halfMoves);
-        target.setFlags(enc.flags);
-        target.setCommentRating(enc.commentRating);
-        target.setVariationRating(enc.variationRating);
-        target.setNagRating(enc.nagRating);
-        target.setFinalMatSig(enc.finalMatSig);
-        target.setHomePawnCount(enc.homePawnCount);
-        target.setHomePawnData(enc.homePawnData);
+        updated.setHalfMoves(enc.halfMoves);
+        updated.setFlags(mergedFlags);
+        updated.setCommentRating(enc.commentRating);
+        updated.setVariationRating(enc.variationRating);
+        updated.setNagRating(enc.nagRating);
+        updated.setFinalMatSig(enc.finalMatSig);
+        updated.setHomePawnCount(enc.homePawnCount);
+        updated.setHomePawnData(enc.homePawnData);
 
         // Clear pre-indexed opening line code because replaced moves invalidate it.
-        target.setStoredLineCode(STORED_LINE_NONE);
+        updated.setStoredLineCode(STORED_LINE_NONE);
+        updated.markValid();
 
-        // Reset in-memory buffer if present
-        target.setModified(false);
-        target.setModifiedGame(null);
+        // 5. Update .si5 record on disk before swapping live index references
+        Scid5Index.updateEntry(si5Path, updated.getGameNumber(), updated);
 
-        // 5. Update .si5 record on disk
-        Scid5Index.updateEntry(si5Path, target.getGameNumber(), target);
+        // 6. Swap updated copy into live lists and publish a fresh snapshot
+        UUID targetId = target.getId();
+        int gameIdx = target.getGameNumber();
+        swapById(allEntries, gameIdx, targetId, updated);
+        swapById(entries, gameIdx, targetId, updated);
+        swapById(searchResults, NO_INDEX_HINT, targetId, updated);
+        refreshSnapshot();
 
-        // 6. Notify
+        // 7. Notify
         revision++;
         if (listener != null) {
             listener.onProgress(100);
         }
-        publish(new ChessDatabaseEvent(ChessDatabaseEvent.Type.GAME_REPLACED, this, revision, List.of(target)));
+        publish(new ChessDatabaseEvent(ChessDatabaseEvent.Type.GAME_REPLACED, this, revision, List.of(updated)));
+    }
+
+    private static String normalizeResult(String result) {
+        if (result == null || result.isBlank()) {
+            return DEFAULT_RESULT;
+        }
+        return result.trim();
+    }
+
+    private static <T extends GameInfo> void swapById(List<T> list,
+                                                      int hintIndex,
+                                                      UUID id,
+                                                      T replacement) {
+        if (hintIndex >= 0 && hintIndex < list.size()) {
+            T candidate = list.get(hintIndex);
+            if (candidate != null && id.equals(candidate.getId())) {
+                list.set(hintIndex, replacement);
+                return;
+            }
+        }
+
+        for (int i = 0; i < list.size(); i++) {
+            T existing = list.get(i);
+            if (existing != null && id.equals(existing.getId())) {
+                list.set(i, replacement);
+                return;
+            }
+        }
     }
 
     @Override
@@ -1092,34 +1139,43 @@ public class Scid5ChessDatabase implements ChessDatabase {
         Set<UUID> seen = new HashSet<>();
         int total = infos.size();
 
-        for (int i = 0; i < total; i++) {
-            GameInfo info = infos.get(i);
-            if (info == null) {
-                continue;
+        try {
+            for (int i = 0; i < total; i++) {
+                GameInfo info = infos.get(i);
+                if (info == null) {
+                    continue;
+                }
+                Scid5GameInfo target = findEntryById(info.getId());
+                if (target == null) {
+                    throw new IllegalArgumentException("Game not found in database: " + info.getId());
+                }
+                if (!seen.add(target.getId())) {
+                    continue;
+                }
+                boolean wasDeleted = target.isDeleted();
+                target.setDeleted(true);
+                try {
+                    Scid5Index.updateEntry(si5Path, target.getGameNumber(), target);
+                } catch (IOException | RuntimeException e) {
+                    target.setDeleted(wasDeleted);
+                    throw e;
+                }
+                if (!includeDeleted) {
+                    entries.remove(target);
+                }
+                searchResults.remove(target);
+                deleted.add(target);
+                if (listener != null) {
+                    listener.onProgress((int) (((long) (i + 1) * 100) / total));
+                }
             }
-            Scid5GameInfo target = findEntryById(info.getId());
-            if (target == null) {
-                throw new IllegalArgumentException("Game not found in database: " + info.getId());
+        } finally {
+            // Publish partial batch state whenever at least one deletion hit disk.
+            if (!deleted.isEmpty()) {
+                refreshSnapshot();
+                revision++;
+                publish(new ChessDatabaseEvent(ChessDatabaseEvent.Type.GAME_DELETED, this, revision, deleted));
             }
-            if (!seen.add(target.getId())) {
-                continue;
-            }
-            target.setDeleted(true);
-            Scid5Index.updateEntry(si5Path, target.getGameNumber(), target);
-            if (!includeDeleted) {
-                entries.remove(target);
-            }
-            searchResults.remove(target);
-            deleted.add(target);
-            if (listener != null) {
-                listener.onProgress((int) (((long) (i + 1) * 100) / total));
-            }
-        }
-
-        if (!deleted.isEmpty()) {
-            refreshSnapshot();
-            revision++;
-            publish(new ChessDatabaseEvent(ChessDatabaseEvent.Type.GAME_DELETED, this, revision, deleted));
         }
     }
 
