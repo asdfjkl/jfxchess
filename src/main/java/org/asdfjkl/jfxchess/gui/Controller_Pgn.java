@@ -53,6 +53,20 @@ public class Controller_Pgn {
             "Complete Database",
             "Cancel"
     };
+    private static final String EXT_PGN = ".pgn";
+    private static final String EXT_SI5 = ".si5";
+    private static final String EXT_CBH = ".cbh";
+    private static final String EXT_2CBH = ".2cbh";
+    private static final String[] EMPTY_EXTENSIONS = new String[0];
+    private static final String[] SI5_COMPANIONS = {".si5", ".sn5", ".sg5"};
+    private static final String[] CBH_COMPANIONS = {
+            ".cbh", ".cbg", ".cba", ".cbp", ".cbt", ".cbc", ".cbs"
+    };
+    private static final String[] TWO_CBH_COMPANIONS = {
+            ".2cbh", ".2cbg", ".2cba", ".2lid"
+    };
+    private static final String OVERWRITE_PROMPT = "File already exists. Overwrite?";
+    private static final String OVERWRITE_TITLE = "Confirm Overwrite";
 
     private final PgnReader reader;
     private final Model_JFXChess model;
@@ -80,6 +94,25 @@ public class Controller_Pgn {
     }
 
     public boolean createNewDatabaseAction() {
+        try {
+            String filename = chooseNewDbFilename();
+            if (filename == null) {
+                return false;
+            }
+            createAndActivateDb(filename);
+            return true;
+        } catch (Exception e) {
+            e.printStackTrace();
+            JOptionPane.showMessageDialog(model.mainFrameRef,
+                    "Error creating new database: " + e.getMessage(),
+                    "Error",
+                    JOptionPane.ERROR_MESSAGE);
+            return false;
+        }
+    }
+
+    // Prompt for a new database path, normalize extension, and confirm overwrites.
+    private String chooseNewDbFilename() {
         JFileChooser chooser = FileChooserFactory.create(model.getLastSaveDirPath());
         FileNameExtensionFilter pgnFilter = new FileNameExtensionFilter("PGN Files (*.pgn)", "pgn");
         FileNameExtensionFilter scidFilter = new FileNameExtensionFilter("SCID5 Databases (*.si5)", "si5");
@@ -92,41 +125,176 @@ public class Controller_Pgn {
         chooser.setFileFilter(pgnFilter);
         chooser.setAcceptAllFileFilterUsed(false);
 
+        int result;
         try {
-            int result = chooser.showSaveDialog(model.mainFrameRef);
-            if (result == JFileChooser.APPROVE_OPTION) {
-                File selectedFile = chooser.getSelectedFile();
-                if (selectedFile != null) {
-                    model.setLastSaveDirPath(chooser.getCurrentDirectory());
-                    String filename = selectedFile.getAbsolutePath();
-                    String lower = filename.toLowerCase();
-                    if (!lower.endsWith(".pgn") && !lower.endsWith(".si5")
-                            && !lower.endsWith(".cbh") && !lower.endsWith(".2cbh")) {
-                        if (chooser.getFileFilter() == scidFilter) {
-                            filename += ".si5";
-                        } else if (chooser.getFileFilter() == cbhFilter) {
-                            filename += ".cbh";
-                        } else if (chooser.getFileFilter() == twoCbhFilter) {
-                            filename += ".2cbh";
-                        } else {
-                            filename += ".pgn";
-                        }
-                    }
-                    ChessDatabase database = getDatabase(filename);
-                    database.createNew(filename);
-                    model.setActiveDatabase(database);
-                    model.detachAllSessions();
-                    return true;
-                }
+            model.setShortcutsEnabled(false);
+            result = chooser.showSaveDialog(model.mainFrameRef);
+        } finally {
+            model.setShortcutsEnabled(true);
+        }
+        if (result != JFileChooser.APPROVE_OPTION) {
+            return null;
+        }
+
+        File selectedFile = chooser.getSelectedFile();
+        if (selectedFile == null) {
+            return null;
+        }
+
+        model.setLastSaveDirPath(chooser.getCurrentDirectory());
+        String filename = selectedFile.getAbsolutePath();
+        String lower = filename.toLowerCase(Locale.ROOT);
+        if (!lower.endsWith(EXT_PGN) && !lower.endsWith(EXT_SI5)
+                && !lower.endsWith(EXT_CBH) && !lower.endsWith(EXT_2CBH)) {
+            if (chooser.getFileFilter() == scidFilter) {
+                filename += EXT_SI5;
+            } else if (chooser.getFileFilter() == cbhFilter) {
+                filename += EXT_CBH;
+            } else if (chooser.getFileFilter() == twoCbhFilter) {
+                filename += EXT_2CBH;
+            } else {
+                filename += EXT_PGN;
             }
-        } catch (Exception e) {
-            e.printStackTrace();
-            JOptionPane.showMessageDialog(model.mainFrameRef,
-                    "Error creating new database: " + e.getMessage(),
-                    "Error",
-                    JOptionPane.ERROR_MESSAGE);
+        }
+
+        Path rawPath = Path.of(filename).toAbsolutePath().normalize();
+        if (!confirmDbOverwrite(rawPath)) {
+            return null;
+        }
+
+        return filename;
+    }
+
+    private boolean confirmDbOverwrite(Path rawPath) {
+        if (!hasExistingDbFiles(rawPath)) {
+            return true;
+        }
+
+        int overwrite = confirmDialog(
+                OVERWRITE_PROMPT,
+                OVERWRITE_TITLE,
+                JOptionPane.YES_NO_OPTION
+        );
+        return overwrite == JOptionPane.YES_OPTION;
+    }
+
+    // Detect existing main or companion files (e.g. .sn5/.sg5, .cbg/.cbp, .2lid).
+    private static boolean hasExistingDbFiles(Path rawPath) {
+        if (rawPath == null) {
+            return false;
+        }
+        if (Files.exists(rawPath)) {
+            return true;
+        }
+
+        Path targetPath = resolveNewDbPath(rawPath.toString());
+        if (Files.exists(targetPath)) {
+            return true;
+        }
+
+        String pathStr = targetPath.toString();
+        String lower = pathStr.toLowerCase(Locale.ROOT);
+        String[] companions = companionExtensions(lower);
+        if (companions.length == 0) {
+            return false;
+        }
+
+        int extLen = companions[0].length();
+        String stem = pathStr.substring(0, pathStr.length() - extLen);
+        for (String ext : companions) {
+            if (Files.exists(Path.of(stem + ext))) {
+                return true;
+            }
+            if (Files.exists(Path.of(stem + ext.toUpperCase(Locale.ROOT)))) {
+                return true;
+            }
         }
         return false;
+    }
+
+    private static String[] companionExtensions(String lowerPath) {
+        if (lowerPath.endsWith(EXT_SI5)) {
+            return SI5_COMPANIONS;
+        }
+        if (lowerPath.endsWith(EXT_CBH)) {
+            return CBH_COMPANIONS;
+        }
+        if (lowerPath.endsWith(EXT_2CBH)) {
+            return TWO_CBH_COMPANIONS;
+        }
+        return EMPTY_EXTENSIONS;
+    }
+
+    private static Path resolveNewDbPath(String filename) {
+        Path canonical = normalizeDbPath(Path.of(filename));
+        String pathStr = canonical.toString();
+        String lower = pathStr.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(EXT_SI5)) {
+            return Path.of(pathStr.substring(0, pathStr.length() - EXT_SI5.length()) + EXT_SI5);
+        }
+        if (lower.endsWith(EXT_CBH)) {
+            return Path.of(pathStr.substring(0, pathStr.length() - EXT_CBH.length()) + EXT_CBH);
+        }
+        if (lower.endsWith(EXT_2CBH)) {
+            return Path.of(pathStr.substring(0, pathStr.length() - EXT_2CBH.length()) + EXT_2CBH);
+        }
+        return canonical;
+    }
+
+    private static boolean isSameDatabasePath(ChessDatabase db, Path targetPath) {
+        if (db == null || db.getPath() == null || targetPath == null) {
+            return false;
+        }
+        Path dbPath = normalizeDbPath(db.getPath());
+        if (dbPath.equals(targetPath)) {
+            return true;
+        }
+        try {
+            return Files.exists(dbPath) && Files.exists(targetPath)
+                    && Files.isSameFile(dbPath, targetPath);
+        } catch (IOException ignored) {
+            return false;
+        }
+    }
+
+    // Close cached/active handles first so corrupt or active DBs can be recreated cleanly.
+    private ChessDatabase createAndActivateDb(String filename) throws IOException {
+        Path rawPath = Path.of(filename).toAbsolutePath().normalize();
+        Path targetPath = resolveNewDbPath(filename);
+        Workspace workspace = model.getWorkspace();
+
+        // Clear active DB before overwrite so channels close and listeners/caches invalidate.
+        ChessDatabase activeDb = model.getActiveDatabase();
+        if (isSameDatabasePath(activeDb, targetPath) || isSameDatabasePath(activeDb, rawPath)) {
+            model.closeActiveDatabase();
+        }
+        if (workspace != null) {
+            workspace.closeAndRemoveDatabase(rawPath);
+            if (!targetPath.equals(rawPath)) {
+                workspace.closeAndRemoveDatabase(targetPath);
+            }
+        }
+
+        // Create directly via factory so corrupt files never hit openDatabase() first.
+        ChessDatabase created = ChessDatabase.createDatabase(filename);
+        ChessDatabase database;
+        if (workspace == null) {
+            database = created;
+        } else {
+            Path createdPath = targetPath;
+            try {
+                if (created.getPath() != null) {
+                    createdPath = normalizeDbPath(created.getPath());
+                }
+            } finally {
+                closeDbQuietly(created);
+            }
+            database = workspace.getOrCreateDatabase(createdPath);
+        }
+
+        model.setActiveDatabase(database);
+        model.detachAllSessions();
+        return database;
     }
 
     public ActionListener closeDatabase() {
@@ -777,57 +945,31 @@ public class Controller_Pgn {
     }
 
     private void createNewDatabaseAndSave(GameSession gameSession) {
-        JFileChooser chooser = FileChooserFactory.create(model.getLastSaveDirPath());
-        FileNameExtensionFilter pgnFilter = new FileNameExtensionFilter("PGN Files (*.pgn)", "pgn");
-        FileNameExtensionFilter scidFilter = new FileNameExtensionFilter("SCID5 Databases (*.si5)", "si5");
-        FileNameExtensionFilter cbhFilter = new FileNameExtensionFilter("ChessBase Classic Databases (*.cbh)", "cbh");
-        FileNameExtensionFilter twoCbhFilter = new FileNameExtensionFilter("ChessBase Modern Databases (*.2cbh)", "2cbh");
-        chooser.addChoosableFileFilter(pgnFilter);
-        chooser.addChoosableFileFilter(scidFilter);
-        chooser.addChoosableFileFilter(cbhFilter);
-        chooser.addChoosableFileFilter(twoCbhFilter);
-        chooser.setFileFilter(pgnFilter);
-        chooser.setAcceptAllFileFilterUsed(false);
-
         try {
-            int result = chooser.showSaveDialog(model.mainFrameRef);
-            if (result == JFileChooser.APPROVE_OPTION) {
-                File selectedFile = chooser.getSelectedFile();
-                if (selectedFile != null) {
-                    model.setLastSaveDirPath(chooser.getCurrentDirectory());
-                    String filename = selectedFile.getAbsolutePath();
-                    String lower = filename.toLowerCase();
-                    if (!lower.endsWith(".pgn") && !lower.endsWith(".si5")
-                            && !lower.endsWith(".cbh") && !lower.endsWith(".2cbh")) {
-                        if (chooser.getFileFilter() == scidFilter) {
-                            filename += ".si5";
-                        } else if (chooser.getFileFilter() == cbhFilter) {
-                            filename += ".cbh";
-                        } else if (chooser.getFileFilter() == twoCbhFilter) {
-                            filename += ".2cbh";
-                        } else {
-                            filename += ".pgn";
-                        }
-                    }
-                    ChessDatabase database = getDatabase(filename);
-                    database.createNew(filename);
-                    model.setActiveDatabase(database);
-                    model.detachAllSessions();
+            String filename = chooseNewDbFilename();
+            if (filename == null) {
+                return;
+            }
 
-                    ChessSaveGameWorker worker = new ChessSaveGameWorker(database, gameSession.getGame(), (savedInfo, error) -> {
-                        if (error != null) {
-                            JOptionPane.showMessageDialog(model.mainFrameRef,
-                                    "Error saving into new database: " + error.getMessage(),
-                                    "Error",
-                                    JOptionPane.ERROR_MESSAGE);
-                        } else if (savedInfo != null) {
-                            setCurrentSessionSource(gameSession, database, savedInfo);
-                        }
-                    });
-                    DialogProgress dlgProgress = new DialogProgress(model.mainFrameRef, worker, "Saving Game");
-                    worker.execute();
-                    dlgProgress.setVisible(true);
+            ChessDatabase database = createAndActivateDb(filename);
+
+            ChessSaveGameWorker worker = new ChessSaveGameWorker(database, gameSession.getGame(), (savedInfo, error) -> {
+                if (error != null) {
+                    JOptionPane.showMessageDialog(model.mainFrameRef,
+                            "Error saving into new database: " + error.getMessage(),
+                            "Error",
+                            JOptionPane.ERROR_MESSAGE);
+                } else if (savedInfo != null) {
+                    setCurrentSessionSource(gameSession, database, savedInfo);
                 }
+            });
+            DialogProgress dlgProgress = new DialogProgress(model.mainFrameRef, worker, "Saving Game");
+            try {
+                model.setShortcutsEnabled(false);
+                worker.execute();
+                dlgProgress.setVisible(true);
+            } finally {
+                model.setShortcutsEnabled(true);
             }
         } catch (Exception e) {
             e.printStackTrace();

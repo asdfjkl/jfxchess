@@ -3405,6 +3405,7 @@ public class TestCases {
             }
 
             Files.deleteIfExists(tempPath);
+            verifyCreateNewDbReplacement();
             System.out.println("TEST: database menu action state updates passed");
         } catch (IOException e) {
             throw new RuntimeException(e);
@@ -3415,6 +3416,331 @@ public class TestCases {
                     javax.swing.SwingUtilities.invokeAndWait(f::dispose);
                 } catch (Exception ignored) {}
             }
+        }
+    }
+
+    private void verifyCreateNewDbReplacement() throws IOException {
+        Path tempDir = Files.createTempDirectory("jfxchess-create-new-replace-");
+        Workspace workspace = new Workspace();
+        Model_JFXChess model = new Model_JFXChess();
+        model.setWorkspace(workspace);
+        Controller_Pgn controllerPgn = new Controller_Pgn(model);
+
+        try {
+            verifyCompanionFileChecks(tempDir);
+            verifyOverwritePrompt(controllerPgn, model, tempDir);
+
+            // 1. Overwrite active cached DB at same path across all 4 formats.
+            List<Path> activePaths = List.of(
+                    tempDir.resolve("active_0.pgn"),
+                    tempDir.resolve("active_1.si5"),
+                    tempDir.resolve("active_2.cbh"),
+                    tempDir.resolve("active_3.2cbh")
+            );
+            for (Path dbPath : activePaths) {
+                verifyOverwriteActiveDb(controllerPgn, workspace, model, dbPath);
+            }
+
+            // 2. Overwrite pre-existing corrupt files (PGN, SI5, CBH, 2CBH) cleanly.
+            Path corruptPgn = tempDir.resolve("corrupt.pgn");
+            Path corruptSi5 = tempDir.resolve("corrupt.si5");
+            Path corruptCbh = tempDir.resolve("corrupt.cbh");
+            Path corruptTwoCbh = tempDir.resolve("corrupt.2cbh");
+            byte[] garbage = buildCorruptBytes();
+
+            // Cache a handle first, then close/corrupt on disk and replace via controller.
+            ChessDatabase cachedPgn = workspace.getOrCreateDatabase(corruptPgn);
+            cachedPgn.close();
+            Files.write(corruptPgn, garbage);
+
+            ChessDatabase cachedSi5 = workspace.getOrCreateDatabase(corruptSi5);
+            cachedSi5.close();
+            Files.write(corruptSi5, garbage);
+            Files.write(tempDir.resolve("corrupt.sn5"), garbage);
+            Files.write(tempDir.resolve("corrupt.sg5"), garbage);
+
+            Files.write(corruptCbh, garbage);
+            Files.write(tempDir.resolve("corrupt.cbg"), garbage);
+            Files.write(tempDir.resolve("corrupt.cba"), garbage);
+            Files.write(tempDir.resolve("corrupt.cbp"), garbage);
+
+            Files.write(corruptTwoCbh, garbage);
+            Files.write(tempDir.resolve("corrupt.2cbg"), garbage);
+            Files.write(tempDir.resolve("corrupt.2cba"), garbage);
+            Files.write(tempDir.resolve("corrupt.2lid"), garbage);
+
+            for (Path corruptPath : List.of(corruptPgn, corruptSi5, corruptCbh, corruptTwoCbh)) {
+                verifyReplaceCorruptDb(controllerPgn, workspace, model, corruptPath);
+            }
+
+            model.closeActiveDatabase();
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError("Create New DB helper invocation failed", e);
+        } finally {
+            for (ChessDatabase openDb : workspace.getDatabases()) {
+                closeQuietly(openDb);
+            }
+            closeQuietly(model.getActiveDatabase());
+            for (GameSession s : new ArrayList<>(workspace.getSessions())) {
+                s.close();
+            }
+            deleteDirQuietly(tempDir);
+        }
+    }
+
+    private static byte[] buildCorruptBytes() {
+        byte[] bytes = new byte[64];
+        for (int i = 0; i < bytes.length; i++) {
+            bytes[i] = (byte) (0xFF - (i * 7));
+        }
+        return bytes;
+    }
+
+    private static void verifyCompanionFileChecks(Path tempDir)
+            throws IOException, ReflectiveOperationException {
+        java.lang.reflect.Method hasFiles = Controller_Pgn.class.getDeclaredMethod(
+                "hasExistingDbFiles", Path.class);
+        hasFiles.setAccessible(true);
+
+        for (String name : List.of("fresh.pgn", "fresh.si5", "fresh.cbh", "fresh.2cbh")) {
+            boolean exists = (Boolean) hasFiles.invoke(null, tempDir.resolve(name));
+            if (exists) {
+                throw new AssertionError("Non-existent DB must not trigger overwrite: " + name);
+            }
+        }
+
+        // Companion-only files must trigger overwrite for their own format only.
+        Files.writeString(tempDir.resolve("only_sn5.sn5"), "stub");
+        Files.writeString(tempDir.resolve("only_sg5.sg5"), "stub");
+        Files.writeString(tempDir.resolve("only_cbp.cbp"), "stub");
+        Files.writeString(tempDir.resolve("only_2lid.2lid"), "stub");
+
+        if (!(Boolean) hasFiles.invoke(null, tempDir.resolve("only_sn5.si5"))) {
+            throw new AssertionError("Existing .sn5 companion must trigger overwrite for .si5");
+        }
+        if (!(Boolean) hasFiles.invoke(null, tempDir.resolve("only_sg5.si5"))) {
+            throw new AssertionError("Existing .sg5 companion must trigger overwrite for .si5");
+        }
+        if (!(Boolean) hasFiles.invoke(null, tempDir.resolve("only_cbp.cbh"))) {
+            throw new AssertionError("Existing .cbp companion must trigger overwrite for .cbh");
+        }
+        if (!(Boolean) hasFiles.invoke(null, tempDir.resolve("only_2lid.2cbh"))) {
+            throw new AssertionError("Existing .2lid companion must trigger overwrite for .2cbh");
+        }
+        if ((Boolean) hasFiles.invoke(null, tempDir.resolve("only_cbp.2cbh"))) {
+            throw new AssertionError("Unrelated .cbp must not trigger overwrite for .2cbh");
+        }
+    }
+
+    private static void verifyOverwritePrompt(Controller_Pgn controllerPgn,
+                                              Model_JFXChess model,
+                                              Path tempDir)
+            throws IOException, ReflectiveOperationException {
+        java.lang.reflect.Method confirmMethod = Controller_Pgn.class.getDeclaredMethod(
+                "confirmDbOverwrite", Path.class);
+        confirmMethod.setAccessible(true);
+
+        Path missing = tempDir.resolve("does_not_exist.pgn");
+        if (!(Boolean) confirmMethod.invoke(controllerPgn, missing)) {
+            throw new AssertionError("Missing target must proceed without prompt");
+        }
+        if (!model.getShortcutsEnabled()) {
+            throw new AssertionError("Shortcuts must remain enabled after missing-target check");
+        }
+
+        if (java.awt.GraphicsEnvironment.isHeadless()) {
+            return;
+        }
+
+        Path existing = tempDir.resolve("prompt_exists.pgn");
+        Files.writeString(existing, "sentinel");
+        String yesBtn = UIManager.getString("OptionPane.yesButtonText");
+        String noBtn = UIManager.getString("OptionPane.noButtonText");
+
+        if (invokeOverwriteConfirm(controllerPgn, model, confirmMethod, existing, noBtn)) {
+            throw new AssertionError("Clicking No on overwrite prompt must abort");
+        }
+        if (!model.getShortcutsEnabled()) {
+            throw new AssertionError("Shortcuts must be restored after declining overwrite");
+        }
+        if (!invokeOverwriteConfirm(controllerPgn, model, confirmMethod, existing, yesBtn)) {
+            throw new AssertionError("Clicking Yes on overwrite prompt must allow overwrite");
+        }
+        if (!model.getShortcutsEnabled()) {
+            throw new AssertionError("Shortcuts must be restored after confirming overwrite");
+        }
+    }
+
+    private static boolean invokeOverwriteConfirm(Controller_Pgn controllerPgn,
+                                                  Model_JFXChess model,
+                                                  java.lang.reflect.Method confirmMethod,
+                                                  Path targetPath,
+                                                  String buttonToClick) {
+        boolean[] resultHolder = {false};
+        Throwable[] errorHolder = {null};
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                long deadline = System.currentTimeMillis() + 5000;
+                javax.swing.Timer responder = new javax.swing.Timer(25, null);
+                responder.addActionListener(e -> {
+                    for (Window w : Window.getWindows()) {
+                        if (!(w instanceof JDialog dlg) || !dlg.isShowing()
+                                || !"Confirm Overwrite".equals(dlg.getTitle())) {
+                            continue;
+                        }
+                        if (model.getShortcutsEnabled()) {
+                            errorHolder[0] = new AssertionError(
+                                    "Shortcuts must be disabled while overwrite dialog is open");
+                        }
+                        JButton btn = findButtonByText(dlg, buttonToClick);
+                        if (btn == null) {
+                            errorHolder[0] = new AssertionError(
+                                    "Overwrite dialog button not found: " + buttonToClick);
+                            dlg.dispose();
+                        } else {
+                            btn.doClick();
+                        }
+                        responder.stop();
+                        return;
+                    }
+                    if (System.currentTimeMillis() > deadline) {
+                        errorHolder[0] = new AssertionError("Timed out waiting for overwrite dialog");
+                        responder.stop();
+                    }
+                });
+                responder.start();
+                try {
+                    resultHolder[0] = (Boolean) confirmMethod.invoke(controllerPgn, targetPath);
+                } catch (Throwable t) {
+                    errorHolder[0] = t;
+                } finally {
+                    responder.stop();
+                }
+            });
+        } catch (Exception e) {
+            throw new AssertionError("Failed to run overwrite prompt on EDT", e);
+        }
+        if (errorHolder[0] != null) {
+            throw new AssertionError("Overwrite prompt verification failed", errorHolder[0]);
+        }
+        return resultHolder[0];
+    }
+
+    private static void verifyOverwriteActiveDb(Controller_Pgn controllerPgn,
+                                                Workspace workspace,
+                                                Model_JFXChess model,
+                                                Path dbPath)
+            throws IOException, ReflectiveOperationException {
+        seedLifecycleDb(dbPath);
+        ChessDatabase oldDb = workspace.getOrCreateDatabase(dbPath);
+        oldDb.scanGames();
+        model.setActiveDatabase(oldDb);
+
+        GameSession session = workspace.createSession(oldDb.loadGame(0));
+        session.setPgnSourceReference(new PgnSourceReference(
+                oldDb.getPath(), oldDb.getIndex().get(0).getId(), oldDb.getRevision()));
+
+        int[] activeChangeCount = {0};
+        java.beans.PropertyChangeListener listener = evt -> {
+            if ("activeDatabaseChanged".equals(evt.getPropertyName())) {
+                activeChangeCount[0]++;
+            }
+        };
+        model.addListener(listener);
+
+        java.lang.reflect.Method createMethod = Controller_Pgn.class.getDeclaredMethod(
+                "createAndActivateDb", String.class);
+        createMethod.setAccessible(true);
+
+        ChessDatabase newDb = (ChessDatabase) createMethod.invoke(controllerPgn, dbPath.toString());
+        if (oldDb.isOpen()) {
+            throw new AssertionError("Overwritten active DB must be closed: " + dbPath.getFileName());
+        }
+        if (newDb == null || newDb == oldDb || !newDb.isOpen() || newDb.isReadOnly()) {
+            throw new AssertionError("Replacement DB must be a fresh open writable handle: "
+                    + dbPath.getFileName());
+        }
+        if (model.getActiveDatabase() != newDb) {
+            throw new AssertionError("Replacement DB must become active: " + dbPath.getFileName());
+        }
+        if (activeChangeCount[0] == 0) {
+            throw new AssertionError("Overwriting active DB must fire activeDatabaseChanged: "
+                    + dbPath.getFileName());
+        }
+        if (session.getPgnSourceReference() != null) {
+            throw new AssertionError("Sessions must be detached when creating new DB: "
+                    + dbPath.getFileName());
+        }
+        if (!workspace.getDatabases().contains(newDb) || workspace.getDatabases().contains(oldDb)) {
+            throw new AssertionError("Workspace cache must hold only the new DB: "
+                    + dbPath.getFileName());
+        }
+
+        newDb.scanGames();
+        if (!newDb.getIndex().isEmpty()) {
+            throw new AssertionError("Replaced DB must have 0 games: " + dbPath.getFileName());
+        }
+        verifyNewDbWorkspaceSync(workspace, newDb);
+    }
+
+    private static void verifyReplaceCorruptDb(Controller_Pgn controllerPgn,
+                                               Workspace workspace,
+                                               Model_JFXChess model,
+                                               Path corruptPath)
+            throws IOException, ReflectiveOperationException {
+        java.lang.reflect.Method createMethod = Controller_Pgn.class.getDeclaredMethod(
+                "createAndActivateDb", String.class);
+        createMethod.setAccessible(true);
+
+        ChessDatabase freshDb = (ChessDatabase) createMethod.invoke(
+                controllerPgn, corruptPath.toString());
+        if (freshDb == null || !freshDb.isOpen() || freshDb.isReadOnly()) {
+            throw new AssertionError("Corrupt DB replacement must open writable: "
+                    + corruptPath.getFileName());
+        }
+        if (model.getActiveDatabase() != freshDb) {
+            throw new AssertionError("Replaced corrupt DB must be active: "
+                    + corruptPath.getFileName());
+        }
+
+        freshDb.scanGames();
+        if (!freshDb.getIndex().isEmpty()) {
+            throw new AssertionError("Replaced corrupt DB must have 0 games, got "
+                    + freshDb.getIndex().size() + " for " + corruptPath.getFileName());
+        }
+        verifyNewDbWorkspaceSync(workspace, freshDb);
+    }
+
+    private static void verifyNewDbWorkspaceSync(Workspace workspace,
+                                                 ChessDatabase db) throws IOException {
+        boolean[] workspaceNotified = {false};
+        java.beans.PropertyChangeListener wsListener = evt -> {
+            if (Workspace.PROP_DATABASE_CHANGED.equals(evt.getPropertyName())) {
+                workspaceNotified[0] = true;
+            }
+        };
+        workspace.addPropertyChangeListener(wsListener);
+        try {
+            PgnReader reader = new PgnReader();
+            Game g = reader.readGame("[White \"Carlsen\"]\n[Black \"Nakamura\"]\n[Result \"1-0\"]\n\n1. e4 e5 1-0\n");
+            db.appendGame(g);
+            try {
+                SwingUtilities.invokeAndWait(() -> { });
+            } catch (Exception e) {
+                throw new AssertionError("EDT flush failed", e);
+            }
+            if (db.getIndex().size() != 1) {
+                throw new AssertionError("Append to freshly created DB failed: " + db.getFilename());
+            }
+            if (!workspaceNotified[0]) {
+                throw new AssertionError("Workspace must receive databaseChanged from new DB: "
+                        + db.getFilename());
+            }
+            if (!"Carlsen".equals(db.loadGame(0).getHeader("White"))) {
+                throw new AssertionError("Saved game header mismatch in new DB: " + db.getFilename());
+            }
+        } finally {
+            workspace.removePropertyChangeListener(wsListener);
         }
     }
 
