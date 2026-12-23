@@ -1,5 +1,5 @@
 /* JFXChess - A Chess Graphical User Interface
- * Copyright (C) 2026 Dominik Klein
+ * Copyright (C) 2020-2026 Dominik Klein
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -284,14 +284,10 @@ public class Scid5ChessDatabase implements ChessDatabase {
         if (info == null) {
             throw new IllegalArgumentException("GameInfo cannot be null");
         }
-        Scid5GameInfo scidInfo;
-        if (info instanceof Scid5GameInfo sgi) {
-            scidInfo = sgi;
-        } else {
-            scidInfo = findEntryById(info.getId());
-            if (scidInfo == null) {
-                throw new IOException("Game not found in database: " + info.getId());
-            }
+        // Resolve the canonical live entry so stale caller copies cannot read old offsets.
+        Scid5GameInfo scidInfo = findEntryById(info.getId());
+        if (scidInfo == null) {
+            throw new IOException("Game not found in database: " + info.getId());
         }
 
         if (scidInfo.isModified() && scidInfo.getModifiedGame() != null) {
@@ -343,11 +339,10 @@ public class Scid5ChessDatabase implements ChessDatabase {
                     return;
                 }
                 GameInfo info = games.get(i);
-                Scid5GameInfo scidInfo = (info instanceof Scid5GameInfo sgi)
-                        ? sgi
-                        : findEntryById(info.getId());
+                Scid5GameInfo scidInfo = (info != null) ? findEntryById(info.getId()) : null;
                 if (scidInfo == null) {
-                    throw new IOException("Game not found in database: " + info.getId());
+                    throw new IOException("Game not found in database: "
+                            + (info != null ? info.getId() : null));
                 }
 
                 Game game;
@@ -363,7 +358,7 @@ public class Scid5ChessDatabase implements ChessDatabase {
                     game = Scid5MoveDecoder.decode(scratch, 0, length, scidInfo);
                 }
 
-                visitor.visit(info, game);
+                visitor.visit(scidInfo, game);
                 if (listener != null) {
                     int pct = (int) (((long) (i + 1) * 100) / total);
                     if (pct != lastPct) {
@@ -413,11 +408,10 @@ public class Scid5ChessDatabase implements ChessDatabase {
                 }
 
                 GameInfo info = games.get(i);
-                Scid5GameInfo scidInfo = (info instanceof Scid5GameInfo sgi)
-                        ? sgi
-                        : findEntryById(info.getId());
+                Scid5GameInfo scidInfo = (info != null) ? findEntryById(info.getId()) : null;
                 if (scidInfo == null) {
-                    throw new IOException("Game not found in database: " + info.getId());
+                    throw new IOException("Game not found in database: "
+                            + (info != null ? info.getId() : null));
                 }
 
                 scanner.scanGame(reader, scidInfo, maxPlies, visitor);
@@ -437,7 +431,19 @@ public class Scid5ChessDatabase implements ChessDatabase {
     }
 
     private Scid5GameInfo findEntryById(UUID id) {
-        if (id == null) return null;
+        if (id == null) {
+            return null;
+        }
+
+        // Fast O(1) lookup for canonical SCID5 UUIDs encoded as (0, gameNumber).
+        long lsb = id.getLeastSignificantBits();
+        if (id.getMostSignificantBits() == 0L && lsb >= 0L && lsb < allEntries.size()) {
+            Scid5GameInfo candidate = allEntries.get((int) lsb);
+            if (candidate != null && id.equals(candidate.getId())) {
+                return candidate;
+            }
+        }
+
         for (Scid5GameInfo entry : allEntries) {
             if (id.equals(entry.getId())) {
                 return entry;
@@ -669,7 +675,10 @@ public class Scid5ChessDatabase implements ChessDatabase {
                             break;
                         }
                         GameInfo info = gamesToImport.get(i);
-                        if (info instanceof Scid5GameInfo srcInfo && !srcInfo.isModified()) {
+                        Scid5GameInfo srcInfo = (info != null)
+                                ? scidSource.findEntryById(info.getId())
+                                : null;
+                        if (srcInfo != null && !srcInfo.isModified()) {
                             int dataSize = srcInfo.getSg5Length();
                             byte[] blob = new byte[dataSize];
                             srcRaf.seek(srcInfo.getSg5Offset());
@@ -908,12 +917,8 @@ public class Scid5ChessDatabase implements ChessDatabase {
             throw new IOException("SCID5 database is not open");
         }
 
-        Scid5GameInfo target;
-        if (currentGameInfo instanceof Scid5GameInfo sgi && allEntries.contains(sgi)) {
-            target = sgi;
-        } else {
-            target = findEntryById(currentGameInfo.getId());
-        }
+        // Resolve the canonical live entry so stale handles cannot mutate detached copies.
+        Scid5GameInfo target = findEntryById(currentGameInfo.getId());
         if (target == null) {
             throw new IllegalArgumentException("Game not found in database: " + currentGameInfo.getId());
         }
@@ -1025,12 +1030,7 @@ public class Scid5ChessDatabase implements ChessDatabase {
             throw new IOException("SCID5 database is not open");
         }
 
-        Scid5GameInfo target;
-        if (info instanceof Scid5GameInfo sgi && allEntries.contains(sgi)) {
-            target = sgi;
-        } else {
-            target = findEntryById(info.getId());
-        }
+        Scid5GameInfo target = findEntryById(info.getId());
         if (target == null) {
             throw new IllegalArgumentException("Game not found in database: " + info.getId());
         }
@@ -1077,12 +1077,7 @@ public class Scid5ChessDatabase implements ChessDatabase {
             if (info == null) {
                 continue;
             }
-            Scid5GameInfo target;
-            if (info instanceof Scid5GameInfo sgi && allEntries.contains(sgi)) {
-                target = sgi;
-            } else {
-                target = findEntryById(info.getId());
-            }
+            Scid5GameInfo target = findEntryById(info.getId());
             if (target == null) {
                 throw new IllegalArgumentException("Game not found in database: " + info.getId());
             }

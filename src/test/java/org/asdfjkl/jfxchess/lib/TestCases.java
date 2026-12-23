@@ -3496,6 +3496,9 @@ public class TestCases {
             }
             scidDb2.close();
 
+            // 8. Verify stale pre-rescan GameInfo resolves to canonical live entries.
+            verifyScid5StaleBinding(tempDir);
+
             // Clean up temporary files
             Files.deleteIfExists(si5);
             Files.deleteIfExists(sn5);
@@ -3505,6 +3508,134 @@ public class TestCases {
             System.out.println("testing SCID5 write operations ... pass");
         } catch (IOException e) {
             throw new RuntimeException(e);
+        }
+    }
+
+    private void verifyScid5StaleBinding(Path tempDir) throws IOException {
+        Path baseDb = tempDir.resolve("stale_binding_db");
+        String baseName = baseDb.toString();
+        Path si5 = Path.of(baseName + ".si5");
+        Path sn5 = Path.of(baseName + ".sn5");
+        Path sg5 = Path.of(baseName + ".sg5");
+
+        Scid5ChessDatabase db = new Scid5ChessDatabase();
+        try {
+            db.createNew(baseName);
+            db.appendGame(makeSyncTestGame("Event 0", "Alpha", "Beta", "1-0", "e2e4"));
+            db.appendGame(makeSyncTestGame("Event 1", "Gamma", "Delta", "0-1", "d2d4"));
+            db.appendGame(makeSyncTestGame("Event 2", "Epsilon", "Zeta", "1/2-1/2", "c2c4"));
+
+            // Hold pre-rescan GameInfo objects before scanGames() rebuilds allEntries.
+            Scid5GameInfo oldInfo0 = (Scid5GameInfo) db.getIndex().get(0);
+            Scid5GameInfo oldInfo1 = (Scid5GameInfo) db.getIndex().get(1);
+            Scid5GameInfo oldInfo2 = (Scid5GameInfo) db.getIndex().get(2);
+            long oldOffset0 = oldInfo0.getSg5Offset();
+
+            int[] origOpeningMove = {-1};
+            db.forEachOpeningMove(List.of(oldInfo0), 1, (z, polyMove, res, elo) -> {
+                origOpeningMove[0] = polyMove;
+            }, null);
+
+            db.scanGames();
+            Scid5GameInfo liveBeforeReplace = (Scid5GameInfo) db.getIndex().get(0);
+            if (liveBeforeReplace == oldInfo0 || !liveBeforeReplace.getId().equals(oldInfo0.getId())) {
+                throw new RuntimeException("Expected distinct live Scid5GameInfo with same UUID after scanGames()");
+            }
+
+            final String updatedEvent0 = "Event 0 Updated";
+            final String updatedComment0 = "Longer replacement comment forcing new sg5 offset";
+            final String updatedEvent1 = "Event 1 Updated";
+
+            // Replace Game 0 with a larger game via stale pre-rescan handle so sg5Offset shifts.
+            Game updated0 = makeSyncTestGame(updatedEvent0, "Alpha", "Beta", "0-1", "g2g4");
+            updated0.applyMove(new Move("d7d5"));
+            updated0.applyMove(new Move("f1g2"));
+            updated0.applyMove(new Move("c8g4"));
+            updated0.getEndNode().setComment(updatedComment0);
+            db.replaceGame(updated0, oldInfo0);
+
+            Scid5GameInfo liveAfterReplace = (Scid5GameInfo) db.getIndex().get(0);
+            if (!updatedEvent0.equals(liveAfterReplace.getEvent())
+                    || !"0-1".equals(liveAfterReplace.getResult())
+                    || liveAfterReplace.getSg5Offset() == oldOffset0) {
+                throw new RuntimeException("Live index entry not updated when replacing via stale GameInfo");
+            }
+
+            Game loadedLive0 = db.loadGame(liveAfterReplace);
+            Game loadedStale0 = db.loadGame(oldInfo0);
+            if (!updatedEvent0.equals(loadedLive0.getHeader("Event"))
+                    || !updatedEvent0.equals(loadedStale0.getHeader("Event"))
+                    || !updatedComment0.equals(loadedStale0.getEndNode().getComment())) {
+                throw new RuntimeException("loadGame() did not return updated game for live/stale handles");
+            }
+
+            // Verify forEachGame() and forEachOpeningMove() resolve stale handles to live entries.
+            ArrayList<String> visited = new ArrayList<>();
+            db.forEachGame(List.of(oldInfo0), (visitedInfo, visitedGame) -> {
+                visited.add(visitedInfo.getEvent() + "|" + visitedGame.getHeader("Event"));
+            }, null);
+            String expectedPair = updatedEvent0 + "|" + updatedEvent0;
+            if (visited.size() != 1 || !expectedPair.equals(visited.get(0))) {
+                throw new RuntimeException("forEachGame() did not resolve stale SCID5 GameInfo: " + visited);
+            }
+
+            int[] staleOpeningMove = {-1};
+            db.forEachOpeningMove(List.of(oldInfo0), 1, (z, polyMove, res, elo) -> {
+                staleOpeningMove[0] = polyMove;
+            }, null);
+            if (staleOpeningMove[0] == -1 || staleOpeningMove[0] == origOpeningMove[0]) {
+                throw new RuntimeException("forEachOpeningMove() read stale sg5 blob instead of updated game");
+            }
+
+            // Update Game 1 via live entry, then delete via stale pre-rescan handle; live metadata must persist.
+            Game updated1 = makeSyncTestGame(updatedEvent1, "Gamma", "Delta", "1-0", "g1f3");
+            db.replaceGame(updated1, db.getIndex().get(1));
+            db.deleteGame(oldInfo1);
+
+            if (db.getIndex().size() != 2) {
+                throw new RuntimeException("Expected 2 active games after stale deleteGame()");
+            }
+            Scid5GameInfo liveDeleted1 = (Scid5GameInfo) db.getAllEntries().get(1);
+            if (!liveDeleted1.isDeleted() || !updatedEvent1.equals(liveDeleted1.getEvent())) {
+                throw new RuntimeException("Stale deleteGame() did not update canonical live entry");
+            }
+
+            // Delete Game 2 via batch deleteGames() using stale pre-rescan handle.
+            db.deleteGames(List.of(oldInfo2), null);
+            if (db.getIndex().size() != 1) {
+                throw new RuntimeException("Expected 1 active game after stale deleteGames()");
+            }
+            Scid5GameInfo liveDeleted2 = (Scid5GameInfo) db.getAllEntries().get(2);
+            if (!liveDeleted2.isDeleted()) {
+                throw new RuntimeException("Stale deleteGames() did not mark canonical live entry deleted");
+            }
+
+            db.close();
+
+            // Reopen from disk to confirm all canonical updates persisted cleanly.
+            Scid5ChessDatabase reopened = new Scid5ChessDatabase(baseName + ".si5");
+            try {
+                reopened.scanGames();
+                if (reopened.getIndex().size() != 1
+                        || !updatedEvent0.equals(reopened.loadGame(0).getHeader("Event"))) {
+                    throw new RuntimeException("Reopened SCID5 DB did not persist stale-handle replace/delete");
+                }
+                reopened.setIncludeDeleted(true);
+                Scid5GameInfo diskDeleted1 = (Scid5GameInfo) reopened.getIndex().get(1);
+                Scid5GameInfo diskDeleted2 = (Scid5GameInfo) reopened.getIndex().get(2);
+                if (!diskDeleted1.isDeleted()
+                        || !updatedEvent1.equals(diskDeleted1.getEvent())
+                        || !diskDeleted2.isDeleted()) {
+                    throw new RuntimeException("Reopened SCID5 DB lost canonical deleted metadata");
+                }
+            } finally {
+                reopened.close();
+            }
+        } finally {
+            db.close();
+            Files.deleteIfExists(si5);
+            Files.deleteIfExists(sn5);
+            Files.deleteIfExists(sg5);
         }
     }
 
