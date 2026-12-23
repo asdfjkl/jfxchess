@@ -30,6 +30,7 @@ public class DialogPlayBot extends JDialog {
     private JLabel headerLabel;
     private JTextArea descriptionArea;
     private JLabel imageLabel;
+    private JButton okButton;
 
     ArrayList<BotEngine> botEngines;
 
@@ -177,19 +178,19 @@ public class DialogPlayBot extends JDialog {
 
         JPanel buttonPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT));
 
-        JButton ok = new JButton("OK");
+        okButton = new JButton("OK");
         JButton cancel = new JButton("Cancel");
 
-        ok.addActionListener(e -> {
+        okButton.addActionListener(e -> {
             confirmed = true;
         });
 
         cancel.addActionListener(e -> dispose());
-        ok.addActionListener(e -> {
+        okButton.addActionListener(e -> {
             dispose();
         });
 
-        buttonPanel.add(ok);
+        buttonPanel.add(okButton);
         buttonPanel.add(cancel);
 
         add(buttonPanel, BorderLayout.SOUTH);
@@ -208,6 +209,13 @@ public class DialogPlayBot extends JDialog {
 
     private void updateOpponent(int index) {
 
+        // Ctrl+click deselection yields -1: nothing to play against
+        if (index < 0 || index >= botEngines.size()) {
+            okButton.setEnabled(false);
+            return;
+        }
+        okButton.setEnabled(true);
+
         String name =  botEngines.get(index).getName();
         String elo = botEngines.get(index).getElo();
         String bio = botEngines.get(index).getBio();
@@ -215,8 +223,13 @@ public class DialogPlayBot extends JDialog {
         headerLabel.setText(name + " (" + elo + ")");
         descriptionArea.setText(bio);
 
-        ImageIcon icon = new ImageIcon(botEngines.get(index).getImage());
-        Image scaled = icon.getImage().getScaledInstance(333, 500, Image.SCALE_SMOOTH);
+        // Missing portrait resource: show no image instead of crashing
+        Image portrait = botEngines.get(index).getImage();
+        if (portrait == null) {
+            imageLabel.setIcon(null);
+            return;
+        }
+        Image scaled = portrait.getScaledInstance(333, 500, Image.SCALE_SMOOTH);
         imageLabel.setIcon(new ImageIcon(scaled));
     }
 
