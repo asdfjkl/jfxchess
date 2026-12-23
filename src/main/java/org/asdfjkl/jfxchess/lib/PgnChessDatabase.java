@@ -48,6 +48,7 @@ public class PgnChessDatabase implements ChessDatabase {
     private Path path;
     private boolean open;
     private final ArrayList<PgnGameInfo> entries = new ArrayList<>();
+    private final Map<UUID, PgnGameInfo> entriesById = new HashMap<>();
     private final ArrayList<GameInfo> searchResults = new ArrayList<>();
     private boolean searchActive;
     private final List<ChessDatabaseListener> listeners = new ArrayList<>();
@@ -71,6 +72,7 @@ public class PgnChessDatabase implements ChessDatabase {
         this.path = candidatePath;
         this.open = true;
         this.entries.clear();
+        this.entriesById.clear();
         this.searchResults.clear();
         this.searchActive = false;
         this.fingerprints.clear();
@@ -91,6 +93,7 @@ public class PgnChessDatabase implements ChessDatabase {
         this.path = candidatePath;
         this.open = true;
         this.entries.clear();
+        this.entriesById.clear();
         this.searchResults.clear();
         this.searchActive = false;
         this.fingerprints.clear();
@@ -102,6 +105,7 @@ public class PgnChessDatabase implements ChessDatabase {
     public void close() throws IOException {
         this.open = false;
         this.entries.clear();
+        this.entriesById.clear();
         this.searchResults.clear();
         this.searchActive = false;
         this.fingerprints.clear();
@@ -155,22 +159,15 @@ public class PgnChessDatabase implements ChessDatabase {
 
     @Override
     public Game loadGame(GameInfo info) throws IOException {
+        Objects.requireNonNull(info, "info");
         if (path == null) {
             throw new IOException("PGN database is not open");
         }
-        PgnGameInfo pgnInfo;
-        if (info instanceof PgnGameInfo pgn) {
-            pgnInfo = pgn;
-        } else {
-            pgnInfo = findPgnGameInfo(info);
-        }
+        PgnGameInfo pgnInfo = findEntryById(info.getId());
         if (pgnInfo == null) {
             throw new IllegalArgumentException("Game not found in database: " + info.getId());
         }
-        try (PgnByteLexer lexer = new PgnByteLexer(path.toFile())) {
-            lexer.seek(pgnInfo.getOffset());
-            return new PgnReader().readGame(lexer);
-        }
+        return readGameAtOffset(pgnInfo.getOffset());
     }
 
     // Reuse one lexer and reader across the batch to avoid per-game file opens.
@@ -199,12 +196,13 @@ public class PgnChessDatabase implements ChessDatabase {
                     return;
                 }
                 GameInfo info = games.get(i);
-                PgnGameInfo pgnInfo = (info instanceof PgnGameInfo pgn) ? pgn : findPgnGameInfo(info);
+                PgnGameInfo pgnInfo = (info != null) ? findEntryById(info.getId()) : null;
                 if (pgnInfo == null) {
-                    throw new IllegalArgumentException("Game not found in database: " + info.getId());
+                    throw new IllegalArgumentException("Game not found in database: "
+                            + (info != null ? info.getId() : null));
                 }
                 lexer.seek(pgnInfo.getOffset());
-                visitor.visit(info, reader.readGame(lexer));
+                visitor.visit(pgnInfo, reader.readGame(lexer));
                 if (listener != null) {
                     int pct = (int) (((long) (i + 1) * 100) / total);
                     if (pct != lastPct) {
@@ -291,7 +289,8 @@ public class PgnChessDatabase implements ChessDatabase {
                         break;
                     }
                     GameInfo info = gamesToImport.get(i);
-                    if (info instanceof PgnGameInfo srcPgn) {
+                    PgnGameInfo srcPgn = (info != null) ? pgnSource.findEntryById(info.getId()) : null;
+                    if (srcPgn != null) {
                         long startOffset = srcPgn.getOffset();
                         Long endOffsetObj = endOffsets.get(srcPgn.getId());
                         long endOffset;
@@ -338,6 +337,7 @@ public class PgnChessDatabase implements ChessDatabase {
                             newEntry.markValid();
 
                             entries.add(newEntry);
+                            entriesById.put(newEntry.getId(), newEntry);
                             String sourceFp = pgnSource.fingerprints.get(srcPgn.getId());
                             if (sourceFp != null) {
                                 fingerprints.put(newEntry.getId(), sourceFp);
@@ -402,6 +402,7 @@ public class PgnChessDatabase implements ChessDatabase {
                         newEntry.markValid();
 
                         entries.add(newEntry);
+                        entriesById.put(newEntry.getId(), newEntry);
                         fingerprints.put(newEntry.getId(), gamePgn);
                         importedEntries.add(newEntry);
                     }
@@ -448,7 +449,7 @@ public class PgnChessDatabase implements ChessDatabase {
         if (path == null) {
             throw new IOException("PGN database is not open");
         }
-        PgnGameInfo pgnInfo = findPgnGameInfo(currentGameInfo);
+        PgnGameInfo pgnInfo = findEntryById(currentGameInfo.getId());
         if (pgnInfo == null) {
             throw new IllegalArgumentException("Game not found in database: " + currentGameInfo.getId());
         }
@@ -474,7 +475,7 @@ public class PgnChessDatabase implements ChessDatabase {
         if (path == null) {
             throw new IOException("PGN database is not open");
         }
-        PgnGameInfo pgnInfo = findPgnGameInfo(info);
+        PgnGameInfo pgnInfo = findEntryById(info.getId());
         if (pgnInfo == null) {
             throw new IllegalArgumentException("Game not found in database: " + info.getId());
         }
@@ -516,7 +517,7 @@ public class PgnChessDatabase implements ChessDatabase {
             if (info == null) {
                 continue;
             }
-            PgnGameInfo pgnInfo = findPgnGameInfo(info);
+            PgnGameInfo pgnInfo = findEntryById(info.getId());
             if (pgnInfo == null) {
                 throw new IllegalArgumentException("Game not found in database: " + info.getId());
             }
@@ -789,6 +790,7 @@ public class PgnChessDatabase implements ChessDatabase {
         }
 
         ArrayList<PgnGameInfo> rebuilt = new ArrayList<>();
+        Map<UUID, PgnGameInfo> rebuiltById = new HashMap<>();
         Map<UUID, String> rebuiltFingerprints = new HashMap<>();
 
         for (int i = 0; i < scannedEntries.size(); i++) {
@@ -824,6 +826,7 @@ public class PgnChessDatabase implements ChessDatabase {
             }
 
             rebuilt.add(rebuiltEntry);
+            rebuiltById.put(id, rebuiltEntry);
             rebuiltFingerprints.put(id, fp);
         }
 
@@ -831,8 +834,13 @@ public class PgnChessDatabase implements ChessDatabase {
                 eventType, rebuilt, forcedAffectedId, knownUnchangedGames, excludedIds);
         entries.clear();
         entries.addAll(rebuilt);
+        entriesById.clear();
+        entriesById.putAll(rebuiltById);
         fingerprints.clear();
         fingerprints.putAll(rebuiltFingerprints);
+        if (searchActive) {
+            remapSearchResults();
+        }
         revision++;
 
         publish(new ChessDatabaseEvent(eventType, this, revision, affectedGames));
@@ -912,7 +920,7 @@ public class PgnChessDatabase implements ChessDatabase {
 
     private String fingerprint(PgnGameInfo entry) {
         try {
-            return new PgnPrinter().printGame(loadGame(entry));
+            return new PgnPrinter().printGame(readGameAtOffset(entry.getOffset()));
         } catch (IOException exception) {
             return headerSignature(entry);
         }
@@ -997,16 +1005,35 @@ public class PgnChessDatabase implements ChessDatabase {
         }
     }
 
-    private PgnGameInfo findPgnGameInfo(GameInfo info) {
-        if (info instanceof PgnGameInfo pgnInfo && entries.contains(pgnInfo)) {
-            return pgnInfo;
+    // Resolve the canonical live entry by UUID instead of trusting caller offsets.
+    private PgnGameInfo findEntryById(UUID id) {
+        if (id == null) {
+            return null;
         }
-        for (PgnGameInfo entry : entries) {
-            if (entry.getId().equals(info.getId())) {
-                return entry;
+        return entriesById.get(id);
+    }
+
+    private Game readGameAtOffset(long offset) throws IOException {
+        try (PgnByteLexer lexer = new PgnByteLexer(path.toFile())) {
+            lexer.seek(offset);
+            return new PgnReader().readGame(lexer);
+        }
+    }
+
+    // Rebind active search hits to fresh canonical entries and drop deleted UUIDs.
+    private void remapSearchResults() {
+        ArrayList<GameInfo> remapped = new ArrayList<>(searchResults.size());
+        for (GameInfo result : searchResults) {
+            if (result == null) {
+                continue;
+            }
+            PgnGameInfo live = entriesById.get(result.getId());
+            if (live != null) {
+                remapped.add(live);
             }
         }
-        return null;
+        searchResults.clear();
+        searchResults.addAll(remapped);
     }
 
     private void publish(ChessDatabaseEvent event) {

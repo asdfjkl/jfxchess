@@ -925,14 +925,34 @@ public class Controller_Pgn {
                     msg,
                     "Error",
                     JOptionPane.ERROR_MESSAGE);
-        } else {
-            try {
-                model.setGame(gameSession, database.loadGame(currentGameInfo));
-                setCurrentSessionSource(gameSession, database, currentGameInfo);
-            } catch (IOException exception) {
-                throw new RuntimeException(exception);
+            return;
+        }
+
+        // Resolve the post-replace live entry by UUID instead of trusting stale offsets.
+        UUID gameId = (currentGameInfo != null) ? currentGameInfo.getId() : null;
+        GameInfo freshInfo = findGameInfoById(database, gameId);
+        if (freshInfo == null) {
+            return;
+        }
+
+        try {
+            model.setGame(gameSession, database.loadGame(freshInfo));
+            setCurrentSessionSource(gameSession, database, freshInfo);
+        } catch (IOException exception) {
+            throw new RuntimeException(exception);
+        }
+    }
+
+    private GameInfo findGameInfoById(ChessDatabase database, UUID gameId) {
+        if (database == null || gameId == null) {
+            return null;
+        }
+        for (GameInfo info : database.getIndex()) {
+            if (gameId.equals(info.getId())) {
+                return info;
             }
         }
+        return null;
     }
 
     public void reloadPgn() {

@@ -1624,9 +1624,12 @@ public class TestCases {
             }
 
             verifyDeletePreservesUuids();
+            verifyStaleGameInfoBinding();
+            verifySearchResultsRemap();
+            verifyReplaceFinishRebind();
 
             System.out.println("testing chess database session synchronization ... pass");
-        } catch (IOException e) {
+        } catch (Exception e) {
             throw new RuntimeException(e);
         }
     }
@@ -1710,6 +1713,237 @@ public class TestCases {
             }
         } finally {
             db.close();
+        }
+    }
+
+    private void verifyStaleGameInfoBinding() throws IOException {
+        File tempFile = File.createTempFile("test_stale_binding_", ".pgn");
+        tempFile.deleteOnExit();
+
+        PgnChessDatabase db = new PgnChessDatabase();
+        try {
+            db.createNew(tempFile.getAbsolutePath());
+            db.appendGame(makeSyncTestGame("Event 1", "Alice", "Bob", "1-0", "e2e4"));
+            db.appendGame(makeSyncTestGame("Event 2", "Carol", "Dave", "0-1", "d2d4"));
+
+            GameInfo oldInfo2 = db.getIndex().get(1);
+            UUID id2 = oldInfo2.getId();
+            long oldOffset2 = ((PgnGameInfo) oldInfo2).getOffset();
+
+            // Prepend a game externally so Game 2 shifts to a new file offset after rescan.
+            String existing = Files.readString(tempFile.toPath(), StandardCharsets.UTF_8);
+            String prepended = "[Event \"Prepended\"]\n[White \"LeadW\"]\n[Black \"LeadB\"]\n"
+                    + "[Result \"*\"]\n\n1. c4 c5 *\n\n";
+            Files.writeString(tempFile.toPath(), prepended + existing, StandardCharsets.UTF_8);
+
+            db.scanGames();
+            ArrayList<GameInfo> rescanned = db.getIndex();
+            if (rescanned.size() != 3) {
+                throw new RuntimeException("Expected 3 games after external prepend and rescan");
+            }
+            PgnGameInfo liveBeforeReplace = (PgnGameInfo) rescanned.get(2);
+            if (!id2.equals(liveBeforeReplace.getId())) {
+                throw new RuntimeException("Rescan did not preserve UUID for shifted Game 2");
+            }
+            if (liveBeforeReplace.getOffset() == oldOffset2) {
+                throw new RuntimeException("Expected shifted offset after rescan");
+            }
+
+            // Replace using the stale pre-rescan GameInfo; must resolve live offset and keep neighbors intact.
+            Game updated = makeSyncTestGame("Event 2 Replaced", "Carol", "Dave", "1-0", "d2d4");
+            updated.applyMove(new Move("d7d5"));
+            db.replaceGame(updated, oldInfo2);
+
+            ArrayList<GameInfo> afterReplace = db.getIndex();
+            if (afterReplace.size() != 3) {
+                throw new RuntimeException("Expected 3 games after stale-info replace, got " + afterReplace.size());
+            }
+            if (!"Prepended".equals(afterReplace.get(0).getEvent())
+                    || !"Event 1".equals(afterReplace.get(1).getEvent())
+                    || !"Event 2 Replaced".equals(afterReplace.get(2).getEvent())) {
+                throw new RuntimeException("Live index corrupted after stale-info replace");
+            }
+            if (!id2.equals(afterReplace.get(2).getId())) {
+                throw new RuntimeException("Stale-info replace lost UUID");
+            }
+
+            Game loadedFresh = db.loadGame(afterReplace.get(2));
+            Game loadedStale = db.loadGame(oldInfo2);
+            if (!"Event 2 Replaced".equals(loadedFresh.getHeader("Event"))
+                    || !"Event 2 Replaced".equals(loadedStale.getHeader("Event"))) {
+                throw new RuntimeException("loadGame() did not return replaced game");
+            }
+            if (!"Event 1".equals(db.loadGame(afterReplace.get(1)).getHeader("Event"))) {
+                throw new RuntimeException("Adjacent Event 1 corrupted by stale-info replace");
+            }
+
+            // Verify forEachGame() also resolves stale caller GameInfo to the canonical entry.
+            ArrayList<String> visitedEvents = new ArrayList<>();
+            db.forEachGame(List.of(oldInfo2), (visitedInfo, visitedGame) -> {
+                visitedEvents.add(visitedInfo.getEvent() + "|" + visitedGame.getHeader("Event"));
+            }, null);
+            if (visitedEvents.size() != 1
+                    || !"Event 2 Replaced|Event 2 Replaced".equals(visitedEvents.get(0))) {
+                throw new RuntimeException("forEachGame() did not resolve stale GameInfo: " + visitedEvents);
+            }
+
+            // Verify deleteGame() with stale GameInfo removes only Game 2 and invalidates its UUID.
+            db.deleteGame(oldInfo2);
+            if (db.getIndex().size() != 2
+                    || !"Prepended".equals(db.getIndex().get(0).getEvent())
+                    || !"Event 1".equals(db.getIndex().get(1).getEvent())) {
+                throw new RuntimeException("Stale-info deleteGame() corrupted remaining entries");
+            }
+
+            boolean threwForDeleted = false;
+            try {
+                db.loadGame(oldInfo2);
+            } catch (IllegalArgumentException expected) {
+                threwForDeleted = true;
+            }
+            if (!threwForDeleted) {
+                throw new RuntimeException("loadGame() should fail for deleted GameInfo UUID");
+            }
+
+            // Verify batch deleteGames() resolves stale pre-delete GameInfo objects cleanly.
+            db.appendGame(makeSyncTestGame("Event 3", "Eve", "Frank", "1-0", "e2e4"));
+            db.appendGame(makeSyncTestGame("Event 4", "Grace", "Heidi", "0-1", "d2d4"));
+            ArrayList<GameInfo> beforeBatch = db.getIndex();
+            GameInfo staleE3 = beforeBatch.get(2);
+            GameInfo staleE4 = beforeBatch.get(3);
+            db.deleteGame(beforeBatch.get(0));
+            db.deleteGames(List.of(staleE3, staleE4), null);
+            if (db.getIndex().size() != 1 || !"Event 1".equals(db.getIndex().get(0).getEvent())) {
+                throw new RuntimeException("Stale-info deleteGames() corrupted remaining entry");
+            }
+        } finally {
+            db.close();
+        }
+    }
+
+    private void verifySearchResultsRemap() throws IOException {
+        File tempFile = File.createTempFile("test_search_remap_", ".pgn");
+        tempFile.deleteOnExit();
+
+        PgnChessDatabase db = new PgnChessDatabase();
+        try {
+            db.createNew(tempFile.getAbsolutePath());
+            db.appendGame(makeSyncTestGame("Hit 1", "Target", "Opp1", "1-0", "e2e4"));
+            db.appendGame(makeSyncTestGame("Hit 2", "Target", "Opp2", "0-1", "d2d4"));
+            db.appendGame(makeSyncTestGame("Hit 3", "Target", "Opp3", "1/2-1/2", "c2c4"));
+
+            SearchPattern pattern = new SearchPattern();
+            pattern.setSearchGameData(true);
+            pattern.setWhiteName("Target");
+            db.search(pattern);
+
+            ArrayList<GameInfo> initialHits = db.getSearchResults();
+            if (!db.isSearchActive() || initialHits.size() != 3) {
+                throw new RuntimeException("Expected 3 active search hits");
+            }
+            GameInfo hit1 = initialHits.get(0);
+            GameInfo hit2 = initialHits.get(1);
+            GameInfo hit3 = initialHits.get(2);
+            long hit2OldOffset = ((PgnGameInfo) hit2).getOffset();
+
+            // Delete 1st hit and verify surviving 2nd hit is remapped and loads intact.
+            db.deleteGame(hit1);
+            ArrayList<GameInfo> hitsAfterDelete = db.getSearchResults();
+            if (!db.isSearchActive() || hitsAfterDelete.size() != 2) {
+                throw new RuntimeException("Expected 2 active search hits after deleting 1st hit");
+            }
+            PgnGameInfo remappedHit2 = (PgnGameInfo) hitsAfterDelete.get(0);
+            if (!hit2.getId().equals(remappedHit2.getId())) {
+                throw new RuntimeException("Remapped search hit UUID mismatch after delete");
+            }
+            if (remappedHit2.getOffset() == hit2OldOffset) {
+                throw new RuntimeException("Expected remapped search hit offset to update after delete");
+            }
+
+            Game loadedHit2 = db.loadGame(remappedHit2);
+            Game loadedStaleHit2 = db.loadGame(hit2);
+            if (!"Hit 2".equals(loadedHit2.getHeader("Event"))
+                    || !"Opp2".equals(loadedHit2.getHeader("Black"))
+                    || !"Hit 2".equals(loadedStaleHit2.getHeader("Event"))) {
+                throw new RuntimeException("2nd search hit corrupted after deleting 1st hit");
+            }
+
+            // Replace surviving 1st hit with a longer game and verify 2nd hit remaps cleanly too.
+            Game hit2Updated = makeSyncTestGame("Hit 2 Updated", "Target", "Opp2", "1-0", "d2d4");
+            hit2Updated.applyMove(new Move("d7d5"));
+            hit2Updated.applyMove(new Move("c2c4"));
+            db.replaceGame(hit2Updated, hit2);
+
+            ArrayList<GameInfo> hitsAfterReplace = db.getSearchResults();
+            if (hitsAfterReplace.size() != 2) {
+                throw new RuntimeException("Expected 2 search hits after replace");
+            }
+            if (!"Hit 2 Updated".equals(hitsAfterReplace.get(0).getEvent())) {
+                throw new RuntimeException("Search hit metadata not updated after replace");
+            }
+            Game loadedHit3 = db.loadGame(hitsAfterReplace.get(1));
+            Game loadedStaleHit3 = db.loadGame(hit3);
+            if (!"Hit 3".equals(loadedHit3.getHeader("Event"))
+                    || !"Opp3".equals(loadedHit3.getHeader("Black"))
+                    || !"Hit 3".equals(loadedStaleHit3.getHeader("Event"))) {
+                throw new RuntimeException("3rd search hit corrupted after replacing 2nd hit");
+            }
+        } finally {
+            db.close();
+        }
+    }
+
+    private void verifyReplaceFinishRebind() throws Exception {
+        File tempFile = File.createTempFile("test_ctrl_replace_rebind_", ".pgn");
+        tempFile.deleteOnExit();
+
+        final GameInfo[] loadedArg = new GameInfo[1];
+        PgnChessDatabase spyDb = new PgnChessDatabase() {
+            @Override
+            public Game loadGame(GameInfo info) throws IOException {
+                loadedArg[0] = info;
+                return super.loadGame(info);
+            }
+        };
+
+        try {
+            spyDb.createNew(tempFile.getAbsolutePath());
+            spyDb.appendGame(makeSyncTestGame("Before Replace", "WhiteA", "BlackA", "1-0", "e2e4"));
+            GameInfo staleInfo = spyDb.getIndex().get(0);
+
+            Game updated = makeSyncTestGame("After Replace", "WhiteA", "BlackA", "0-1", "d2d4");
+            spyDb.replaceGame(updated, staleInfo);
+            GameInfo freshInfo = spyDb.getIndex().get(0);
+            if (freshInfo == staleInfo) {
+                throw new RuntimeException("Expected fresh GameInfo instance after replace");
+            }
+
+            Model_JFXChess model = new Model_JFXChess();
+            Workspace workspace = new Workspace();
+            model.setWorkspace(workspace);
+            GameSession session = workspace.createSession(
+                    makeSyncTestGame("Initial", "WhiteA", "BlackA", "*", "e2e4"));
+            model.setGameSession(session);
+            Controller_Pgn controller = new Controller_Pgn(model);
+
+            java.lang.reflect.Method finishMethod = Controller_Pgn.class.getDeclaredMethod(
+                    "onReplaceCurrentPgnFinished",
+                    GameSession.class,
+                    ChessDatabase.class,
+                    GameInfo.class,
+                    String.class
+            );
+            finishMethod.setAccessible(true);
+            finishMethod.invoke(controller, session, spyDb, staleInfo, "SUCCESS");
+
+            if (loadedArg[0] != freshInfo) {
+                throw new RuntimeException("onReplaceCurrentPgnFinished() passed stale GameInfo to loadGame()");
+            }
+            if (!"After Replace".equals(session.getGame().getHeader("Event"))) {
+                throw new RuntimeException("Session game was not updated to replaced game");
+            }
+        } finally {
+            spyDb.close();
         }
     }
 
