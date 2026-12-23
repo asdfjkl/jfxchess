@@ -29,14 +29,18 @@ import javax.swing.SwingUtilities;
 import java.awt.Component;
 import java.awt.Container;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystem;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -46,6 +50,8 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 /**
  * Clean-room unit tests for CBH and 2CBH read-only databases, direct SCID5
@@ -100,6 +106,11 @@ public final class TestCbhSupport {
             verifyCbhSlabSlack(tempDir);
             verifyCbhRoNamebase(tempDir);
             verifyCbhNamebaseRollback(tempDir);
+
+            // 6. Root annotation without .cbg, mixed-case siblings, and channel leak cleanup
+            verifyRootAnnoNoCbg(tempDir);
+            verifyMixedCaseSiblings(tempDir);
+            verifyChannelCleanup(tempDir);
 
             System.out.println("  syntheticCbhStandardAndFeaturesTest PASSED.");
         } catch (IOException e) {
@@ -856,6 +867,377 @@ public final class TestCbhSupport {
         assertEquals("Alpha, First", reloaded.getPlayer(0), "Reloaded player 0");
         assertEquals("Fail, Batch", reloaded.getPlayer(1), "Reloaded player 1");
         assertEquals("Fail, Single", reloaded.getPlayer(2), "Reloaded player 2");
+    }
+
+    // Verify CbhChessDatabase.loadGame() applies root annotation (-1) when .cbg is missing.
+    private static void verifyRootAnnoNoCbg(Path tempDir) throws IOException {
+        Path base = tempDir.resolve("no_cbg_root_anno");
+        writeSyntheticCbhDatabase(base, 32, 26);
+        Files.delete(Path.of(base.toString() + ".cbg"));
+
+        CbhChessDatabase db = new CbhChessDatabase(base.toString() + ".cbh");
+        try {
+            db.scanGames();
+            ArrayList<GameInfo> idx = db.getIndex();
+            assertEquals(2, idx.size(), "CBH without .cbg still indexes 2 games");
+
+            Game g0 = db.loadGame(idx.get(0));
+            GameNode root = g0.getRootNode();
+            assertTrue(root.getVariations().isEmpty(), "Missing .cbg yields empty move tree");
+            assertEquals("Opening prep!", root.getComment(),
+                    "Missing .cbg must load root annotation (-1), not move 1 (0)");
+            assertTrue(root.getNags().isEmpty(),
+                    "Missing .cbg must not apply move 1 NAGs to root node");
+            assertTrue(root.getColoredFields().isEmpty(),
+                    "Missing .cbg must not apply move 1 colored squares to root node");
+            assertTrue(root.getArrows().isEmpty(),
+                    "Missing .cbg must not apply move 1 arrows to root node");
+        } finally {
+            db.close();
+        }
+    }
+
+    // Verify mixed-case sibling resolution across CBH, 2CBH, CbhNamebase, and Converter.
+    private static void verifyMixedCaseSiblings(Path tempDir) throws IOException {
+        // 1. Case-sensitive FileSystem (zipfs) exercises parent-dir scan even on Windows.
+        Path zipPath = tempDir.resolve("mixed_siblings_cs.zip");
+        String[] zipEntries = {
+            "db/MyDb.Cbh",
+            "db/MYDB.cBg",
+            "db/mydb.cBa",
+            "db/MyDb.cbp",
+            "db/MyDb.CBT",
+            "db/mydb.CbS",
+            "db/MyDb.CbS",
+            "db/MyDb.2LiD",
+            "db/Other.cbh"
+        };
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(zipPath))) {
+            for (String entryName : zipEntries) {
+                zos.putNextEntry(new ZipEntry(entryName));
+                zos.write(1);
+                zos.closeEntry();
+            }
+        }
+        try (FileSystem fs = FileSystems.newFileSystem(zipPath)) {
+            Path dbDir = fs.getPath("/db");
+            Path base = dbDir.resolve("MyDb");
+            assertTrue(!Files.exists(base.resolveSibling("MyDb.cbh")),
+                    "zipfs must be case-sensitive for exact lowercase probe");
+            assertTrue(!Files.exists(base.resolveSibling("MyDb.CBH")),
+                    "zipfs must be case-sensitive for exact uppercase probe");
+
+            assertEquals("MyDb.Cbh",
+                    CbCommon.resolveSiblingCaseInsensitive(base, ".cbh").getFileName().toString(),
+                    "CbCommon resolves mixed-case .Cbh case-insensitively");
+            assertEquals("MyDb.Cbh",
+                    CbhChessDatabase.resolveExistingSibling(base, ".cbh").getFileName().toString(),
+                    "Mixed-case .Cbh resolved case-insensitively");
+            assertEquals("MYDB.cBg",
+                    CbhChessDatabase.resolveExistingSibling(base, ".cbg").getFileName().toString(),
+                    "Mismatched stem + mixed-case .cBg resolved");
+            assertEquals("mydb.cBa",
+                    CbhChessDatabase.resolveExistingSibling(base, ".cba").getFileName().toString(),
+                    "Lower stem + mixed-case .cBa resolved");
+            assertEquals("MyDb.cbp",
+                    CbhChessDatabase.resolveExistingSibling(base, ".cbp").getFileName().toString(),
+                    "Exact lowercase .cbp fast path");
+            assertEquals("MyDb.CBT",
+                    CbhChessDatabase.resolveExistingSibling(base, ".cbt").getFileName().toString(),
+                    "Exact uppercase .CBT fast path");
+            assertEquals("MyDb.CbS",
+                    CbhChessDatabase.resolveExistingSibling(base, ".cbs").getFileName().toString(),
+                    "Exact stem preferred when multiple case variants exist");
+            assertEquals("MyDb.2LiD",
+                    TwoCbhChessDatabase.resolveExistingSibling(base, ".2lid").getFileName().toString(),
+                    "Mixed-case .2LiD resolved case-insensitively");
+            assertEquals("MyDb.cbc",
+                    CbhChessDatabase.resolveExistingSibling(base, ".cbc").getFileName().toString(),
+                    "Missing sibling falls back to lowercase default");
+
+            try {
+                Method nbResolve = CbhNamebase.class.getDeclaredMethod(
+                        "resolveSibling", Path.class, String.class);
+                nbResolve.setAccessible(true);
+                Path resolvedCbs = (Path) nbResolve.invoke(null, base, ".cbs");
+                assertEquals("MyDb.CbS", resolvedCbs.getFileName().toString(),
+                        "CbhNamebase resolves mixed-case sibling");
+            } catch (ReflectiveOperationException e) {
+                throw new RuntimeException("Failed to invoke CbhNamebase.resolveSibling", e);
+            }
+        }
+
+        // 2. End-to-end mixed-case CBH and 2CBH databases open, load, and convert cleanly.
+        Path cbhSrc = tempDir.resolve("mixed_src_cbh");
+        writeSyntheticCbhDatabase(cbhSrc, 32, 26);
+        Path cbhMixDir = tempDir.resolve("mixed_cbh_dir");
+        Files.createDirectories(cbhMixDir);
+        Files.move(Path.of(cbhSrc + ".cbh"), cbhMixDir.resolve("MixDb.Cbh"));
+        Files.move(Path.of(cbhSrc + ".cbg"), cbhMixDir.resolve("mIxDb.CbG"));
+        Files.move(Path.of(cbhSrc + ".cba"), cbhMixDir.resolve("MIXDB.cBa"));
+        Files.move(Path.of(cbhSrc + ".cbp"), cbhMixDir.resolve("MixDb.CbP"));
+        Files.move(Path.of(cbhSrc + ".cbt"), cbhMixDir.resolve("mixdb.CbT"));
+        Files.move(Path.of(cbhSrc + ".cbc"), cbhMixDir.resolve("MixDb.CbC"));
+        Files.move(Path.of(cbhSrc + ".cbs"), cbhMixDir.resolve("MIXDB.CbS"));
+
+        Path mixedCbh = cbhMixDir.resolve("MixDb.Cbh");
+        verifyCbhDatabase(mixedCbh.toString());
+        Path scidFromMixCbh = tempDir.resolve("mixed_cbh_out.si5");
+        assertEquals(2, CbhToScid5Converter.convert(mixedCbh, scidFromMixCbh, null),
+                "Mixed-case CBH converts to SCID5");
+
+        Path twoSrc = tempDir.resolve("mixed_src_2cbh");
+        writeSyntheticTwoCbhDatabase(twoSrc, false, false);
+        Path twoMixDir = tempDir.resolve("mixed_2cbh_dir");
+        Files.createDirectories(twoMixDir);
+        Files.move(Path.of(twoSrc + ".2cbh"), twoMixDir.resolve("MixTwo.2CbH"));
+        Files.move(Path.of(twoSrc + ".2cbg"), twoMixDir.resolve("mIxTwO.2CbG"));
+        Files.move(Path.of(twoSrc + ".2cba"), twoMixDir.resolve("MIXTWO.2cBa"));
+        Files.move(Path.of(twoSrc + ".2lid"), twoMixDir.resolve("MixTwo.2LiD"));
+
+        Path mixedTwo = twoMixDir.resolve("MixTwo.2CbH");
+        TwoCbhChessDatabase twoDb = new TwoCbhChessDatabase(mixedTwo.toString());
+        try {
+            twoDb.scanGames();
+            assertEquals(2, twoDb.getIndex().size(), "Mixed-case 2CBH game count");
+            assertEquals("Alpha, Alice", twoDb.getIndex().get(0).getWhite(), "Mixed-case 2CBH White");
+            assertEquals("London Open", twoDb.getIndex().get(0).getEvent(), "Mixed-case 2CBH Event");
+            assertEquals("e4", twoDb.loadGame(twoDb.getIndex().get(0)).getRootNode().getVariation(0).getSan(),
+                    "Mixed-case 2CBH move 1");
+        } finally {
+            twoDb.close();
+        }
+        Path scidFromMixTwo = tempDir.resolve("mixed_2cbh_out.si5");
+        assertEquals(2, CbhToScid5Converter.convert(mixedTwo, scidFromMixTwo, null),
+                "Mixed-case 2CBH converts to SCID5");
+    }
+
+    // Verify partial open() and convertTwoCbh() errors close all opened FileChannels.
+    private static void verifyChannelCleanup(Path tempDir) throws IOException {
+        boolean isWindows = File.separatorChar == '\\';
+
+        // 1. CBH partial open() error on .cba directory closes .cbh and .cbg channels.
+        Path cbhBase = tempDir.resolve("leak_cbh");
+        writeSyntheticCbhDatabase(cbhBase, 32, 26);
+        Path cbhFile = Path.of(cbhBase.toString() + ".cbh");
+        Path cbgFile = Path.of(cbhBase.toString() + ".cbg");
+        Path cbaDir = Path.of(cbhBase.toString() + ".cba");
+        Files.delete(cbaDir);
+        Files.createDirectory(cbaDir);
+
+        CbhChessDatabase cbhDb = new CbhChessDatabase();
+        boolean cbhFailed = false;
+        try {
+            cbhDb.open(cbhFile.toString());
+        } catch (IOException expected) {
+            cbhFailed = true;
+        }
+        if (cbhFailed) {
+            assertTrue(!cbhDb.isOpen(), "Failed CBH open() must leave DB closed");
+            assertNullField(cbhDb, "cbhChannel", "Failed CBH open() must close cbhChannel");
+            assertNullField(cbhDb, "cbgChannel", "Failed CBH open() must close cbgChannel");
+            assertNullField(cbhDb, "cbaChannel", "Failed CBH open() must leave cbaChannel null");
+            Files.delete(cbhFile);
+            Files.delete(cbgFile);
+        } else {
+            assertTrue(!isWindows, "Windows must reject FileChannel.open on directory .cba");
+            cbhDb.close();
+        }
+
+        // 2. 2CBH partial open() error on .2cba directory closes .2lid/.2cbh/.2cbg channels.
+        Path twoBase = tempDir.resolve("leak_2cbh");
+        writeSyntheticTwoCbhDatabase(twoBase, false, false);
+        Path twoCbhFile = Path.of(twoBase.toString() + ".2cbh");
+        Path twoCbgFile = Path.of(twoBase.toString() + ".2cbg");
+        Path twoLidFile = Path.of(twoBase.toString() + ".2lid");
+        Path twoCbaDir = Path.of(twoBase.toString() + ".2cba");
+        Files.delete(twoCbaDir);
+        Files.createDirectory(twoCbaDir);
+
+        TwoCbhChessDatabase twoDb = new TwoCbhChessDatabase();
+        boolean twoFailed = false;
+        try {
+            twoDb.open(twoCbhFile.toString());
+        } catch (IOException expected) {
+            twoFailed = true;
+        }
+        if (twoFailed) {
+            assertTrue(!twoDb.isOpen(), "Failed 2CBH open() must leave DB closed");
+            assertNullField(twoDb, "twoCbhChannel", "Failed 2CBH open() must close twoCbhChannel");
+            assertNullField(twoDb, "twoCbgChannel", "Failed 2CBH open() must close twoCbgChannel");
+            assertNullField(twoDb, "twoCbaChannel", "Failed 2CBH open() must leave twoCbaChannel null");
+            assertNullField(twoDb.getNamebase(), "channel", "Failed 2CBH open() must close .2lid channel");
+            Files.delete(twoCbhFile);
+            Files.delete(twoCbgFile);
+            Files.delete(twoLidFile);
+        } else {
+            assertTrue(!isWindows, "Windows must reject FileChannel.open on directory .2cba");
+            twoDb.close();
+        }
+
+        // 3. convertTwoCbh() error after opening .2lid closes .2lid via try-with-resources.
+        Path convBase = tempDir.resolve("leak_conv_2cbh");
+        writeSyntheticTwoCbhDatabase(convBase, false, false);
+        Path convLidFile = Path.of(convBase.toString() + ".2lid");
+        Path badSi5Dir = tempDir.resolve("bad_target_out.si5");
+        Files.createDirectory(badSi5Dir);
+
+        boolean convFailed = false;
+        try {
+            CbhToScid5Converter.convert(
+                    Path.of(convBase.toString() + ".2cbh"),
+                    badSi5Dir,
+                    null
+            );
+        } catch (IOException expected) {
+            convFailed = true;
+        }
+        assertTrue(convFailed, "convertTwoCbh() with directory target .si5 must fail");
+        Files.delete(convLidFile);
+    }
+
+    private static void assertNullField(Object target, String fieldName, String msg) {
+        try {
+            Field f = target.getClass().getDeclaredField(fieldName);
+            f.setAccessible(true);
+            assertTrue(f.get(target) == null, msg);
+        } catch (ReflectiveOperationException e) {
+            throw new RuntimeException("Failed to inspect field " + fieldName, e);
+        }
+    }
+
+    // Verify mid-batch importGames/deleteGames errors still bump revision and publish events.
+    private static void verifyPartialBatchNotify(Path tempDir, DbKind kind) throws IOException {
+        String ext = (kind == DbKind.CBH) ? ".cbh" : ".2cbh";
+        String tag = kind.name();
+        verifyBatchImportNotify(tempDir, ext, tag);
+        verifyBatchDeleteNotify(tempDir, ext, tag);
+    }
+
+    private static void verifyBatchImportNotify(Path tempDir, String ext, String tag) throws IOException {
+        Path srcPgnPath = tempDir.resolve("batch_src_" + tag + ".pgn");
+        PgnChessDatabase srcPgn = new PgnChessDatabase();
+        srcPgn.createNew(srcPgnPath.toString());
+        GameInfo src0 = srcPgn.appendGame(
+                buildSmallGame("Partial Ok", "Bern", "2026.12.23", "1", "Alpha, A", "Beta, B", "1-0"));
+        GameInfo src1 = srcPgn.appendGame(
+                buildSmallGame("Partial Fail", "Bern", "2026.12.23", "2", "Gamma, G", "Delta, D", "0-1"));
+
+        ChessDatabase failingSource = new PgnChessDatabase() {
+            @Override
+            public Game loadGame(GameInfo info) throws IOException {
+                if (info != null && src1.getId().equals(info.getId())) {
+                    throw new IOException("Simulated mid-batch load failure");
+                }
+                return srcPgn.loadGame(info);
+            }
+        };
+
+        Path dstPath = tempDir.resolve("batch_import_" + tag + ext);
+        ChessDatabase dst = ChessDatabase.createDatabase(dstPath.toString());
+        try {
+            ArrayList<ChessDatabaseEvent> events = new ArrayList<>();
+            dst.addListener(events::add);
+
+            // 0 persisted games before failure -> no revision bump, no event.
+            long rev0 = dst.getRevision();
+            boolean zeroFailed = false;
+            try {
+                dst.importGames(failingSource, List.of(src1), null);
+            } catch (IOException expected) {
+                zeroFailed = true;
+            }
+            assertTrue(zeroFailed, tag + " 0-game failing import must throw IOException");
+            assertEquals(0, dst.getIndex().size(), tag + " 0-game failing import leaves index empty");
+            assertEquals(rev0, dst.getRevision(), tag + " 0-game failing import must not bump revision");
+            assertEquals(0, events.size(), tag + " 0-game failing import must not publish event");
+
+            // 1 persisted game before failure -> must bump revision and publish GAME_APPENDED.
+            boolean partialFailed = false;
+            try {
+                dst.importGames(failingSource, List.of(src0, src1), null);
+            } catch (IOException expected) {
+                partialFailed = true;
+            }
+            assertTrue(partialFailed, tag + " mid-batch failing import must throw IOException");
+            assertEquals(1, dst.getIndex().size(), tag + " partial import keeps first game in index");
+            assertEquals(rev0 + 1, dst.getRevision(), tag + " partial import must increment revision");
+            assertEquals(1, events.size(), tag + " partial import must publish 1 event");
+            assertEquals(ChessDatabaseEvent.Type.GAME_APPENDED, events.get(0).getType(),
+                    tag + " partial import event type");
+            assertEquals(rev0 + 1, events.get(0).getRevision(), tag + " partial import event revision");
+            assertEquals(1, events.get(0).getAffectedGames().size(), tag + " partial import affected count");
+        } finally {
+            dst.close();
+            srcPgn.close();
+        }
+
+        ChessDatabase reopened = ChessDatabase.openDatabase(dstPath.toString());
+        try {
+            reopened.scanGames();
+            assertEquals(1, reopened.getIndex().size(), tag + " partial import persisted 1 game on disk");
+            assertEquals("Partial Ok", reopened.getIndex().get(0).getEvent(), tag + " persisted game Event");
+        } finally {
+            reopened.close();
+        }
+    }
+
+    private static void verifyBatchDeleteNotify(Path tempDir, String ext, String tag) throws IOException {
+        Path dstPath = tempDir.resolve("batch_delete_" + tag + ext);
+        ChessDatabase dst = ChessDatabase.createDatabase(dstPath.toString());
+        try {
+            GameInfo info0 = dst.appendGame(
+                    buildSmallGame("Delete First", "Basel", "2026.12.23", "1", "One, A", "Two, B", "1-0"));
+            GameInfo info1 = dst.appendGame(
+                    buildSmallGame("Keep Second", "Basel", "2026.12.23", "2", "Three, C", "Four, D", "0-1"));
+            GameInfo missing = new PgnGameInfo(UUID.randomUUID());
+
+            ArrayList<ChessDatabaseEvent> events = new ArrayList<>();
+            dst.addListener(events::add);
+
+            // 0 deleted games before failure -> no revision bump, no event.
+            long revBefore = dst.getRevision();
+            boolean zeroFailed = false;
+            try {
+                dst.deleteGames(List.of(missing), null);
+            } catch (IllegalArgumentException expected) {
+                zeroFailed = true;
+            }
+            assertTrue(zeroFailed, tag + " 0-game failing deleteGames must throw");
+            assertEquals(2, dst.getIndex().size(), tag + " 0-game failing deleteGames keeps both games");
+            assertEquals(revBefore, dst.getRevision(), tag + " 0-game failing deleteGames must not bump revision");
+            assertEquals(0, events.size(), tag + " 0-game failing deleteGames must not publish event");
+
+            // 1 deleted game before failure -> must bump revision and publish GAME_DELETED.
+            boolean partialFailed = false;
+            try {
+                dst.deleteGames(List.of(info0, missing), null);
+            } catch (IllegalArgumentException expected) {
+                partialFailed = true;
+            }
+            assertTrue(partialFailed, tag + " mid-batch failing deleteGames must throw");
+            assertEquals(1, dst.getIndex().size(), tag + " partial deleteGames removed first game");
+            assertEquals(info1.getId(), dst.getIndex().get(0).getId(), tag + " second game remains active");
+            assertEquals(revBefore + 1, dst.getRevision(), tag + " partial deleteGames must increment revision");
+            assertEquals(1, events.size(), tag + " partial deleteGames must publish 1 event");
+            assertEquals(ChessDatabaseEvent.Type.GAME_DELETED, events.get(0).getType(),
+                    tag + " partial deleteGames event type");
+            assertEquals(revBefore + 1, events.get(0).getRevision(), tag + " partial deleteGames event revision");
+            assertEquals(1, events.get(0).getAffectedGames().size(), tag + " partial deleteGames affected count");
+            assertEquals(info0.getId(), events.get(0).getAffectedGames().get(0).getId(),
+                    tag + " partial deleteGames affected game id");
+        } finally {
+            dst.close();
+        }
+
+        ChessDatabase reopened = ChessDatabase.openDatabase(dstPath.toString());
+        try {
+            reopened.scanGames();
+            assertEquals(1, reopened.getIndex().size(), tag + " partial delete persisted on disk");
+            assertEquals("Keep Second", reopened.getIndex().get(0).getEvent(), tag + " surviving game Event");
+        } finally {
+            reopened.close();
+        }
     }
 
     // Verify 2CBH >260B UTF-8 records crossing byte 256 round-trip intact and readPlayerUncached bounds.
@@ -1919,6 +2301,9 @@ public final class TestCbhSupport {
                     "CBH"
             );
 
+            // 10. Verify mid-batch importGames/deleteGames failure still notifies persisted changes
+            verifyPartialBatchNotify(tempDir, DbKind.CBH);
+
             System.out.println("  cbhWriteOperationsAndRoundTripTest PASSED.");
         } catch (IOException e) {
             throw new RuntimeException(e);
@@ -2042,6 +2427,9 @@ public final class TestCbhSupport {
             // 9. Verify real ChessBase offset-12 .2cba blocks never collide with unannotated games
             verifyOffset12TwoCba(tempDir);
             verifyRealTwoCbaProbe(tempDir);
+
+            // 10. Verify mid-batch importGames/deleteGames failure still notifies persisted changes
+            verifyPartialBatchNotify(tempDir, DbKind.TWO_CBH);
 
             System.out.println("  twoCbhWriteOperationsAndRoundTripTest PASSED.");
         } catch (IOException e) {

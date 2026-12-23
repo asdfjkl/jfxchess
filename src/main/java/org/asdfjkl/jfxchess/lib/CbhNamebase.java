@@ -124,15 +124,7 @@ final class CbhNamebase {
     }
 
     private static Path resolveSibling(Path basePath, String ext) {
-        Path direct = Path.of(basePath.toString() + ext);
-        if (Files.exists(direct)) {
-            return direct;
-        }
-        Path upper = Path.of(basePath.toString() + ext.toUpperCase(Locale.ROOT));
-        if (Files.exists(upper)) {
-            return upper;
-        }
-        return direct;
+        return CbCommon.resolveSiblingCaseInsensitive(basePath, ext);
     }
 
     private static void initEmptyFile(Path path, EntitySlab slab, int recSize) throws IOException {

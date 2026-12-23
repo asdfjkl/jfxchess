@@ -53,6 +53,7 @@ public class CbhChessDatabase implements ChessDatabase {
     static final int CBG_HEADER_SIZE = 26;
     static final int CBA_HEADER_SIZE = 26;
     private static final int SCAN_BATCH_RECORDS = 4096;
+    private static final int ROOT_ANNO_KEY = -1;
     private static final String[] NAMEBASE_EXTENSIONS = {".cbp", ".cbt", ".cbc", ".cbs"};
 
     private Path basePath;
@@ -103,15 +104,7 @@ public class CbhChessDatabase implements ChessDatabase {
     }
 
     static Path resolveExistingSibling(Path base, String lowerExt) {
-        Path p = Path.of(base.toString() + lowerExt);
-        if (Files.exists(p)) {
-            return p;
-        }
-        Path upper = Path.of(base.toString() + lowerExt.toUpperCase(Locale.ROOT));
-        if (Files.exists(upper)) {
-            return upper;
-        }
-        return p;
+        return CbCommon.resolveSiblingCaseInsensitive(base, lowerExt);
     }
 
     // Probe existing namebase siblings so a read-only .cbp/.cbt/.cbc/.cbs marks the DB read-only.
@@ -152,54 +145,59 @@ public class CbhChessDatabase implements ChessDatabase {
         this.cbgPath = cbg;
         this.cbaPath = cba;
 
-        this.namebase.load(base);
-        boolean ro = hasReadOnlyNamebase(base);
-        if (!ro) {
-            try {
-                this.cbhChannel = FileChannel.open(cbh, StandardOpenOption.READ, StandardOpenOption.WRITE);
-            } catch (IOException e) {
+        try {
+            this.namebase.load(base);
+            boolean ro = hasReadOnlyNamebase(base);
+            if (!ro) {
+                try {
+                    this.cbhChannel = FileChannel.open(cbh, StandardOpenOption.READ, StandardOpenOption.WRITE);
+                } catch (IOException e) {
+                    this.cbhChannel = FileChannel.open(cbh, StandardOpenOption.READ);
+                    ro = true;
+                }
+            } else {
                 this.cbhChannel = FileChannel.open(cbh, StandardOpenOption.READ);
-                ro = true;
             }
-        } else {
-            this.cbhChannel = FileChannel.open(cbh, StandardOpenOption.READ);
-        }
-        if (Files.exists(cbg)) {
-            if (!ro) {
-                try {
-                    this.cbgChannel = FileChannel.open(cbg, StandardOpenOption.READ, StandardOpenOption.WRITE);
-                } catch (IOException e) {
+            if (Files.exists(cbg)) {
+                if (!ro) {
+                    try {
+                        this.cbgChannel = FileChannel.open(cbg, StandardOpenOption.READ, StandardOpenOption.WRITE);
+                    } catch (IOException e) {
+                        this.cbgChannel = FileChannel.open(cbg, StandardOpenOption.READ);
+                        ro = true;
+                    }
+                } else {
                     this.cbgChannel = FileChannel.open(cbg, StandardOpenOption.READ);
-                    ro = true;
                 }
-            } else {
-                this.cbgChannel = FileChannel.open(cbg, StandardOpenOption.READ);
             }
-        }
-        if (Files.exists(cba)) {
-            if (!ro) {
-                try {
-                    this.cbaChannel = FileChannel.open(cba, StandardOpenOption.READ, StandardOpenOption.WRITE);
-                } catch (IOException e) {
+            if (Files.exists(cba)) {
+                if (!ro) {
+                    try {
+                        this.cbaChannel = FileChannel.open(cba, StandardOpenOption.READ, StandardOpenOption.WRITE);
+                    } catch (IOException e) {
+                        this.cbaChannel = FileChannel.open(cba, StandardOpenOption.READ);
+                        ro = true;
+                    }
+                } else {
                     this.cbaChannel = FileChannel.open(cba, StandardOpenOption.READ);
-                    ro = true;
                 }
-            } else {
-                this.cbaChannel = FileChannel.open(cba, StandardOpenOption.READ);
             }
+            this.readOnly = ro;
+            long cbhSize = this.cbhChannel.size();
+            if (cbhSize > CBH_HEADER_SIZE) {
+                this.totalRawRecords = (int) ((cbhSize - CBH_HEADER_SIZE) / CBH_RECORD_SIZE);
+            } else {
+                this.totalRawRecords = 0;
+            }
+            this.open = true;
+            this.entries.clear();
+            this.searchResults.clear();
+            this.searchActive = false;
+            this.revision = 0;
+        } catch (IOException | RuntimeException e) {
+            closeQuietly(e);
+            throw e;
         }
-        this.readOnly = ro;
-        long cbhSize = this.cbhChannel.size();
-        if (cbhSize > CBH_HEADER_SIZE) {
-            this.totalRawRecords = (int) ((cbhSize - CBH_HEADER_SIZE) / CBH_RECORD_SIZE);
-        } else {
-            this.totalRawRecords = 0;
-        }
-        this.open = true;
-        this.entries.clear();
-        this.searchResults.clear();
-        this.searchActive = false;
-        this.revision = 0;
 
         publish(new ChessDatabaseEvent(ChessDatabaseEvent.Type.DATABASE_OPENED, this, revision, null));
     }
@@ -217,39 +215,52 @@ public class CbhChessDatabase implements ChessDatabase {
         Path cbg = Path.of(base.toString() + ".cbg");
         Path cba = Path.of(base.toString() + ".cba");
 
-        byte[] cbhHdr = new byte[CBH_HEADER_SIZE];
-        cbhHdr[2] = 0x2C;
-        cbhHdr[4] = CBH_RECORD_SIZE;
-        cbhHdr[5] = 0x01;
-        CbCommon.writeI32BE(cbhHdr, 6, 1); // totalRecords + 1
-        Files.write(cbh, cbhHdr, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+        try {
+            byte[] cbhHdr = new byte[CBH_HEADER_SIZE];
+            cbhHdr[2] = 0x2C;
+            cbhHdr[4] = CBH_RECORD_SIZE;
+            cbhHdr[5] = 0x01;
+            CbCommon.writeI32BE(cbhHdr, 6, 1); // totalRecords + 1
+            Files.write(cbh, cbhHdr, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
 
-        byte[] cbgHdr = new byte[CBG_HEADER_SIZE];
-        CbCommon.writeU16BE(cbgHdr, 0, CBG_HEADER_SIZE);
-        Files.write(cbg, cbgHdr, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+            byte[] cbgHdr = new byte[CBG_HEADER_SIZE];
+            CbCommon.writeU16BE(cbgHdr, 0, CBG_HEADER_SIZE);
+            Files.write(cbg, cbgHdr, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
 
-        byte[] cbaHdr = new byte[CBA_HEADER_SIZE];
-        CbCommon.writeU16BE(cbaHdr, 0, CBA_HEADER_SIZE);
-        Files.write(cba, cbaHdr, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+            byte[] cbaHdr = new byte[CBA_HEADER_SIZE];
+            CbCommon.writeU16BE(cbaHdr, 0, CBA_HEADER_SIZE);
+            Files.write(cba, cbaHdr, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
 
-        this.namebase.createEmpty(base);
+            this.namebase.createEmpty(base);
 
-        this.basePath = base;
-        this.cbhPath = cbh;
-        this.cbgPath = cbg;
-        this.cbaPath = cba;
-        this.cbhChannel = FileChannel.open(cbh, StandardOpenOption.READ, StandardOpenOption.WRITE);
-        this.cbgChannel = FileChannel.open(cbg, StandardOpenOption.READ, StandardOpenOption.WRITE);
-        this.cbaChannel = FileChannel.open(cba, StandardOpenOption.READ, StandardOpenOption.WRITE);
-        this.open = true;
-        this.readOnly = false;
-        this.totalRawRecords = 0;
-        this.entries.clear();
-        this.searchResults.clear();
-        this.searchActive = false;
-        this.revision = 0;
+            this.basePath = base;
+            this.cbhPath = cbh;
+            this.cbgPath = cbg;
+            this.cbaPath = cba;
+            this.cbhChannel = FileChannel.open(cbh, StandardOpenOption.READ, StandardOpenOption.WRITE);
+            this.cbgChannel = FileChannel.open(cbg, StandardOpenOption.READ, StandardOpenOption.WRITE);
+            this.cbaChannel = FileChannel.open(cba, StandardOpenOption.READ, StandardOpenOption.WRITE);
+            this.open = true;
+            this.readOnly = false;
+            this.totalRawRecords = 0;
+            this.entries.clear();
+            this.searchResults.clear();
+            this.searchActive = false;
+            this.revision = 0;
+        } catch (IOException | RuntimeException e) {
+            closeQuietly(e);
+            throw e;
+        }
 
         publish(new ChessDatabaseEvent(ChessDatabaseEvent.Type.DATABASE_OPENED, this, revision, null));
+    }
+
+    private void closeQuietly(Throwable primary) {
+        try {
+            close();
+        } catch (IOException closeEx) {
+            primary.addSuppressed(closeEx);
+        }
     }
 
     @Override
@@ -545,7 +556,7 @@ public class CbhChessDatabase implements ChessDatabase {
         } else {
             Board rootBoard = new Board(true);
             game.getRootNode().setBoard(rootBoard);
-            applyAnnotationToNode(game.getRootNode(), annotations.get(0));
+            applyAnnotationToNode(game.getRootNode(), annotations.get(ROOT_ANNO_KEY));
         }
 
         return game;
@@ -1079,6 +1090,7 @@ public class CbhChessDatabase implements ChessDatabase {
         int rawIndex = nextRawIndex();
         ensureCbgWritableChannel();
 
+        Throwable primaryError = null;
         namebase.beginBatch();
         try {
             if (sourceDatabase instanceof CbhChessDatabase srcCbh && srcCbh.isOpen()) {
@@ -1198,17 +1210,40 @@ public class CbhChessDatabase implements ChessDatabase {
                     reportImportProgress(listener, i, total);
                 }
             }
+        } catch (IOException | RuntimeException | Error e) {
+            primaryError = e;
+            throw e;
         } finally {
-            namebase.flushBatch();
+            IOException cleanupError = null;
+            try {
+                namebase.flushBatch();
+            } catch (IOException e) {
+                cleanupError = e;
+            }
             if (rawIndex > totalRawRecords) {
                 totalRawRecords = rawIndex;
-                updateCbhHeaderRecordCount();
+                try {
+                    updateCbhHeaderRecordCount();
+                } catch (IOException e) {
+                    if (cleanupError == null) {
+                        cleanupError = e;
+                    } else {
+                        cleanupError.addSuppressed(e);
+                    }
+                }
             }
-        }
-
-        if (!importedEntries.isEmpty()) {
-            revision++;
-            publish(new ChessDatabaseEvent(ChessDatabaseEvent.Type.GAME_APPENDED, this, revision, importedEntries));
+            if (cleanupError != null && primaryError != null) {
+                primaryError.addSuppressed(cleanupError);
+            }
+            // Publish partial batch state whenever at least one imported game hit disk.
+            if (!importedEntries.isEmpty()) {
+                revision++;
+                publish(new ChessDatabaseEvent(
+                        ChessDatabaseEvent.Type.GAME_APPENDED, this, revision, importedEntries));
+            }
+            if (cleanupError != null && primaryError == null) {
+                throw cleanupError;
+            }
         }
     }
 
@@ -1345,38 +1380,41 @@ public class CbhChessDatabase implements ChessDatabase {
         byte[] flagBuf = new byte[1];
         int total = infos.size();
 
-        for (int i = 0; i < total; i++) {
-            GameInfo info = infos.get(i);
-            if (info == null) {
-                continue;
-            }
-            CbhGameInfo target = findEntryById(info.getId());
-            if (target == null) {
-                throw new IllegalArgumentException("Game not found in CBH database: " + info.getId());
-            }
-            if (!seen.add(target.getId())) {
-                continue;
-            }
+        try {
+            for (int i = 0; i < total; i++) {
+                GameInfo info = infos.get(i);
+                if (info == null) {
+                    continue;
+                }
+                CbhGameInfo target = findEntryById(info.getId());
+                if (target == null) {
+                    throw new IllegalArgumentException("Game not found in CBH database: " + info.getId());
+                }
+                if (!seen.add(target.getId())) {
+                    continue;
+                }
 
-            long recOffset = CBH_HEADER_SIZE + ((long) target.getRawIndex() * CBH_RECORD_SIZE);
-            if (readUpToAt(cbhChannel, recOffset, flagBuf, 1) == 1) {
-                flagBuf[0] = (byte) ((flagBuf[0] & 0xFF) | 0x80);
-            } else {
-                flagBuf[0] = (byte) 0x81;
-            }
-            writeAllAt(cbhChannel, recOffset, flagBuf);
+                long recOffset = CBH_HEADER_SIZE + ((long) target.getRawIndex() * CBH_RECORD_SIZE);
+                if (readUpToAt(cbhChannel, recOffset, flagBuf, 1) == 1) {
+                    flagBuf[0] = (byte) ((flagBuf[0] & 0xFF) | 0x80);
+                } else {
+                    flagBuf[0] = (byte) 0x81;
+                }
+                writeAllAt(cbhChannel, recOffset, flagBuf);
 
-            entries.remove(target);
-            searchResults.remove(target);
-            deleted.add(target);
-            if (listener != null) {
-                listener.onProgress((int) (((long) (i + 1) * 100) / total));
+                entries.remove(target);
+                searchResults.remove(target);
+                deleted.add(target);
+                if (listener != null) {
+                    listener.onProgress((int) (((long) (i + 1) * 100) / total));
+                }
             }
-        }
-
-        if (!deleted.isEmpty()) {
-            revision++;
-            publish(new ChessDatabaseEvent(ChessDatabaseEvent.Type.GAME_DELETED, this, revision, deleted));
+        } finally {
+            // Publish partial batch state whenever at least one deletion hit disk.
+            if (!deleted.isEmpty()) {
+                revision++;
+                publish(new ChessDatabaseEvent(ChessDatabaseEvent.Type.GAME_DELETED, this, revision, deleted));
+            }
         }
     }
 

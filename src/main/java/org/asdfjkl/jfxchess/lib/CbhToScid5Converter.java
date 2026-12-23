@@ -1820,53 +1820,10 @@ public final class CbhToScid5Converter {
         Path twoCba = TwoCbhChessDatabase.resolveExistingSibling(base, ".2cba");
         Path twoLid = TwoCbhChessDatabase.resolveExistingSibling(base, ".2lid");
 
-        TwoCbhNamebase namebase = new TwoCbhNamebase();
-        namebase.open(twoLid);
-
-        int playerCap = (int) Math.min(namebase.getEntryCount(0) + 1L, 4_000_000L);
-        int tourCap = (int) Math.min(namebase.getEntryCount(1) + 1L, 4_000_000L);
-        int[] playerMap = new int[Math.max(16, playerCap)];
-        Arrays.fill(playerMap, -1);
-        int[] eventMap = new int[Math.max(16, tourCap)];
-        Arrays.fill(eventMap, -1);
-        int[] siteMap = new int[Math.max(16, tourCap)];
-        Arrays.fill(siteMap, -1);
-
-        int[] roundSimpleMap = new int[256];
-        Arrays.fill(roundSimpleMap, -1);
-        HashMap<Integer, Integer> roundSubMap = new HashMap<>(64);
-        HashMap<Integer, String> annoCache = new HashMap<>(256);
-        HashMap<Integer, String> srcCache = new HashMap<>(128);
-
-        long[] batchCbgOffset = new long[BATCH_GAMES];
-        long[] batchCbaOffset = new long[BATCH_GAMES];
-        int[] batchWhiteId = new int[BATCH_GAMES];
-        int[] batchBlackId = new int[BATCH_GAMES];
-        int[] batchTourId = new int[BATCH_GAMES];
-        int[] batchAnnoId = new int[BATCH_GAMES];
-        int[] batchSrcId = new int[BATCH_GAMES];
-        int[] batchDate = new int[BATCH_GAMES];
-        int[] batchRes = new int[BATCH_GAMES];
-        int[] batchRound = new int[BATCH_GAMES];
-        int[] batchSubround = new int[BATCH_GAMES];
-        int[] batchWElo = new int[BATCH_GAMES];
-        int[] batchBElo = new int[BATCH_GAMES];
-        int[] batchEco = new int[BATCH_GAMES];
-
-        byte[][] batchCbgPayloads = new byte[BATCH_GAMES][];
-        byte[][] batchCbaPayloads = new byte[BATCH_GAMES][];
-        Integer[] sortOrder = new Integer[BATCH_GAMES];
-
-        byte[] readBuf = new byte[BATCH_GAMES * TwoCbhChessDatabase.TWO_CBH_RECORD_SIZE];
-        byte[] hdr24 = new byte[24];
-        String[] fenOut = new String[1];
-        int[] nodeStack = new int[64];
-
-        Arena arena = new Arena();
-        Scid5RecordEmitter emitter = new Scid5RecordEmitter();
         int convertedCount = 0;
 
-        try (FileChannel cbhCh = FileChannel.open(twoCbh, StandardOpenOption.READ);
+        try (TwoCbhNamebase namebase = openTwoCbhNamebase(twoLid);
+             FileChannel cbhCh = FileChannel.open(twoCbh, StandardOpenOption.READ);
              FileChannel cbgCh = openOptionalReadChannel(twoCbg);
              FileChannel cbaCh = openOptionalReadChannel(twoCba);
              BufferedOutputStream si5Out = new BufferedOutputStream(
@@ -1881,6 +1838,48 @@ public final class CbhToScid5Converter {
             if (fileSize <= TwoCbhChessDatabase.TWO_CBH_HEADER_SIZE) {
                 return 0;
             }
+
+            int playerCap = (int) Math.min(namebase.getEntryCount(0) + 1L, 4_000_000L);
+            int tourCap = (int) Math.min(namebase.getEntryCount(1) + 1L, 4_000_000L);
+            int[] playerMap = new int[Math.max(16, playerCap)];
+            Arrays.fill(playerMap, -1);
+            int[] eventMap = new int[Math.max(16, tourCap)];
+            Arrays.fill(eventMap, -1);
+            int[] siteMap = new int[Math.max(16, tourCap)];
+            Arrays.fill(siteMap, -1);
+
+            int[] roundSimpleMap = new int[256];
+            Arrays.fill(roundSimpleMap, -1);
+            HashMap<Integer, Integer> roundSubMap = new HashMap<>(64);
+            HashMap<Integer, String> annoCache = new HashMap<>(256);
+            HashMap<Integer, String> srcCache = new HashMap<>(128);
+
+            long[] batchCbgOffset = new long[BATCH_GAMES];
+            long[] batchCbaOffset = new long[BATCH_GAMES];
+            int[] batchWhiteId = new int[BATCH_GAMES];
+            int[] batchBlackId = new int[BATCH_GAMES];
+            int[] batchTourId = new int[BATCH_GAMES];
+            int[] batchAnnoId = new int[BATCH_GAMES];
+            int[] batchSrcId = new int[BATCH_GAMES];
+            int[] batchDate = new int[BATCH_GAMES];
+            int[] batchRes = new int[BATCH_GAMES];
+            int[] batchRound = new int[BATCH_GAMES];
+            int[] batchSubround = new int[BATCH_GAMES];
+            int[] batchWElo = new int[BATCH_GAMES];
+            int[] batchBElo = new int[BATCH_GAMES];
+            int[] batchEco = new int[BATCH_GAMES];
+
+            byte[][] batchCbgPayloads = new byte[BATCH_GAMES][];
+            byte[][] batchCbaPayloads = new byte[BATCH_GAMES][];
+            Integer[] sortOrder = new Integer[BATCH_GAMES];
+
+            byte[] readBuf = new byte[BATCH_GAMES * TwoCbhChessDatabase.TWO_CBH_RECORD_SIZE];
+            byte[] hdr24 = new byte[24];
+            String[] fenOut = new String[1];
+            int[] nodeStack = new int[64];
+
+            Arena arena = new Arena();
+            Scid5RecordEmitter emitter = new Scid5RecordEmitter();
             long cbgSize = 0L;
             if (cbgCh != null) {
                 cbgSize = cbgCh.size();
@@ -2118,10 +2117,23 @@ public final class CbhToScid5Converter {
             sn5Out.flush();
             sg5Out.flush();
             si5Out.flush();
-        } finally {
-            namebase.close();
         }
         return convertedCount;
+    }
+
+    private static TwoCbhNamebase openTwoCbhNamebase(Path twoLid) throws IOException {
+        TwoCbhNamebase namebase = new TwoCbhNamebase();
+        try {
+            namebase.open(twoLid);
+            return namebase;
+        } catch (IOException | RuntimeException e) {
+            try {
+                namebase.close();
+            } catch (IOException closeEx) {
+                e.addSuppressed(closeEx);
+            }
+            throw e;
+        }
     }
 
     private static void applyTwoCbaToArena(byte[] data, Arena arena) {

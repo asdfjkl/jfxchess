@@ -18,6 +18,7 @@
 
 package org.asdfjkl.jfxchess.lib;
 
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
 import java.nio.charset.CharacterCodingException;
@@ -25,7 +26,12 @@ import java.nio.charset.Charset;
 import java.nio.charset.CharsetDecoder;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
 
 /**
  * Shared binary decoding, character encoding, metadata formatting, and figurine
@@ -65,6 +71,63 @@ final class CbCommon {
     }
 
     private CbCommon() {
+    }
+
+    // Resolve a ChessBase sibling across case-sensitive filesystems by probing exact
+    // lower/upper extensions first, then scanning the parent directory case-insensitively.
+    static Path resolveSiblingCaseInsensitive(Path base, String lowerExt) {
+        Objects.requireNonNull(base, "base");
+        Objects.requireNonNull(lowerExt, "lowerExt");
+        String extLower = lowerExt.toLowerCase(Locale.ROOT);
+        Path fileName = base.getFileName();
+        if (fileName == null) {
+            return base.getFileSystem().getPath(base.toString() + extLower);
+        }
+
+        String stem = fileName.toString();
+        Path direct = base.resolveSibling(stem + extLower);
+        if (Files.exists(direct)) {
+            return direct;
+        }
+
+        String extUpper = extLower.toUpperCase(Locale.ROOT);
+        Path upper = base.resolveSibling(stem + extUpper);
+        if (Files.exists(upper)) {
+            return upper;
+        }
+
+        Path parent = base.getParent();
+        Path searchDir = (parent != null) ? parent : base.getFileSystem().getPath(".");
+        if (!Files.isDirectory(searchDir)) {
+            return direct;
+        }
+
+        String targetName = stem + extLower;
+        Path fallback = null;
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(searchDir)) {
+            for (Path entry : stream) {
+                Path entryName = entry.getFileName();
+                if (entryName == null) {
+                    continue;
+                }
+                String name = entryName.toString();
+                if (!name.equalsIgnoreCase(targetName)) {
+                    continue;
+                }
+                if (name.startsWith(stem)) {
+                    return base.resolveSibling(name);
+                }
+                if (fallback == null) {
+                    fallback = base.resolveSibling(name);
+                }
+            }
+        } catch (IOException ignored) {
+        }
+
+        if (fallback != null) {
+            return fallback;
+        }
+        return direct;
     }
 
     static int readU16BE(byte[] b, int off) {
