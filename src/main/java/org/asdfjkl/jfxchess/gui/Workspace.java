@@ -123,6 +123,17 @@ public class Workspace {
         }
     }
 
+    // Stop every session's engine cleanly on application exit.
+    public void closeAllSessions() {
+        for (GameSession session : new ArrayList<>(sessions)) {
+            try {
+                session.close();
+            } catch (Throwable ex) {
+                System.err.println("[ERROR] Failed to close session engine: " + ex);
+            }
+        }
+    }
+
     private int resolveTargetIndex(int index, TabMoveTarget target) {
         return switch (target) {
             case LEFT -> index - 1;

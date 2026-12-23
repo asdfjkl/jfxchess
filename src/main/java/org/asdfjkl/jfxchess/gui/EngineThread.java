@@ -19,7 +19,11 @@
 package org.asdfjkl.jfxchess.gui;
 
 import java.io.*;
+import java.util.Collections;
+import java.util.List;
+import java.util.Set;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.concurrent.TimeUnit;
@@ -32,6 +36,25 @@ public class EngineThread extends Thread {
     static final Pattern REG_MOVES = Pattern.compile("\\s[a-z]\\d[a-z]\\d([a-z]{0,1})");
     static final Pattern REG_BESTMOVE = Pattern.compile("bestmove\\s([a-z]\\d[a-z]\\d[a-z]{0,1})");
     static final Pattern REG_STRENGTH = Pattern.compile("UCI_Elo value \\d+");
+
+    private static final String CMD_QUIT = "quit";
+    private static final String CMD_START_PREFIX = "start ";
+    private static final long QUIT_WAIT_MS = 500L;
+    private static final long DESTROY_WAIT_MS = 200L;
+    private static final String SHUTDOWN_HOOK_NAME = "jfxchess-engine-shutdown";
+    private static final Set<Process> LIVE_PROCESSES = ConcurrentHashMap.newKeySet();
+
+    static {
+        // Destroy any still-live engine processes on abrupt JVM exit.
+        try {
+            Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+                for (Process proc : LIVE_PROCESSES) {
+                    forceDestroyProcess(proc);
+                }
+            }, SHUTDOWN_HOOK_NAME));
+        } catch (IllegalStateException ignored) {
+        }
+    }
 
     private final BlockingQueue<String> cmdQueue;
     Process engineProcess;
@@ -105,19 +128,142 @@ public class EngineThread extends Thread {
     }
 
 
+    private synchronized void setEngineProcess(Process proc) {
+        this.engineProcess = proc;
+    }
+
+    private static List<ProcessHandle> collectDescendants(Process proc) {
+        if (proc == null) {
+            return Collections.emptyList();
+        }
+        try {
+            return proc.descendants().toList();
+        } catch (UnsupportedOperationException ignored) {
+            return Collections.emptyList();
+        }
+    }
+
+    private static boolean anyAlive(Process proc, List<ProcessHandle> descendants) {
+        if (proc != null && proc.isAlive()) {
+            return true;
+        }
+        for (ProcessHandle child : descendants) {
+            if (child.isAlive()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void forceDestroyProcess(Process proc) {
+        forceDestroyProcess(proc, collectDescendants(proc));
+    }
+
+    private static void forceDestroyProcess(Process proc, List<ProcessHandle> descendants) {
+        for (ProcessHandle child : descendants) {
+            if (child.isAlive()) {
+                child.destroyForcibly();
+            }
+        }
+        if (proc == null || !proc.isAlive()) {
+            return;
+        }
+        try {
+            proc.descendants().forEach(ProcessHandle::destroyForcibly);
+        } catch (UnsupportedOperationException ignored) {
+        }
+        proc.destroyForcibly();
+    }
+
+    private static void closeQuietly(Closeable stream) {
+        if (stream == null) {
+            return;
+        }
+        try {
+            stream.close();
+        } catch (IOException ignored) {
+        }
+    }
+
+    private void writeQuitQuietly() {
+        if (this.engineInput == null) {
+            return;
+        }
+        try {
+            this.engineInput.write(CMD_QUIT + "\n");
+            this.engineInput.flush();
+        } catch (IOException ignored) {
+        }
+    }
+
+    // True if a quit for the current process is queued ahead of any subsequent start.
+    private boolean hasPendingQuit() {
+        for (String queued : cmdQueue) {
+            if (CMD_QUIT.equals(queued)) {
+                return true;
+            }
+            if (queued != null && queued.startsWith(CMD_START_PREFIX)) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    // Discard obsolete queued commands ahead of a pending quit.
+    private void dropUntilQuit() {
+        while (!cmdQueue.isEmpty()) {
+            String next = cmdQueue.peek();
+            if (next == null || CMD_QUIT.equals(next) || next.startsWith(CMD_START_PREFIX)) {
+                return;
+            }
+            cmdQueue.poll();
+        }
+    }
+
+    // Stop the active process gracefully, escalating to destroyForcibly and closing streams.
     private void cleanupProcess() {
-        if (engineIsOn()) {
-            try {
-                engineInput.write("quit\n");
-                engineInput.flush();
+        boolean wasInterrupted = Thread.interrupted();
+        Process proc = this.engineProcess;
+        List<ProcessHandle> descendants = Collections.emptyList();
 
-                boolean finished = engineProcess.waitFor(500, TimeUnit.MILLISECONDS);
+        try {
+            if (proc != null && proc.isAlive()) {
+                writeQuitQuietly();
+                boolean finished = proc.waitFor(QUIT_WAIT_MS, TimeUnit.MILLISECONDS);
                 if (!finished) {
-                    engineProcess.destroy();
+                    descendants = collectDescendants(proc);
+                    proc.destroy();
+                    for (ProcessHandle child : descendants) {
+                        if (child.isAlive()) {
+                            child.destroy();
+                        }
+                    }
+                    finished = proc.waitFor(DESTROY_WAIT_MS, TimeUnit.MILLISECONDS);
+                    if (!finished || anyAlive(proc, descendants)) {
+                        forceDestroyProcess(proc, descendants);
+                        proc.waitFor(DESTROY_WAIT_MS, TimeUnit.MILLISECONDS);
+                    }
                 }
+            }
+        } catch (InterruptedException e) {
+            wasInterrupted = true;
+            forceDestroyProcess(proc, descendants);
+        } catch (Exception e) {
+            forceDestroyProcess(proc, descendants);
+        } finally {
+            closeQuietly(this.engineInput);
+            this.engineInput = null;
+            closeQuietly(this.engineOutput);
+            this.engineOutput = null;
 
-            } catch (Exception e) {
-                engineProcess.destroy(); // fallback
+            if (proc != null) {
+                forceDestroyProcess(proc, descendants);
+                LIVE_PROCESSES.remove(proc);
+            }
+            setEngineProcess(null);
+
+            if (wasInterrupted) {
+                Thread.currentThread().interrupt();
             }
         }
     }
@@ -143,6 +289,11 @@ public class EngineThread extends Thread {
                     try {
                         while (engineOutput.ready() && linesRead < 100) {
                             String line = engineOutput.readLine();
+                            if (line == null) {
+                                closeQuietly(engineOutput);
+                                engineOutput = null;
+                                break;
+                            }
 
                             if (line.contains("readyok")) {
                                 readyok = true;
@@ -193,6 +344,9 @@ public class EngineThread extends Thread {
                 }
 
                 if (!engineIsOn()) {
+                    if (engineProcess != null || engineInput != null || engineOutput != null) {
+                        cleanupProcess();
+                    }
                     // engine is not running
                     if (!cmdQueue.isEmpty()) {
                         try {
@@ -208,17 +362,21 @@ public class EngineThread extends Thread {
                             if (cmd == null) {
                                 continue;
                             }
-                            if (cmd.startsWith("start")) {
+                            if (cmd.startsWith(CMD_START_PREFIX)) {
                                 // reset engine info if we start
                                 engineInfo.clear();
-                                String engineCmd = cmd.substring(6);
+                                String engineCmd = cmd.substring(CMD_START_PREFIX.length());
 
                                 try {
-                                    this.engineProcess = new ProcessBuilder(engineCmd).start();
+                                    ProcessBuilder pb = new ProcessBuilder(engineCmd);
+                                    pb.redirectErrorStream(true);
+                                    Process started = pb.start();
+                                    LIVE_PROCESSES.add(started);
+                                    setEngineProcess(started);
                                     this.engineInput = new BufferedWriter(
-                                            new OutputStreamWriter(engineProcess.getOutputStream()));
+                                            new OutputStreamWriter(started.getOutputStream()));
                                     this.engineOutput = new BufferedReader(
-                                            new InputStreamReader(engineProcess.getInputStream()));
+                                            new InputStreamReader(started.getInputStream()));
 
                                     // reset "state" variables
                                     readyok = false;
@@ -256,12 +414,25 @@ public class EngineThread extends Thread {
                         continue;
                     }
 
+                    // Always handle quit first so hung or non-UCI binaries terminate immediately.
+                    if (cmd.equals(CMD_QUIT)) {
+                        cmdQueue.poll();
+                        engineInfo.clear();
+                        cleanupProcess();
+                        uciok = false;
+                        readyok = false;
+                        if (Thread.currentThread().isInterrupted()) {
+                            break;
+                        }
+                        continue;
+                    }
+
                     // even after stop, quit and waiting for the process to die,
                     // the process.isAlive() method can take time
                     // before it answers false. So when restarting, the start
                     // command was being sent to the dead engine as a normal
                     // command below. The following statement prevents that.
-                    if (cmd.startsWith("start")) {
+                    if (cmd.startsWith(CMD_START_PREFIX)) {
                         continue;
                     }
 
@@ -279,27 +450,10 @@ public class EngineThread extends Thread {
                         continue;
                     }
 
-                    // Go no further until we have received uciok.
+                    // Go no further until we have received uciok, unless a quit is pending.
                     if (!uciok) {
-                        continue;
-                    }
-
-                    // When we have reached this point in the while-loop
-                    // we know that the engine is ready to receive other
-                    // commands than uci. We could always be ready to send
-                    // the quit command if it appears here, (even before isready).
-                    if (cmd.equals("quit")) {
-                        // reset engine info if we quit
-                        engineInfo.clear();
-                        take_write_and_flush(cmd);
-                        try {
-                            boolean finished = engineProcess.waitFor(500, TimeUnit.MILLISECONDS);
-                            if (!finished) {
-                                engineProcess.destroy();
-                            }
-                        } catch (InterruptedException e) {
-                            Thread.currentThread().interrupt(); // raise interrupt
-                            break;
+                        if (hasPendingQuit()) {
+                            dropUntilQuit();
                         }
                         continue;
                     }

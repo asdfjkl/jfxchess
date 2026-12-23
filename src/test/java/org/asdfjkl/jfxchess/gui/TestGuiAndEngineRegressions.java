@@ -54,7 +54,9 @@ import java.awt.event.ActionListener;
 import java.awt.event.InputEvent;
 import java.awt.event.MouseEvent;
 import java.awt.geom.Rectangle2D;
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -63,6 +65,12 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 
 /**
  * Fast Tier 1 automated regression tests for UCI options/engines/bots,
@@ -79,14 +87,55 @@ public final class TestGuiAndEngineRegressions {
     private static final long MAX_MISSING_ENGINE_MS = 400L;
     private static final int LARGE_SESSION_MIN_BYTES = 20_480;
     private static final int MANY_EXTERNAL_ENGINE_COUNT = 12;
+    private static final String ARG_DUMMY_ENGINE = "--dummy-engine";
+    private static final String ARG_SHUTDOWN_PROBE = "--dummy-shutdown-probe";
+    private static final String PROBE_PID_PREFIX = "PID=";
+    private static final String PROBE_READY_LINE = "READY";
+    private static final long CHILD_BOOT_TIMEOUT_MS = 6_000L;
+    private static final long TERMINATE_TIMEOUT_MS = 2_000L;
+    private static final long STDERR_TIMEOUT_MS = 4_000L;
+    private static final long DUMMY_SAFETY_MS = 30_000L;
+    private static final long POLL_INTERVAL_MS = 20L;
+    private static final int STDERR_FLOOD_LINES = 1_024;
+    private static final int STDERR_LINE_LEN = 256;
+
+    private enum DummyMode {
+        NO_UCIOK_QUIT("no-uciok-quit"),
+        NO_UCIOK_HANG("no-uciok-hang"),
+        STDERR_FLOOD("stderr-flood");
+
+        final String arg;
+
+        DummyMode(String arg) {
+            this.arg = arg;
+        }
+    }
+
+    private enum QuitStyle {
+        DIRECT_QUIT,
+        STOP_THEN_QUIT
+    }
 
     private TestGuiAndEngineRegressions() {
+    }
+
+    public static void main(String[] args) {
+        if (args.length >= 2 && ARG_DUMMY_ENGINE.equals(args[0])) {
+            runDummyEngine(args[1]);
+            return;
+        }
+        if (args.length >= 2 && ARG_SHUTDOWN_PROBE.equals(args[0])) {
+            runShutdownProbe(args[1]);
+            return;
+        }
+        runAll();
     }
 
     public static void runAll() {
         engineOptionAndEngineTest();
         engineInfoAndEvalTest();
         controllerEngineAnalysisAndGameOverTest();
+        engineLifecycleTest();
         moveAnnotationsAndSetupDialogTest();
         preferencesPersistenceAndUpgradeTest();
         pasteParsingAndResourceIntegrityTest();
@@ -439,6 +488,443 @@ public final class TestGuiAndEngineRegressions {
 
         for (GameSession s : new ArrayList<>(ws.getSessions())) {
             s.close();
+        }
+    }
+
+    public static void engineLifecycleTest() {
+        System.out.println("TEST: EngineThread !uciok quit, terminate escalation, stderr deadlock, and shutdown hook (T53)");
+
+        Path tempDir = null;
+        try {
+            tempDir = Files.createTempDirectory("jfxchess_engine_lifecycle_");
+            Path noUciokQuitScript = createDummyScript(tempDir, DummyMode.NO_UCIOK_QUIT);
+            Path noUciokHangScript = createDummyScript(tempDir, DummyMode.NO_UCIOK_HANG);
+            Path stderrFloodScript = createDummyScript(tempDir, DummyMode.STDERR_FLOOD);
+
+            verifyQuitWithoutUciok(noUciokQuitScript, QuitStyle.DIRECT_QUIT);
+            verifyQuitWithoutUciok(noUciokQuitScript, QuitStyle.STOP_THEN_QUIT);
+            verifyTerminateHung(noUciokHangScript);
+            verifyStderrNoDeadlock(stderrFloodScript);
+            verifyCloseAllSessions(noUciokHangScript);
+            verifyShutdownHook(noUciokHangScript);
+        } catch (AssertionError ae) {
+            throw ae;
+        } catch (Exception e) {
+            throw new AssertionError("engineLifecycleTest failed", e);
+        } finally {
+            deleteDirQuietly(tempDir);
+        }
+    }
+
+    // Verify quit terminates a non-UCI child process that never emits uciok within 2 seconds.
+    private static void verifyQuitWithoutUciok(Path script, QuitStyle style) throws Exception {
+        BlockingQueue<String> queue = new LinkedBlockingQueue<>();
+        EngineThread thread = new EngineThread(queue);
+        AtomicBoolean childBooted = new AtomicBoolean(false);
+        thread.addPropertyChangeListener(evt -> {
+            Object val = evt.getNewValue();
+            if (val instanceof String text && text.contains("depth 1")) {
+                childBooted.set(true);
+            }
+        });
+
+        Process proc = null;
+        List<ProcessHandle> children = List.of();
+        thread.start();
+        try {
+            queue.put("start " + script.toAbsolutePath());
+            queue.put("uci");
+            assertTrue(waitUntil(childBooted::get, CHILD_BOOT_TIMEOUT_MS),
+                    "Dummy non-UCI engine did not boot within timeout (" + style + ")");
+
+            proc = thread.engineProcess;
+            assertTrue(proc != null && proc.isAlive(), "Engine process must be alive before quit");
+            children = proc.descendants().toList();
+
+            long startMs = System.currentTimeMillis();
+            if (style == QuitStyle.STOP_THEN_QUIT) {
+                queue.put("stop");
+            }
+            queue.put("quit");
+
+            Process startedProc = proc;
+            boolean stopped = waitUntil(
+                    () -> !thread.engineIsOn() && !startedProc.isAlive(),
+                    TERMINATE_TIMEOUT_MS);
+            long elapsedMs = System.currentTimeMillis() - startMs;
+
+            assertTrue(stopped,
+                    "Non-UCI engine hung on " + style + " without uciok (" + elapsedMs + " ms)");
+            assertTrue(elapsedMs <= TERMINATE_TIMEOUT_MS,
+                    "Non-UCI quit took too long: " + elapsedMs + " ms");
+            assertTrue(allDead(children), "Grandchild process survived " + style);
+            assertTrue(thread.engineProcess == null
+                            && thread.engineInput == null
+                            && thread.engineOutput == null,
+                    "EngineThread must close and null process and streams after quit");
+        } finally {
+            thread.terminate();
+            thread.join(TERMINATE_TIMEOUT_MS);
+            destroyQuietly(proc, children);
+        }
+    }
+
+    // Verify terminate() clears interrupt flag locally, escalates to destroyForcibly, and closes streams.
+    private static void verifyTerminateHung(Path script) throws Exception {
+        BlockingQueue<String> queue = new LinkedBlockingQueue<>();
+        EngineThread thread = new EngineThread(queue);
+        AtomicBoolean childBooted = new AtomicBoolean(false);
+        thread.addPropertyChangeListener(evt -> {
+            Object val = evt.getNewValue();
+            if (val instanceof String text && text.contains("depth 1")) {
+                childBooted.set(true);
+            }
+        });
+
+        Process proc = null;
+        List<ProcessHandle> children = List.of();
+        thread.start();
+        try {
+            queue.put("start " + script.toAbsolutePath());
+            queue.put("uci");
+            assertTrue(waitUntil(childBooted::get, CHILD_BOOT_TIMEOUT_MS),
+                    "Hung dummy engine did not boot within timeout");
+
+            proc = thread.engineProcess;
+            assertTrue(proc != null && proc.isAlive(), "Hung engine process must be alive");
+            children = proc.descendants().toList();
+
+            long startMs = System.currentTimeMillis();
+            thread.terminate();
+            thread.join(TERMINATE_TIMEOUT_MS);
+            long elapsedMs = System.currentTimeMillis() - startMs;
+
+            assertTrue(!thread.isAlive(),
+                    "EngineThread did not exit after terminate() within " + TERMINATE_TIMEOUT_MS + " ms");
+            assertTrue(elapsedMs <= TERMINATE_TIMEOUT_MS,
+                    "terminate() exceeded 2s budget: " + elapsedMs + " ms");
+            assertTrue(!proc.isAlive(), "Hung engine process survived terminate()");
+            assertTrue(allDead(children), "Hung engine descendant survived terminate()");
+            assertTrue(thread.engineProcess == null
+                            && thread.engineInput == null
+                            && thread.engineOutput == null,
+                    "cleanupProcess() must close and null process and streams");
+        } finally {
+            thread.terminate();
+            thread.join(TERMINATE_TIMEOUT_MS);
+            destroyQuietly(proc, children);
+        }
+    }
+
+    // Verify verbose stderr output (>256 KB) does not deadlock EngineThread.
+    private static void verifyStderrNoDeadlock(Path script) throws Exception {
+        BlockingQueue<String> queue = new LinkedBlockingQueue<>();
+        EngineThread thread = new EngineThread(queue);
+        AtomicBoolean sawDepth7 = new AtomicBoolean(false);
+        thread.addPropertyChangeListener(evt -> {
+            Object val = evt.getNewValue();
+            if (val instanceof String text && text.contains("depth 7")) {
+                sawDepth7.set(true);
+            }
+        });
+
+        Process proc = null;
+        List<ProcessHandle> children = List.of();
+        thread.start();
+        try {
+            queue.put("start " + script.toAbsolutePath());
+            queue.put("uci");
+            assertTrue(waitUntil(sawDepth7::get, STDERR_TIMEOUT_MS),
+                    "Verbose stderr engine deadlocked before emitting UCI output");
+
+            proc = thread.engineProcess;
+            children = (proc == null) ? List.of() : proc.descendants().toList();
+            queue.put("quit");
+            assertTrue(waitUntil(() -> !thread.engineIsOn(), TERMINATE_TIMEOUT_MS),
+                    "Verbose stderr engine did not stop on quit");
+        } finally {
+            thread.terminate();
+            thread.join(TERMINATE_TIMEOUT_MS);
+            destroyQuietly(proc, children);
+        }
+    }
+
+    // Verify Workspace.closeAllSessions() stops every session's engine cleanly within 2 seconds.
+    private static void verifyCloseAllSessions(Path hangScript) throws Exception {
+        Workspace ws = new Workspace();
+        Game g1 = new Game();
+        g1.getRootNode().setBoard(new Board(true));
+        Game g2 = new Game();
+        g2.getRootNode().setBoard(new Board(true));
+        Game g3 = new Game();
+        g3.getRootNode().setBoard(new Board(true));
+
+        GameSession s1 = ws.createSession(g1);
+        GameSession s2 = ws.createSession(g2);
+        // Leave s3 without an EngineSession to verify null-safe closeAllSessions().
+        ws.createSession(g3);
+
+        AtomicBoolean s1Booted = new AtomicBoolean(false);
+        AtomicBoolean s2Booted = new AtomicBoolean(false);
+        s1.getEngineSession().addPropertyChangeListener(evt -> {
+            Object val = evt.getNewValue();
+            if (val instanceof String text && text.contains("depth 1")) {
+                s1Booted.set(true);
+            }
+        });
+        s2.getEngineSession().addPropertyChangeListener(evt -> {
+            Object val = evt.getNewValue();
+            if (val instanceof String text && text.contains("depth 1")) {
+                s2Booted.set(true);
+            }
+        });
+
+        try {
+            s1.getEngineSession().sendCommand("start " + hangScript.toAbsolutePath());
+            s1.getEngineSession().sendCommand("uci");
+            s2.getEngineSession().sendCommand("start " + hangScript.toAbsolutePath());
+            s2.getEngineSession().sendCommand("uci");
+
+            assertTrue(waitUntil(() -> s1Booted.get() && s2Booted.get(), CHILD_BOOT_TIMEOUT_MS),
+                    "Workspace session dummy engines did not boot within timeout");
+            assertTrue(s1.getEngineSession().isEngineRunning()
+                            && s2.getEngineSession().isEngineRunning(),
+                    "Both workspace session engines must be running before closeAllSessions()");
+
+            long startMs = System.currentTimeMillis();
+            ws.closeAllSessions();
+            boolean allStopped = waitUntil(
+                    () -> !s1.getEngineSession().isEngineRunning()
+                            && !s2.getEngineSession().isEngineRunning(),
+                    TERMINATE_TIMEOUT_MS);
+            long elapsedMs = System.currentTimeMillis() - startMs;
+
+            assertTrue(s1.getEngineSession().isShutdownRequested()
+                            && s2.getEngineSession().isShutdownRequested(),
+                    "closeAllSessions() must request shutdown on every session's EngineSession");
+            assertTrue(allStopped && elapsedMs <= TERMINATE_TIMEOUT_MS,
+                    "closeAllSessions() did not stop all engines within 2s (" + elapsedMs + " ms)");
+        } finally {
+            ws.closeAllSessions();
+        }
+    }
+
+    // Verify JVM shutdown hook destroys still-live engine processes on abrupt System.exit(0).
+    private static void verifyShutdownHook(Path hangScript) throws Exception {
+        String javaExe = resolveJavaExecutable();
+        String cp = System.getProperty("java.class.path");
+        ProcessBuilder pb = new ProcessBuilder(
+                javaExe,
+                "-cp",
+                cp,
+                TestGuiAndEngineRegressions.class.getName(),
+                ARG_SHUTDOWN_PROBE,
+                hangScript.toAbsolutePath().toString());
+        pb.redirectErrorStream(true);
+
+        Process probe = pb.start();
+        List<Long> enginePids = new ArrayList<>();
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(probe.getInputStream(), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (line.startsWith(PROBE_PID_PREFIX)) {
+                    enginePids.add(Long.parseLong(line.substring(PROBE_PID_PREFIX.length()).trim()));
+                } else if (PROBE_READY_LINE.equals(line.trim())) {
+                    break;
+                }
+            }
+        }
+
+        boolean probeExited = probe.waitFor(CHILD_BOOT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        try {
+            assertTrue(probeExited, "Shutdown probe JVM did not exit within timeout");
+            assertTrue(!enginePids.isEmpty(), "Shutdown probe must report spawned engine PID(s)");
+
+            boolean allCleaned = waitUntil(() -> allPidsDead(enginePids), TERMINATE_TIMEOUT_MS);
+            assertTrue(allCleaned,
+                    "JVM shutdown hook failed to destroy orphan engine PID(s): " + enginePids);
+        } finally {
+            if (probe.isAlive()) {
+                probe.destroyForcibly();
+            }
+            for (Long pid : enginePids) {
+                ProcessHandle.of(pid).ifPresent(ProcessHandle::destroyForcibly);
+            }
+        }
+    }
+
+    private static void runShutdownProbe(String hangScriptPath) {
+        BlockingQueue<String> queue = new LinkedBlockingQueue<>();
+        EngineThread thread = new EngineThread(queue);
+        AtomicBoolean childBooted = new AtomicBoolean(false);
+        thread.addPropertyChangeListener(evt -> {
+            Object val = evt.getNewValue();
+            if (val instanceof String text && text.contains("depth 1")) {
+                childBooted.set(true);
+            }
+        });
+        thread.start();
+
+        try {
+            queue.put("start " + hangScriptPath);
+            queue.put("uci");
+            if (waitUntil(childBooted::get, CHILD_BOOT_TIMEOUT_MS)) {
+                Process proc = thread.engineProcess;
+                if (proc != null) {
+                    System.out.println(PROBE_PID_PREFIX + proc.pid());
+                    for (ProcessHandle child : proc.descendants().toList()) {
+                        System.out.println(PROBE_PID_PREFIX + child.pid());
+                    }
+                }
+            }
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+        System.out.println(PROBE_READY_LINE);
+        System.out.flush();
+        System.exit(0);
+    }
+
+    private static void runDummyEngine(String mode) {
+        long deadline = System.currentTimeMillis() + DUMMY_SAFETY_MS;
+        if (DummyMode.NO_UCIOK_QUIT.arg.equals(mode)) {
+            System.out.println("id name DummyNoUciok");
+            System.out.println("info depth 1");
+            System.out.flush();
+            readUntilQuit(deadline);
+            return;
+        }
+
+        if (DummyMode.NO_UCIOK_HANG.arg.equals(mode)) {
+            System.out.println("id name DummyHang");
+            System.out.println("info depth 1");
+            System.out.flush();
+            while (System.currentTimeMillis() < deadline) {
+                try {
+                    Thread.sleep(POLL_INTERVAL_MS);
+                } catch (InterruptedException ignored) {
+                }
+            }
+            return;
+        }
+
+        if (DummyMode.STDERR_FLOOD.arg.equals(mode)) {
+            String errLine = "stderr_verbose_".repeat(STDERR_LINE_LEN / 15) + "\n";
+            for (int i = 0; i < STDERR_FLOOD_LINES; i++) {
+                System.err.print(errLine);
+            }
+            System.err.flush();
+            System.out.println("id name StderrFloodOk");
+            System.out.println("uciok");
+            System.out.println("info depth 7 score cp 12 pv e2e4");
+            System.out.flush();
+            readUntilQuit(deadline);
+        }
+    }
+
+    private static void readUntilQuit(long deadline) {
+        try (BufferedReader in = new BufferedReader(
+                new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
+            String line;
+            while (System.currentTimeMillis() < deadline && (line = in.readLine()) != null) {
+                if ("quit".equals(line.trim())) {
+                    return;
+                }
+            }
+        } catch (IOException ignored) {
+        }
+    }
+
+    private static Path createDummyScript(Path dir, DummyMode mode) throws IOException {
+        boolean isWindows = System.getProperty(OS_NAME_PROPERTY, "")
+                .toLowerCase(Locale.ROOT)
+                .contains("win");
+        String javaExe = resolveJavaExecutable();
+        String cp = System.getProperty("java.class.path");
+
+        if (isWindows) {
+            Path script = dir.resolve("dummy_" + mode.arg + ".cmd");
+            String escapedExe = javaExe.replace("%", "%%");
+            String escapedCp = cp.replace("%", "%%");
+            String content = "@echo off\r\n"
+                    + "\"" + escapedExe + "\" -cp \"" + escapedCp + "\" "
+                    + TestGuiAndEngineRegressions.class.getName() + " "
+                    + ARG_DUMMY_ENGINE + " " + mode.arg + "\r\n";
+            Files.writeString(script, content, StandardCharsets.UTF_8);
+            return script;
+        }
+
+        Path script = dir.resolve("dummy_" + mode.arg + ".sh");
+        String escapedExe = javaExe.replace("'", "'\\''");
+        String escapedCp = cp.replace("'", "'\\''");
+        String content = "#!/bin/sh\n"
+                + "exec '" + escapedExe + "' -cp '" + escapedCp + "' "
+                + TestGuiAndEngineRegressions.class.getName() + " "
+                + ARG_DUMMY_ENGINE + " " + mode.arg + "\n";
+        Files.writeString(script, content, StandardCharsets.UTF_8);
+        script.toFile().setExecutable(true);
+        return script;
+    }
+
+    private static String resolveJavaExecutable() {
+        boolean isWindows = System.getProperty(OS_NAME_PROPERTY, "")
+                .toLowerCase(Locale.ROOT)
+                .contains("win");
+        return Path.of(System.getProperty("java.home"), "bin", isWindows ? "java.exe" : "java")
+                .toAbsolutePath()
+                .toString();
+    }
+
+    private static boolean waitUntil(BooleanSupplier condition, long timeoutMs) {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < deadline) {
+            if (condition.getAsBoolean()) {
+                return true;
+            }
+            try {
+                Thread.sleep(POLL_INTERVAL_MS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return condition.getAsBoolean();
+            }
+        }
+        return condition.getAsBoolean();
+    }
+
+    private static boolean allDead(List<ProcessHandle> handles) {
+        for (ProcessHandle handle : handles) {
+            if (handle.isAlive()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean allPidsDead(List<Long> pids) {
+        for (Long pid : pids) {
+            boolean alive = ProcessHandle.of(pid)
+                    .map(ProcessHandle::isAlive)
+                    .orElse(false);
+            if (alive) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static void destroyQuietly(Process proc, List<ProcessHandle> children) {
+        for (ProcessHandle child : children) {
+            if (child.isAlive()) {
+                child.destroyForcibly();
+            }
+        }
+        if (proc != null && proc.isAlive()) {
+            try {
+                proc.descendants().forEach(ProcessHandle::destroyForcibly);
+            } catch (UnsupportedOperationException ignored) {
+            }
+            proc.destroyForcibly();
         }
     }
 
