@@ -42,7 +42,7 @@ public class App {
             model.openGameInNewSession(model.getGame());
         }
         try {
-            UIManager.setLookAndFeel(model.getLookAndFeel());
+            UIManager.setLookAndFeel(Model_JFXChess.resolveLafClassName(model.getLookAndFeel()));
         } catch (Exception e) {
             e.printStackTrace();
         }
