@@ -1369,6 +1369,9 @@ public final class TestCbhSupport {
             db.search(hp);
             assertEquals(1, db.getSearchResults().size(), "Header player search matches 1 game");
 
+            // Inclusive Elo boundary search (ONE, BOTH, AVG)
+            verifyCbhEloBounds(db, g0Info, g1Info);
+
             // Position search (custom setup board or after e8=Q)
             SearchPattern posPat = new SearchPattern();
             posPat.setSearchGameData(false);
@@ -1443,6 +1446,9 @@ public final class TestCbhSupport {
                 assertEquals("Kc7", g1M2.getSan(), "Setup move Kc7");
                 assertEquals("e8=N+", g1M3.getSan(), "Underpromotion in 2CBG setup game");
 
+                // Inclusive Elo boundary search (ONE, BOTH, AVG)
+                verifyTwoCbhEloBounds(db, g0);
+
                 // Position search in 2CBH
                 SearchPattern posPat = new SearchPattern();
                 posPat.setSearchGameData(false);
@@ -1479,6 +1485,83 @@ public final class TestCbhSupport {
             throw new RuntimeException(e);
         } finally {
             deleteDirRecursive(tempDir);
+        }
+    }
+
+    // Verify CBH Elo filters treat minElo and maxElo inclusively.
+    private static void verifyCbhEloBounds(CbhChessDatabase db, GameInfo g0Info, GameInfo g1Info) {
+        final int whiteElo0 = 2750;
+        final int blackElo0 = 2690;
+        final int avgElo0 = 2720;
+        final int elo1 = 2600;
+
+        assertEloSearch(db, SearchPattern.SEARCH_ONE_ELO, whiteElo0, whiteElo0, 1, g0Info.getId(),
+                "CBH ONE_ELO exact 2750");
+        assertEloSearch(db, SearchPattern.SEARCH_ONE_ELO, blackElo0, blackElo0, 1, g0Info.getId(),
+                "CBH ONE_ELO exact 2690");
+        assertEloSearch(db, SearchPattern.SEARCH_ONE_ELO, whiteElo0 + 1, whiteElo0 + 1, 0, null,
+                "CBH ONE_ELO above max");
+
+        assertEloSearch(db, SearchPattern.SEARCH_BOTH_ELO, blackElo0, whiteElo0, 1, g0Info.getId(),
+                "CBH BOTH_ELO exact [2690, 2750]");
+        assertEloSearch(db, SearchPattern.SEARCH_BOTH_ELO, elo1, elo1, 1, g1Info.getId(),
+                "CBH BOTH_ELO exact 2600");
+        assertEloSearch(db, SearchPattern.SEARCH_BOTH_ELO, whiteElo0, whiteElo0, 0, null,
+                "CBH BOTH_ELO exact 2750 excludes 2690");
+
+        assertEloSearch(db, SearchPattern.SEARCH_AVG_ELO, avgElo0, avgElo0, 1, g0Info.getId(),
+                "CBH AVG_ELO exact 2720");
+        assertEloSearch(db, SearchPattern.SEARCH_AVG_ELO, elo1, elo1, 1, g1Info.getId(),
+                "CBH AVG_ELO exact 2600");
+        assertEloSearch(db, SearchPattern.SEARCH_AVG_ELO, whiteElo0, whiteElo0, 0, null,
+                "CBH AVG_ELO exact 2750");
+    }
+
+    // Verify 2CBH Elo filters treat minElo and maxElo inclusively.
+    private static void verifyTwoCbhEloBounds(TwoCbhChessDatabase db, GameInfo g0Info) {
+        final int whiteElo0 = 2800;
+        final int blackElo0 = 2780;
+        final int avgElo0 = 2790;
+
+        assertEloSearch(db, SearchPattern.SEARCH_ONE_ELO, whiteElo0, whiteElo0, 1, g0Info.getId(),
+                "2CBH ONE_ELO exact 2800");
+        assertEloSearch(db, SearchPattern.SEARCH_ONE_ELO, blackElo0, blackElo0, 1, g0Info.getId(),
+                "2CBH ONE_ELO exact 2780");
+        assertEloSearch(db, SearchPattern.SEARCH_ONE_ELO, whiteElo0 + 1, whiteElo0 + 1, 0, null,
+                "2CBH ONE_ELO above max");
+
+        assertEloSearch(db, SearchPattern.SEARCH_BOTH_ELO, blackElo0, whiteElo0, 1, g0Info.getId(),
+                "2CBH BOTH_ELO exact [2780, 2800]");
+        assertEloSearch(db, SearchPattern.SEARCH_BOTH_ELO, whiteElo0, whiteElo0, 0, null,
+                "2CBH BOTH_ELO exact 2800 excludes 2780");
+
+        assertEloSearch(db, SearchPattern.SEARCH_AVG_ELO, avgElo0, avgElo0, 1, g0Info.getId(),
+                "2CBH AVG_ELO exact 2790");
+        assertEloSearch(db, SearchPattern.SEARCH_AVG_ELO, whiteElo0, whiteElo0, 0, null,
+                "2CBH AVG_ELO exact 2800");
+        assertEloSearch(db, SearchPattern.SEARCH_AVG_ELO, 0, 0, 0, null,
+                "2CBH AVG_ELO 0 excludes unrated games");
+    }
+
+    private static void assertEloSearch(
+            ChessDatabase db,
+            int checkElo,
+            int minElo,
+            int maxElo,
+            int expectedCount,
+            UUID expectedId,
+            String label) {
+        SearchPattern pat = new SearchPattern();
+        pat.setSearchGameData(true);
+        pat.setCheckElo(checkElo);
+        pat.setMinElo(minElo);
+        pat.setMaxElo(maxElo);
+        db.search(pat);
+
+        ArrayList<GameInfo> hits = db.getSearchResults();
+        assertEquals(expectedCount, hits.size(), label + " hit count");
+        if (expectedId != null && !hits.isEmpty()) {
+            assertEquals(expectedId, hits.get(0).getId(), label + " matched game ID");
         }
     }
 

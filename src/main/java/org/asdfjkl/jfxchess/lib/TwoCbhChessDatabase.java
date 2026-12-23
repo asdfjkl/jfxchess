@@ -1859,14 +1859,14 @@ public class TwoCbhChessDatabase implements ChessDatabase {
             int minElo = pattern.getMinElo();
             int maxElo = pattern.getMaxElo();
             if (checkElo == SearchPattern.SEARCH_ONE_ELO) {
-                boolean ok = (we > 0 && we > minElo && we < maxElo)
-                        || (be > 0 && be > minElo && be < maxElo);
+                boolean ok = (we > 0 && we >= minElo && we <= maxElo)
+                        || (be > 0 && be >= minElo && be <= maxElo);
                 if (!ok) {
                     return false;
                 }
             } else if (checkElo == SearchPattern.SEARCH_BOTH_ELO) {
-                boolean ok = (we > 0 && we > minElo && we < maxElo)
-                        && (be > 0 && be > minElo && be < maxElo);
+                boolean ok = (we > 0 && we >= minElo && we <= maxElo)
+                        && (be > 0 && be >= minElo && be <= maxElo);
                 if (!ok) {
                     return false;
                 }
@@ -1879,7 +1879,7 @@ public class TwoCbhChessDatabase implements ChessDatabase {
                 } else if (we > 0 && be > 0) {
                     avg = (we + be) / 2;
                 }
-                if (!(avg > minElo && avg < maxElo)) {
+                if (!(avg >= minElo && avg <= maxElo)) {
                     return false;
                 }
             }
