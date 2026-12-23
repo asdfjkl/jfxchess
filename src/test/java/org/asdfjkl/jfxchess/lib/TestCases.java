@@ -106,6 +106,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.prefs.Preferences;
 
 public class TestCases {
@@ -3963,6 +3964,11 @@ public class TestCases {
             verifyLongGameVarScan();
             verifyVarOverflowScan();
 
+            // 8. Verify variation pruning bypass & corrupt .sg5 isolation in parallel search
+            verifyVarPruningSearch();
+            verifyCorruptScannerBounds();
+            verifyCorruptParallelSearch();
+
             System.out.println("testing SCID5 search ... pass");
         } catch (IOException e) {
             throw new RuntimeException(e);
@@ -4286,6 +4292,275 @@ public class TestCases {
         }
         if (new Scid5FastSearchScanner(patOverflowQxe5).scan(data, 0, data.length)) {
             throw new RuntimeException("Overflowed depth-66 move 3. Qxe5+ should be skipped cleanly");
+        }
+    }
+
+    private void verifyVarPruningSearch() throws IOException {
+        final String pgnVarOpening = "[Event \"Var Opening Test\"]\n"
+                + "[White \"VarW\"]\n"
+                + "[Black \"VarB\"]\n"
+                + "[Result \"*\"]\n\n"
+                + "1. e4 (1. d4 d5) 1... e5 *\n\n";
+        final String pgnMainOnly = "[Event \"Main Only Control\"]\n"
+                + "[White \"MainW\"]\n"
+                + "[Black \"MainB\"]\n"
+                + "[Result \"*\"]\n\n"
+                + "1. e4 e5 *\n\n";
+        final String pgnQueenTradeVar = "[Event \"Var FinalMatSig Test\"]\n"
+                + "[White \"MatW\"]\n"
+                + "[Black \"MatB\"]\n"
+                + "[Result \"*\"]\n\n"
+                + "1. e4 d5 2. exd5 Qxd5 3. Nc3 Qe5+ 4. Qe2 (4. Be2) 4... Qxe2+ 5. Bxe2 *\n\n";
+
+        SearchPattern patD4D5 = buildExactPosPattern(playMoves("1. d4 d5"));
+        SearchPattern patE4E5 = buildExactPosPattern(playMoves("1. e4 e5"));
+        SearchPattern patBe2Var = buildExactPosPattern(playMoves("1. e4 d5 2. exd5 Qxd5 3. Nc3 Qe5+ 4. Be2"));
+
+        // Find a canonical storedLineCode for 1. e4 e5 that returns -2 (prune) for 1. d4 d5.
+        final int storedLineNoMatch = -2;
+        Scid5StoredLine d4d5Matcher = patD4D5.getStoredLineMatcher();
+        Scid5StoredLine e4e5Matcher = patE4E5.getStoredLineMatcher();
+        int e4e5StoredCode = 0;
+        for (int code = 1; code < Scid5StoredLine.STORED_LINES; code++) {
+            if (e4e5Matcher.match(code) >= 0 && d4d5Matcher.match(code) == storedLineNoMatch) {
+                e4e5StoredCode = code;
+                break;
+            }
+        }
+        if (e4e5StoredCode == 0) {
+            throw new RuntimeException("Could not find storedLineCode for 1. e4 e5 that prunes 1. d4 d5");
+        }
+
+        Path tempDir = Files.createTempDirectory("scid5_var_pruning_");
+        Path pgnPath = tempDir.resolve("var_pruning.pgn");
+        Path si5Path = tempDir.resolve("var_pruning.si5");
+        Scid5ChessDatabase db = new Scid5ChessDatabase();
+        try {
+            Files.writeString(pgnPath, pgnVarOpening + pgnMainOnly + pgnQueenTradeVar, StandardCharsets.UTF_8);
+            db.createNew(si5Path.toString());
+            db.importPgn(pgnPath, null);
+            db.close();
+
+            db = new Scid5ChessDatabase();
+            db.open(si5Path.toString());
+            db.scanGames();
+
+            Scid5GameInfo varGame = (Scid5GameInfo) db.getIndex().get(0);
+            Scid5GameInfo mainGame = (Scid5GameInfo) db.getIndex().get(1);
+            Scid5GameInfo matGame = (Scid5GameInfo) db.getIndex().get(2);
+
+            if (varGame.getVariationRating() <= 0 || mainGame.getVariationRating() != 0 || matGame.getVariationRating() <= 0) {
+                throw new RuntimeException("Unexpected variationRating values on imported SCID5 games");
+            }
+
+            // 1. Pre-filter bypass for home-pawn signature on variation games.
+            if (!patD4D5.matchesScidPreFilter(varGame)) {
+                throw new RuntimeException("matchesScidPreFilter rejected variation game on hpPacked");
+            }
+            if (patD4D5.matchesScidPreFilter(mainGame)) {
+                throw new RuntimeException("matchesScidPreFilter failed to prune variation-free 1. e4 e5 game");
+            }
+
+            db.search(patD4D5);
+            if (db.getSearchResults().size() != 1 || !containsGameId(db.getSearchResults(), varGame.getId())) {
+                throw new RuntimeException("SCID5 search for 1. d4 d5 missed variation game, hits="
+                        + db.getSearchResults().size());
+            }
+
+            // 2. Pre-filter bypass for finalMatSig on variation games (mainline trades queens, variation keeps them).
+            db.search(patBe2Var);
+            if (db.getSearchResults().size() != 1 || !containsGameId(db.getSearchResults(), matGame.getId())) {
+                throw new RuntimeException("SCID5 search missed variation whose material exceeded mainline finalMatSig");
+            }
+
+            // 3. storedLineCode == -2 must NOT prune games with variationRating > 0.
+            varGame.setStoredLineCode(e4e5StoredCode);
+            mainGame.setStoredLineCode(e4e5StoredCode);
+            Scid5Index.updateEntry(si5Path, varGame.getGameNumber(), varGame);
+            Scid5Index.updateEntry(si5Path, mainGame.getGameNumber(), mainGame);
+            db.close();
+
+            db = new Scid5ChessDatabase();
+            db.open(si5Path.toString());
+            db.scanGames();
+
+            Scid5GameInfo reloadedVar = (Scid5GameInfo) db.getIndex().get(0);
+            if (reloadedVar.getStoredLineCode() != e4e5StoredCode) {
+                throw new RuntimeException("storedLineCode did not persist in .si5");
+            }
+
+            db.search(patD4D5);
+            if (db.getSearchResults().size() != 1 || !containsGameId(db.getSearchResults(), reloadedVar.getId())) {
+                throw new RuntimeException("storedLineCode == -2 pruned variation game 1. e4 (1. d4 d5) 1... e5");
+            }
+        } finally {
+            closeQuietly(db);
+            deleteDirQuietly(tempDir);
+        }
+    }
+
+    private void verifyCorruptScannerBounds() {
+        SearchPattern pat = buildExactPosPattern(playMoves("1. d4 d5 2. Nf3 Nf6 3. Bg5"));
+        Scid5FastSearchScanner scanner = new Scid5FastSearchScanner(pat);
+
+        byte[] customFenNoRook = buildRawFenMoveBlob("4k3/8/8/8/8/8/8/4K3 w - - 0 1", (byte) 0x0A);
+        byte[] customFenNoQRook = buildRawFenMoveBlob("4k3/8/8/8/8/8/8/4K3 w - - 0 1", (byte) 0x09);
+        byte[] customFenBadPieceNum = buildRawFenMoveBlob("4k3/8/8/8/8/8/8/4K3 w - - 0 1", (byte) 0xF1);
+        byte[] customFenBadSlash = buildRawFenMoveBlob("//////////////// w - - 0 1", (byte) 0x0F);
+
+        byte[][] corruptBlobs = new byte[][]{
+                new byte[]{(byte) 241},                         // truncated common tag valLen
+                new byte[]{(byte) 241, 10, 1, 2},               // common tag valLen past end
+                new byte[]{5, 'A', 'B'},                        // truncated custom tag name
+                new byte[]{1, 'A'},                             // missing custom tag valLen
+                new byte[]{1, 'A', 10, 'B'},                    // custom tag valLen past end
+                new byte[]{0x00},                               // missing startFlags
+                new byte[]{0x00, 0x01, '8', '/'},               // unterminated custom FEN
+                new byte[]{0x00, 0x00, 0x0B},                   // truncated NAG byte
+                new byte[]{0x00, 0x00, 0x43},                   // truncated 2-byte Queen diag move (d1, file 3)
+                new byte[]{0x00, 0x00, 0x43, 0x00, 0x0F},       // Queen 2-byte diag square < 0 (0 - 64)
+                new byte[]{0x00, 0x00, 0x43, (byte) 0xFF, 0x0F},// Queen 2-byte diag square >= 64 (255 - 64)
+                new byte[]{0x00, 0x00, 0x02, 0x0F},             // King step -8 from e1 -> square -4
+                new byte[]{0x00, 0x00, 0x20, 0x0F},             // Knight moveCode 0 (from == to self-capture)
+                customFenNoRook,                                // O-O with missing rook
+                customFenNoQRook,                               // O-O-O with missing rook
+                customFenBadPieceNum,                           // pieceNum >= count[toMove]
+                customFenBadSlash                               // malformed FEN causing RuntimeException in setupFen
+        };
+
+        if (scanner.scan(null, 0, 1)) {
+            throw new RuntimeException("Null buffer should return false");
+        }
+        if (scanner.scan(new byte[4], -1, 2) || scanner.scan(new byte[4], 3, 2)) {
+            throw new RuntimeException("Out-of-bounds offset/length should return false");
+        }
+
+        for (int i = 0; i < corruptBlobs.length; i++) {
+            byte[] blob = corruptBlobs[i];
+            if (scanner.scan(blob, 0, blob.length)) {
+                throw new RuntimeException("Corrupt blob #" + i + " unexpectedly matched");
+            }
+        }
+    }
+
+    private static byte[] buildRawFenMoveBlob(String fen, byte moveByte) {
+        byte[] fenBytes = fen.getBytes(StandardCharsets.US_ASCII);
+        ByteArrayOutputStream out = new ByteArrayOutputStream(fenBytes.length + 5);
+        out.write(0x00); // end of extra tags
+        out.write(0x01); // custom FEN start flag
+        out.write(fenBytes, 0, fenBytes.length);
+        out.write(0x00); // FEN null terminator
+        out.write(moveByte & 0xFF);
+        out.write(0x0F); // end of game
+        return out.toByteArray();
+    }
+
+    private void verifyCorruptParallelSearch() throws IOException {
+        // Use 200 candidate games (>= 2 * PHASE2_MIN_CHUNK=64) to exercise parallel runPhase2().
+        final int totalGames = 200;
+        final int firstValidIdx = 0;
+        final int corruptChunk0Idx = 1;
+        final int midValidIdx = 2;
+        final int corruptMidIdx = 65;
+        final int lastValidIdx = totalGames - 1;
+
+        final String matchMoves = "1. d4 d5 2. Nf3 Nf6 3. Bg5 *";
+        final String fillerMoves = "1. d4 d5 2. Nf3 Nf6 3. Nc3 Nc6 *";
+        final String paddedFillerMoves = "1. d4 d5 2. Nf3 Nf6 3. Nc3 Nc6 {padding for corrupt custom fen castling test} *";
+
+        StringBuilder pgn = new StringBuilder();
+        for (int i = 0; i < totalGames; i++) {
+            String moves;
+            if (i == firstValidIdx || i == midValidIdx || i == lastValidIdx) {
+                moves = matchMoves;
+            } else if (i == corruptMidIdx) {
+                moves = paddedFillerMoves;
+            } else {
+                moves = fillerMoves;
+            }
+            pgn.append("[Event \"Parallel Corrupt Test\"]\n")
+                    .append("[White \"PlayerW").append(i).append("\"]\n")
+                    .append("[Black \"PlayerB").append(i).append("\"]\n")
+                    .append("[Result \"*\"]\n\n")
+                    .append(moves).append("\n\n");
+        }
+
+        SearchPattern targetPattern = buildExactPosPattern(playMoves("1. d4 d5 2. Nf3 Nf6 3. Bg5"));
+
+        Path tempDir = Files.createTempDirectory("scid5_corrupt_parallel_");
+        Path pgnPath = tempDir.resolve("corrupt_parallel.pgn");
+        Path si5Path = tempDir.resolve("corrupt_parallel.si5");
+        Path sg5Path = tempDir.resolve("corrupt_parallel.sg5");
+        Scid5ChessDatabase db = new Scid5ChessDatabase();
+        try {
+            Files.writeString(pgnPath, pgn.toString(), StandardCharsets.UTF_8);
+            db.createNew(si5Path.toString());
+            db.importPgn(pgnPath, null);
+
+            Scid5GameInfo corrupt0 = (Scid5GameInfo) db.getIndex().get(corruptChunk0Idx);
+            Scid5GameInfo corruptMid = (Scid5GameInfo) db.getIndex().get(corruptMidIdx);
+            UUID firstId = db.getIndex().get(firstValidIdx).getId();
+            UUID midId = db.getIndex().get(midValidIdx).getId();
+            UUID lastId = db.getIndex().get(lastValidIdx).getId();
+            db.close();
+
+            // Inject corrupt .sg5 payloads in-place while keeping .si5 pre-filter fields valid.
+            byte[] badKingStep = new byte[]{0x00, 0x00, 0x02, 0x0F};
+            byte[] badCastleNoRook = buildRawFenMoveBlob("4k3/8/8/8/8/8/8/4K3 w - - 0 1", (byte) 0x0A);
+            if (badKingStep.length > corrupt0.getSg5Length() || badCastleNoRook.length > corruptMid.getSg5Length()) {
+                throw new RuntimeException("Test setup error: corrupt payload exceeds filler .sg5 length");
+            }
+            try (RandomAccessFile raf = new RandomAccessFile(sg5Path.toFile(), "rw")) {
+                raf.seek(corrupt0.getSg5Offset());
+                raf.write(badKingStep);
+                raf.seek(corruptMid.getSg5Offset());
+                raf.write(badCastleNoRook);
+            }
+
+            db = new Scid5ChessDatabase();
+            db.open(si5Path.toString());
+            db.scanGames();
+
+            db.search(targetPattern);
+            ArrayList<GameInfo> results = db.getSearchResults();
+            if (results.size() != 3
+                    || !containsGameId(results, firstId)
+                    || !containsGameId(results, midId)
+                    || !containsGameId(results, lastId)) {
+                throw new RuntimeException("Parallel search with corrupt .sg5 records expected 3 valid hits, got: "
+                        + results.size());
+            }
+
+            // Also verify runPhase2() isolates a failing worker Future per chunk.
+            if (Runtime.getRuntime().availableProcessors() >= 2) {
+                AtomicBoolean injectedFailure = new AtomicBoolean(false);
+                ProgressListener failingListener = new ProgressListener() {
+                    @Override
+                    public void onProgress(int percent) {
+                        if (percent < 100 && injectedFailure.compareAndSet(false, true)) {
+                            throw new RuntimeException("Simulated worker chunk failure");
+                        }
+                    }
+
+                    @Override
+                    public boolean isCancelled() {
+                        return false;
+                    }
+                };
+                db.search(targetPattern, failingListener);
+                ArrayList<GameInfo> partialResults = db.getSearchResults();
+                if (!injectedFailure.get()) {
+                    throw new RuntimeException("Expected Phase 2 parallel worker progress callback");
+                }
+                if (partialResults.isEmpty()
+                        || (!containsGameId(partialResults, firstId) && !containsGameId(partialResults, lastId))) {
+                    throw new RuntimeException("runPhase2() dropped surviving chunks after one worker failed, hits="
+                            + partialResults.size());
+                }
+            }
+        } finally {
+            closeQuietly(db);
+            deleteDirQuietly(tempDir);
         }
     }
 

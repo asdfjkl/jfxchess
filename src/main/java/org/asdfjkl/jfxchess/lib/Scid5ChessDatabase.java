@@ -54,6 +54,7 @@ public class Scid5ChessDatabase implements ChessDatabase {
     private static final int PHASE1_PROGRESS_PCT = 30;
     private static final int HEADER_MIN_CHUNK = 5000;
     private static final int STORED_LINE_NONE = 0;
+    private static final int STORED_LINE_NO_MATCH = -2;
 
     private static final AtomicInteger WORKER_SEQ = new AtomicInteger(1);
     private static volatile ExecutorService sharedSearchPool;
@@ -1414,7 +1415,8 @@ public class Scid5ChessDatabase implements ChessDatabase {
                     localCount = flushPhase1Progress(localCount, processed, total, listener);
                     continue;
                 }
-                if (sm == -2) {
+                // Only prune on mainline storedLineCode when game has no variations.
+                if (sm == STORED_LINE_NO_MATCH && entry.getVariationRating() == 0) {
                     localCount = flushPhase1Progress(localCount, processed, total, listener);
                     continue;
                 }
@@ -1482,12 +1484,23 @@ public class Scid5ChessDatabase implements ChessDatabase {
         }
 
         ArrayList<GameInfo> hits = new ArrayList<>();
+        List<Future<ArrayList<GameInfo>>> futures;
         try {
-            List<Future<ArrayList<GameInfo>>> futures = getSearchPool().invokeAll(tasks);
-            for (Future<ArrayList<GameInfo>> f : futures) {
+            futures = getSearchPool().invokeAll(tasks);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return hits;
+        }
+
+        // Isolate worker chunk errors so one failed Future never drops later chunks.
+        for (Future<ArrayList<GameInfo>> f : futures) {
+            try {
                 hits.addAll(f.get());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            } catch (Exception ignored) {
             }
-        } catch (Exception ignored) {
         }
         return hits;
     }
