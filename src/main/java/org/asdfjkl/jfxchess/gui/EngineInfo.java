@@ -72,7 +72,7 @@ public class EngineInfo {
     boolean turn = CONSTANTS.WHITE;
     String fen = "";
 
-    int nrPvLines = 1;
+    volatile int nrPvLines = 1;
 
     long zobrist = 0;
 

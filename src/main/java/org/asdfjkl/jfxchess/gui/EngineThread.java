@@ -39,6 +39,8 @@ public class EngineThread extends Thread {
 
     private static final String CMD_QUIT = "quit";
     private static final String CMD_START_PREFIX = "start ";
+    private static final long ACTIVE_SLEEP_MS = 1L;
+    private static final long IDLE_POLL_MS = 100L;
     private static final long QUIT_WAIT_MS = 500L;
     private static final long DESTROY_WAIT_MS = 200L;
     private static final String SHUTDOWN_HOOK_NAME = "jfxchess-engine-shutdown";
@@ -57,7 +59,7 @@ public class EngineThread extends Thread {
     }
 
     private final BlockingQueue<String> cmdQueue;
-    Process engineProcess;
+    volatile Process engineProcess;
     BufferedReader engineOutput;
     BufferedWriter engineInput;
     private long lastInfoUpdate = 0;
@@ -268,16 +270,54 @@ public class EngineThread extends Thread {
         }
     }
 
+    // Launch a UCI engine process with merged stderr and initialize its I/O streams.
+    private void startEngineProcess(String engineCmd) {
+        engineInfo.clear();
+        try {
+            ProcessBuilder pb = new ProcessBuilder(engineCmd);
+            pb.redirectErrorStream(true);
+            Process started = pb.start();
+            LIVE_PROCESSES.add(started);
+            setEngineProcess(started);
+            this.engineInput = new BufferedWriter(
+                    new OutputStreamWriter(started.getOutputStream()));
+            this.engineOutput = new BufferedReader(
+                    new InputStreamReader(started.getInputStream()));
+
+            readyok = false;
+            uciok = false;
+        } catch (IOException e) {
+            e.printStackTrace(System.out);
+        }
+        this.engineInfo.strength = -1;
+    }
+
     @Override
     public void run() {
         try { // wrap loop in try/finally for guaranteed cleanup
 
             while (!Thread.currentThread().isInterrupted()) {
 
-                // Set the thread to loop at about 1000 times per second.
-                // It Keeps CPU-load down and is probably more than enough.
+                if (!engineIsOn()) {
+                    if (engineProcess != null || engineInput != null || engineOutput != null) {
+                        cleanupProcess();
+                    }
+                    // Block on cmdQueue while idle instead of busy-sleeping at 1 ms.
+                    try {
+                        String cmd = cmdQueue.poll(IDLE_POLL_MS, TimeUnit.MILLISECONDS);
+                        if (cmd != null && cmd.startsWith(CMD_START_PREFIX)) {
+                            startEngineProcess(cmd.substring(CMD_START_PREFIX.length()));
+                        }
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                    continue;
+                }
+
+                // Loop at ~1000 Hz only while an engine process is running.
                 try {
-                    Thread.sleep(1);
+                    Thread.sleep(ACTIVE_SLEEP_MS);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt(); // restore interrupt flag
                     break;
@@ -344,53 +384,6 @@ public class EngineThread extends Thread {
                 }
 
                 if (!engineIsOn()) {
-                    if (engineProcess != null || engineInput != null || engineOutput != null) {
-                        cleanupProcess();
-                    }
-                    // engine is not running
-                    if (!cmdQueue.isEmpty()) {
-                        try {
-                            // Here we dispose of (or consume) the next command
-                            // sent to a dead engine, or start a new engine process
-                            // if we find a start command.
-                            // This makes it OK for the engineController to
-                            // always send stop and quit first, when restarting
-                            // an engine, without first checking if the engine is on.
-                            // however, don't just take(), poll with poll(timeout) to
-                            // avoid deadlocks
-                            String cmd = cmdQueue.poll(100, TimeUnit.MILLISECONDS); // <- FIX
-                            if (cmd == null) {
-                                continue;
-                            }
-                            if (cmd.startsWith(CMD_START_PREFIX)) {
-                                // reset engine info if we start
-                                engineInfo.clear();
-                                String engineCmd = cmd.substring(CMD_START_PREFIX.length());
-
-                                try {
-                                    ProcessBuilder pb = new ProcessBuilder(engineCmd);
-                                    pb.redirectErrorStream(true);
-                                    Process started = pb.start();
-                                    LIVE_PROCESSES.add(started);
-                                    setEngineProcess(started);
-                                    this.engineInput = new BufferedWriter(
-                                            new OutputStreamWriter(started.getOutputStream()));
-                                    this.engineOutput = new BufferedReader(
-                                            new InputStreamReader(started.getInputStream()));
-
-                                    // reset "state" variables
-                                    readyok = false;
-                                    uciok = false;
-                                } catch (IOException e) {
-                                    e.printStackTrace(System.out);
-                                }
-                                this.engineInfo.strength = -1;
-                            }
-                        } catch (InterruptedException e) {
-                            Thread.currentThread().interrupt();
-                            break;
-                        }
-                    }
                     continue;
                 }
 

@@ -1,5 +1,5 @@
 /* JFXChess - A Chess Graphical User Interface
- * Copyright (C) 2026 Dominik Klein
+ * Copyright (C) 2020-2026 Dominik Klein
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -66,6 +66,9 @@ public class GameSession {
     public synchronized EngineSession getEngineSession() {
         if (engineSession == null) {
             engineSession = new EngineSession();
+            if (activeEngine != null) {
+                engineSession.setActiveEngine(activeEngine);
+            }
         }
         return engineSession;
     }
@@ -204,8 +207,12 @@ public class GameSession {
     }
 
     public void close() {
-        if (engineSession != null) {
-            engineSession.stop();
+        EngineSession toStop;
+        synchronized (this) {
+            toStop = engineSession;
+        }
+        if (toStop != null) {
+            toStop.stop();
         }
     }
 
@@ -305,7 +312,12 @@ public class GameSession {
     public void setActiveEngine(Engine activeEngine) {
         Engine oldEngine = this.activeEngine;
         this.activeEngine = activeEngine;
-        getEngineSession().setActiveEngine(activeEngine);
+        // Sync to an existing EngineSession without spawning one for idle tabs.
+        synchronized (this) {
+            if (engineSession != null) {
+                engineSession.setActiveEngine(activeEngine);
+            }
+        }
         propertyChangeSupport.firePropertyChange("activeEngineChanged", oldEngine, activeEngine);
     }
 

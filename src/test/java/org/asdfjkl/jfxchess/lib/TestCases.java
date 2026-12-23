@@ -33,6 +33,8 @@ import org.asdfjkl.jfxchess.gui.Controller_UI;
 import org.asdfjkl.jfxchess.gui.DialogCreateBook;
 import org.asdfjkl.jfxchess.gui.DialogSave;
 import org.asdfjkl.jfxchess.gui.Engine;
+import org.asdfjkl.jfxchess.gui.EngineSession;
+import org.asdfjkl.jfxchess.gui.EngineThread;
 import org.asdfjkl.jfxchess.gui.ExpandableRightSidebarHost;
 import org.asdfjkl.jfxchess.gui.ExtPolyglotTableModel;
 import org.asdfjkl.jfxchess.gui.FileChooserFactory;
@@ -2921,10 +2923,92 @@ public class TestCases {
             }
 
             db2.close();
+            verifyIdleTabsStartNoEngines();
             System.out.println("testing workspace session isolation ... pass");
         } catch (IOException e) {
             throw new RuntimeException(e);
         }
+    }
+
+    // Verify creating 5 idle MODE_ENTER_MOVES tabs starts 0 EngineThreads and activation stays isolated.
+    private void verifyIdleTabsStartNoEngines() {
+        final int idleTabCount = 5;
+
+        java.util.Set<Thread> baseline = java.util.Collections.newSetFromMap(
+                new java.util.IdentityHashMap<>());
+        for (Thread t : Thread.getAllStackTraces().keySet()) {
+            if (t instanceof EngineThread && t.isAlive()) {
+                baseline.add(t);
+            }
+        }
+
+        Model_JFXChess model = new Model_JFXChess();
+        Workspace ws = new Workspace();
+        model.setWorkspace(ws);
+        Controller_Engine controllerEngine = new Controller_Engine(model);
+
+        List<GameSession> tabs = new ArrayList<>();
+        try {
+            for (int i = 0; i < idleTabCount; i++) {
+                Game g = new Game();
+                g.getRootNode().setBoard(new Board(true));
+                GameSession tab = model.openGameInNewSession(g);
+                Engine eng = new Engine();
+                eng.setName("IdleEngine-" + i);
+                tab.setActiveEngine(eng);
+                controllerEngine.activateEnterMovesMode(tab);
+                tabs.add(tab);
+            }
+
+            for (GameSession tab : tabs) {
+                model.setGameSession(tab);
+                if (getFieldValue(tab, "engineSession") != null) {
+                    throw new AssertionError("Idle MODE_ENTER_MOVES tab eagerly created EngineSession");
+                }
+            }
+
+            int spawnedIdle = countNewEngineThreads(baseline);
+            if (spawnedIdle != 0) {
+                throw new AssertionError("Expected 0 EngineThreads for 5 idle tabs, got " + spawnedIdle);
+            }
+
+            // Activate analysis on tab 0 and confirm listener attaches lazily without touching tabs 1..4.
+            GameSession activeTab = tabs.get(0);
+            controllerEngine.activateAnalysisMode(activeTab);
+            EngineSession activeEs = (EngineSession) getFieldValue(activeTab, "engineSession");
+            if (activeEs == null || activeEs.getPropertyChangeListeners().length == 0) {
+                throw new AssertionError("Activating analysis must lazily attach EngineSession listener");
+            }
+            if (countNewEngineThreads(baseline) != 1) {
+                throw new AssertionError("Expected exactly 1 EngineThread after activating 1 tab");
+            }
+            for (int i = 1; i < tabs.size(); i++) {
+                if (getFieldValue(tabs.get(i), "engineSession") != null) {
+                    throw new AssertionError("Idle sibling tab " + i + " unexpectedly spawned EngineSession");
+                }
+            }
+
+            ws.closeSession(activeTab);
+            if (!activeEs.isShutdownRequested() || activeEs.getPropertyChangeListeners().length != 0) {
+                throw new AssertionError("Closing activated tab must stop EngineSession and detach listener");
+            }
+        } catch (AssertionError e) {
+            throw e;
+        } catch (Exception e) {
+            throw new RuntimeException("verifyIdleTabsStartNoEngines failed", e);
+        } finally {
+            ws.closeAllSessions();
+        }
+    }
+
+    private int countNewEngineThreads(java.util.Set<Thread> baseline) {
+        int count = 0;
+        for (Thread t : Thread.getAllStackTraces().keySet()) {
+            if (t instanceof EngineThread && t.isAlive() && !baseline.contains(t)) {
+                count++;
+            }
+        }
+        return count;
     }
 
     public void browserTabBehaviorTest() {
