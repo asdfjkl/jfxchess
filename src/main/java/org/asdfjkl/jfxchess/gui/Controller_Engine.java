@@ -55,6 +55,9 @@ public class Controller_Engine implements PropertyChangeListener {
     private static final int GAME_ANALYSIS_MULTIPV = 1;
     private static final int CHECKMATE_MOVES = 0;
     private static final double CENTIPAWNS_PER_PAWN = 100.0;
+    // Book depth by strength: Elo <= tier[i] -> book stops after plies[i]
+    private static final int[] BOOK_ELO_TIERS = {1400, 1600, 1800, 2000, 2200};
+    private static final int[] BOOK_MAX_PLIES = {10, 12, 14, 16, 18};
     private static final String MSG_NO_MOVES_TO_ANALYZE = "No moves to analyze";
     private static final String MSG_GAME_ANALYSIS_FINISHED = "Game Analysis Finished";
     private static final String COMMENT_LAST_BOOK_MOVE = "last book move";
@@ -1010,37 +1013,8 @@ public class Controller_Engine implements PropertyChangeListener {
         session.cancelPendingBookMove();
         // first check if we can apply a bookmove
         long zobrist = session.getGame().getCurrentNode().getBoard().getZobrist();
-        boolean maxDepthReached = false;
         int currentDepth = session.getGame().getCurrentNode().getDepth();
-        Engine activeEngine = session.getActiveEngine();
-        int currentElo = 0;
-        boolean limitElo = false;
-        if (activeEngine != null) {
-            currentElo = activeEngine.getUciElo();
-            limitElo = activeEngine.getUciLimitStrength();
-        }
-        // engine supports setting ELO
-        // let's limit book knowledge according to ELO
-        if (limitElo && (currentElo > 0)) {
-            if (currentElo <= 1200 && currentDepth > 10) {
-                maxDepthReached = true;
-            }
-            if (currentElo > 1200 && currentElo < 1400 && currentDepth > 10) {
-                maxDepthReached = true;
-            }
-            if (currentElo > 1400 && currentElo < 1600 && currentDepth > 12) {
-                maxDepthReached = true;
-            }
-            if (currentElo > 1600 && currentElo < 1800 && currentDepth > 14) {
-                maxDepthReached = true;
-            }
-            if (currentElo > 1800 && currentElo < 2000 && currentDepth > 16) {
-                maxDepthReached = true;
-            }
-            if (currentElo > 2000 && currentElo < 2200 && currentDepth > 18) {
-                maxDepthReached = true;
-            }
-        }
+        boolean maxDepthReached = currentDepth > bookMaxPliesForEngine(session.getActiveEngine());
 
         String bookMove = model.extBook.getRandomMove(zobrist);
         if ((bookMove != null) && (!maxDepthReached)) {
@@ -1066,6 +1040,35 @@ public class Controller_Engine implements PropertyChangeListener {
                 model.setBlockGUI(true);
             }
         }
+    }
+
+    // Limit book knowledge for weak engines/bots, e.g. Elo 1400 -> 10 plies.
+    // Bots carry Elo as string and never set UCI_LimitStrength.
+    private static int bookMaxPliesForEngine(Engine eng) {
+        if (eng == null) {
+            return Integer.MAX_VALUE;
+        }
+
+        int elo = 0;
+        if (eng instanceof BotEngine bot) {
+            try {
+                elo = Integer.parseInt(bot.getElo().trim());
+            } catch (NumberFormatException | NullPointerException e) {
+                return Integer.MAX_VALUE;
+            }
+        } else if (eng.getUciLimitStrength()) {
+            elo = eng.getUciElo();
+        }
+        if (elo <= 0) {
+            return Integer.MAX_VALUE;
+        }
+
+        for (int i = 0; i < BOOK_ELO_TIERS.length; i++) {
+            if (elo <= BOOK_ELO_TIERS[i]) {
+                return BOOK_MAX_PLIES[i];
+            }
+        }
+        return Integer.MAX_VALUE;
     }
 
     private void addBestPv(String[] uciMoves) {

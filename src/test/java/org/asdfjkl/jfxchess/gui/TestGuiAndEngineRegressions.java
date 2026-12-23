@@ -344,6 +344,9 @@ public final class TestGuiAndEngineRegressions {
         verifyEngineIdentityAndSync();
         verifyDialogEnginesGuards();
 
+        // 6d. Regression M09 (T59): bot book depth limiting, contiguous Elo tiers
+        verifyBookDepthTiers();
+
         // 7. BotEngines: 10 bots, all options non-default (commit 771b751), portraits exist & decode
         ArrayList<BotEngine> bots = BotEngines.createEngines("dummy_sf5");
         assertEquals(10, bots.size(), "Expected 10 bots");
@@ -3647,6 +3650,71 @@ public final class TestGuiAndEngineRegressions {
                 }
             });
         } catch (IOException ignored) {
+        }
+    }
+
+    private static void verifyBookDepthTiers() {
+        java.lang.reflect.Method m;
+        try {
+            m = Controller_Engine.class.getDeclaredMethod("bookMaxPliesForEngine", Engine.class);
+            m.setAccessible(true);
+        } catch (NoSuchMethodException e) {
+            throw new AssertionError("bookMaxPliesForEngine(Engine) missing", e);
+        }
+
+        // Exact boundary Elos must hit the lower tier, Elo + 1 the next one
+        int[][] cases = {
+            {1200, 10}, {1400, 10}, {1401, 12}, {1600, 12}, {1601, 14},
+            {1800, 14}, {1801, 16}, {2000, 16}, {2001, 18}, {2200, 18},
+            {2201, Integer.MAX_VALUE}
+        };
+        for (int[] c : cases) {
+            BotEngine bot = new BotEngine();
+            bot.setElo(String.valueOf(c[0]));
+            assertEquals(c[1], invokeBookPlies(m, bot), "Bot book plies for Elo " + c[0]);
+
+            Engine limited = eloEngine(c[0], true);
+            assertEquals(c[1], invokeBookPlies(m, limited), "Limited engine book plies for Elo " + c[0]);
+        }
+
+        // Unlimited strength, invalid bot Elo, and null engine keep the full book
+        assertEquals(Integer.MAX_VALUE, invokeBookPlies(m, eloEngine(1400, false)),
+                "UCI_LimitStrength off -> unlimited book");
+        BotEngine badBot = new BotEngine();
+        badBot.setElo("n/a");
+        assertEquals(Integer.MAX_VALUE, invokeBookPlies(m, badBot), "Unparsable bot Elo -> unlimited book");
+        assertEquals(Integer.MAX_VALUE, invokeBookPlies(m, null), "Null engine -> unlimited book");
+
+        // Real bots (no UCI_LimitStrength) must still get a finite book depth when weak
+        for (BotEngine bot : BotEngines.createEngines("dummy_sf5")) {
+            int elo = Integer.parseInt(bot.getElo().trim());
+            int plies = invokeBookPlies(m, bot);
+            if (elo <= BOOK_TIER_MAX_ELO) {
+                assertTrue(plies < Integer.MAX_VALUE, "Bot " + bot.getName() + " must have limited book");
+            }
+        }
+    }
+
+    private static final int BOOK_TIER_MAX_ELO = 2200;
+
+    private static Engine eloEngine(int elo, boolean limit) {
+        Engine eng = new Engine();
+        EngineOption limitOpt = new EngineOption();
+        limitOpt.parseUciOptionString("option name UCI_LimitStrength type check default false");
+        limitOpt.checkStatusValue = limit;
+        eng.addEngineOption(limitOpt);
+        EngineOption eloOpt = new EngineOption();
+        eloOpt.parseUciOptionString("option name UCI_Elo type spin default 1350 min 1320 max 3190");
+        eloOpt.spinValue = elo;
+        eng.addEngineOption(eloOpt);
+        return eng;
+    }
+
+    private static int invokeBookPlies(java.lang.reflect.Method m, Engine eng) {
+        try {
+            return (Integer) m.invoke(null, eng);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError("bookMaxPliesForEngine invocation failed", e);
         }
     }
 
