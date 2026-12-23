@@ -3256,6 +3256,60 @@ public class TestCases {
                         + origCustomPgn + "\nRound-tripped:\n" + roundCustomPgn);
             }
 
+            // 5. Verify SCID5 131-slot extended ECO encode/decode round-trips and bounds
+            int b90Base = 190 * 131 + 1;
+            String[] ecoSamples = { "A00", "B90", "B90a", "B90a1", "B90b", "B90z4", "E99z4" };
+            int[] expectedCodes = {
+                1,
+                b90Base,
+                b90Base + 1,
+                b90Base + 2,
+                b90Base + 6,
+                b90Base + 130,
+                499 * 131 + 131
+            };
+            for (int i = 0; i < ecoSamples.length; i++) {
+                int encoded = Scid5GameInfo.encodeEco(ecoSamples[i]);
+                if (encoded != expectedCodes[i]) {
+                    throw new RuntimeException("ECO encode mismatch for " + ecoSamples[i]
+                            + ": expected " + expectedCodes[i] + ", got " + encoded);
+                }
+                String decoded = Scid5GameInfo.decodeEco(encoded);
+                if (!ecoSamples[i].equals(decoded)) {
+                    throw new RuntimeException("ECO round-trip mismatch for " + ecoSamples[i]
+                            + ": got " + decoded);
+                }
+            }
+
+            if (Scid5GameInfo.encodeEco("A-1") != 0) {
+                throw new RuntimeException("Expected encodeEco(\"A-1\") == 0, got "
+                        + Scid5GameInfo.encodeEco("A-1"));
+            }
+            if (Scid5GameInfo.encodeEco("A+1") != 0) {
+                throw new RuntimeException("Expected encodeEco(\"A+1\") == 0, got "
+                        + Scid5GameInfo.encodeEco("A+1"));
+            }
+            if (Scid5GameInfo.encodeEco("B90-1") != b90Base) {
+                throw new RuntimeException("Expected encodeEco(\"B90-1\") == " + b90Base + ", got "
+                        + Scid5GameInfo.encodeEco("B90-1"));
+            }
+            if (!"".equals(Scid5GameInfo.decodeEco(-1))) {
+                throw new RuntimeException("Expected decodeEco(-1) == \"\", got "
+                        + Scid5GameInfo.decodeEco(-1));
+            }
+            if (!"".equals(Scid5GameInfo.decodeEco(-200))) {
+                throw new RuntimeException("Expected decodeEco(-200) == \"\", got "
+                        + Scid5GameInfo.decodeEco(-200));
+            }
+            if (!"".equals(Scid5GameInfo.decodeEco(0))) {
+                throw new RuntimeException("Expected decodeEco(0) == \"\", got "
+                        + Scid5GameInfo.decodeEco(0));
+            }
+            if (!"".equals(Scid5GameInfo.decodeEco(499 * 131 + 132))) {
+                throw new RuntimeException("Expected out-of-range decodeEco == \"\", got "
+                        + Scid5GameInfo.decodeEco(499 * 131 + 132));
+            }
+
             db.close();
             System.out.println("testing SCID5 round-trip encode and decode ... pass");
         } catch (IOException e) {

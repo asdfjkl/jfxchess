@@ -1,5 +1,5 @@
 /* JFXChess - A Chess Graphical User Interface
- * Copyright (C) 2026 Dominik Klein
+ * Copyright (C) 2020-2026 Dominik Klein
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -200,53 +200,86 @@ public class Scid5GameInfo extends GameInfo {
         return ((year & 0x7FF) << 9) | ((month & 0x0F) << 5) | (day & 0x1F);
     }
 
-    // ECO packing / unpacking helpers
-    public static String decodeEco(int code) {
-        if (code == 0) return "";
-        int c = code - 1;
-        int base = c / 131;
-        if (base > 499) return ""; // 500 ECO codes: A00 to E99
+    private static final int ECO_SUB_SLOTS = 131;
+    private static final int ECO_DIGIT_SLOTS = 5;
+    private static final int ECO_CODES_PER_LETTER = 100;
+    private static final int ECO_BASE_LEN = 3;
+    private static final int ECO_MAX_LEN = 5;
 
-        int sub = c % 131;
+    // ECO packing / unpacking (SCID5 131-slot layout: 0=base, 1..130=a,a1..a4..z4)
+    public static String decodeEco(int code) {
+        if (code <= 0) {
+            return "";
+        }
+
+        int c = code - 1;
+        int base = c / ECO_SUB_SLOTS;
+        if (base >= ECO_BASE_CACHE.length) {
+            return "";
+        }
+
+        int sub = c % ECO_SUB_SLOTS;
         if (sub == 0) {
             return ECO_BASE_CACHE[base];
         }
 
-        char letter = (char) ('A' + (base / 100));
-        int num = base % 100;
+        int subIdx = sub - 1;
+        char subLetter = (char) ('a' + (subIdx / ECO_DIGIT_SLOTS));
+        int subDigit = subIdx % ECO_DIGIT_SLOTS;
 
-        StringBuilder sb = new StringBuilder(5);
-        sb.append(letter);
-        if (num < 10) sb.append('0');
-        sb.append(num);
-
-        if (sub <= 26) {
-            sb.append((char) ('a' + (sub - 1)));
-        } else {
-            sb.append(sub - 26);
+        StringBuilder sb = new StringBuilder(ECO_MAX_LEN);
+        sb.append(ECO_BASE_CACHE[base]);
+        sb.append(subLetter);
+        if (subDigit > 0) {
+            sb.append((char) ('0' + subDigit));
         }
         return sb.toString();
     }
 
     public static int encodeEco(String eco) {
-        if (eco == null || eco.length() < 3) return 0;
-        char letter = Character.toUpperCase(eco.charAt(0));
-        if (letter < 'A' || letter > 'E') return 0;
-
-        try {
-            int num = Integer.parseInt(eco.substring(1, 3));
-            int base = (letter - 'A') * 100 + num;
-            int sub = 0;
-            if (eco.length() > 3) {
-                char ch = eco.charAt(3);
-                if (ch >= 'a' && ch <= 'z') sub = (ch - 'a') + 1;
-                else if (ch >= 'A' && ch <= 'Z') sub = (ch - 'A') + 1;
-                else if (ch >= '1' && ch <= '4') sub = (ch - '0') + 26;
-            }
-            return (base * 131 + sub) + 1;
-        } catch (NumberFormatException e) {
+        if (eco == null || eco.length() < ECO_BASE_LEN) {
             return 0;
         }
+
+        char letter = eco.charAt(0);
+        if (letter >= 'a' && letter <= 'e') {
+            letter = (char) (letter - 'a' + 'A');
+        }
+        if (letter < 'A' || letter > 'E') {
+            return 0;
+        }
+
+        char d1 = eco.charAt(1);
+        char d2 = eco.charAt(2);
+        if (d1 < '0' || d1 > '9' || d2 < '0' || d2 > '9') {
+            return 0;
+        }
+
+        int num = (d1 - '0') * 10 + (d2 - '0');
+        int base = (letter - 'A') * ECO_CODES_PER_LETTER + num;
+        int baseCode = (base * ECO_SUB_SLOTS) + 1;
+        if (eco.length() == ECO_BASE_LEN) {
+            return baseCode;
+        }
+
+        char subCh = eco.charAt(ECO_BASE_LEN);
+        if (subCh >= 'A' && subCh <= 'Z') {
+            subCh = (char) (subCh - 'A' + 'a');
+        }
+        if (subCh < 'a' || subCh > 'z') {
+            return baseCode;
+        }
+
+        int sub = 1 + (subCh - 'a') * ECO_DIGIT_SLOTS;
+        if (eco.length() < ECO_MAX_LEN) {
+            return baseCode + sub;
+        }
+
+        char digitCh = eco.charAt(ECO_BASE_LEN + 1);
+        if (digitCh >= '1' && digitCh <= '4') {
+            sub += (digitCh - '0');
+        }
+        return baseCode + sub;
     }
 
     // Result encoding / decoding
