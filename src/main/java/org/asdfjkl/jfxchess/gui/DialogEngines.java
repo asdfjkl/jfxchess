@@ -206,11 +206,12 @@ public class DialogEngines extends JDialog {
 
         // This first try-catch block will catch any exception thrown
         // inside and present it as part of a user alert.
+        Process engineProcess = null;
         try {
             String line;
 
             String[] cmd = { file.getAbsolutePath() };
-            Process engineProcess = Runtime.getRuntime().exec(cmd);
+            engineProcess = Runtime.getRuntime().exec(cmd);
 
             if (!engineProcess.isAlive()) {
                 throw new RuntimeException("Couldn't start engine process " + file.getAbsolutePath() + " ");
@@ -329,10 +330,24 @@ public class DialogEngines extends JDialog {
                 }
             } // end of try-with-resources
         } catch (Exception e) {
+            destroyProcessForcibly(engineProcess);
             e.printStackTrace();
             JOptionPane.showMessageDialog(this, e.getMessage());
+        } finally {
+            destroyProcessForcibly(engineProcess);
         }
         }
+    }
+
+    private static void destroyProcessForcibly(Process engineProcess) {
+        if (engineProcess == null || !engineProcess.isAlive()) {
+            return;
+        }
+        try {
+            engineProcess.descendants().forEach(ProcessHandle::destroyForcibly);
+        } catch (UnsupportedOperationException ignored) {
+        }
+        engineProcess.destroyForcibly();
     }
 
     private void listValueChanged(ListSelectionEvent e) {

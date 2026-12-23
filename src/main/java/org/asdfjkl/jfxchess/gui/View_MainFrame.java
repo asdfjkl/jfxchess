@@ -109,6 +109,11 @@ public class View_MainFrame extends JFrame
                 } catch (Throwable ex) {
                     System.err.println("[ERROR] Failed to close active database on exit: " + ex);
                 }
+                try {
+                    workspace.closeAllSessions();
+                } catch (Throwable ex) {
+                    System.err.println("[ERROR] Failed to close sessions on exit: " + ex);
+                }
                 dispose();
                 System.exit(0);
             }
