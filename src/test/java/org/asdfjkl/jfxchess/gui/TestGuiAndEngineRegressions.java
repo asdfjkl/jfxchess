@@ -54,10 +54,13 @@ import java.awt.event.ActionListener;
 import java.awt.event.InputEvent;
 import java.awt.event.MouseEvent;
 import java.awt.geom.Rectangle2D;
+import java.beans.PropertyChangeEvent;
+import java.beans.PropertyChangeListener;
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.lang.reflect.Field;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -69,9 +72,11 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -103,6 +108,11 @@ public final class TestGuiAndEngineRegressions {
     private static final long MOCK_UCI_DELAY_MS = 40L;
     private static final long MOCK_READY_DELAY_MS = 150L;
     private static final String MOCK_READYOK_PREFIX = "READYOK_";
+    private static final int INFO_BURST_COUNT = 20;
+    private static final long EDT_EVENT_TIMEOUT_MS = 3_000L;
+    private static final long CANCEL_SETTLE_MS = 60L;
+    private static final int PENDING_BOOK_DELAY_SECS = 5;
+    private static final String PROP_ENGINE_INFO_FROM_THREAD = "engineInfoFromThread";
     private static final String FOOLS_MATE_FEN =
             "rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3";
 
@@ -148,6 +158,7 @@ public final class TestGuiAndEngineRegressions {
         engineOptionAndEngineTest();
         engineInfoAndEvalTest();
         controllerEngineAnalysisAndGameOverTest();
+        edtMarshalingAndBookTest();
         engineLifecycleTest();
         moveAnnotationsAndSetupDialogTest();
         preferencesPersistenceAndUpgradeTest();
@@ -755,6 +766,364 @@ public final class TestGuiAndEngineRegressions {
             }
         }
         return false;
+    }
+
+    public static void edtMarshalingAndBookTest() {
+        System.out.println("TEST: EDT marshaling of EngineThread INFO/BESTMOVE and Swing Timer delayed book moves (T56)");
+
+        try {
+            verifyOffEdtInfoCoalescing();
+            verifyOffEdtBestmoveOrder();
+            verifyDelayedBookMoveOnEdt();
+            verifyBookTimerCancel();
+        } catch (AssertionError ae) {
+            throw ae;
+        } catch (Exception e) {
+            throw new AssertionError("edtMarshalingAndBookTest failed", e);
+        }
+    }
+
+    // Verify off-EDT INFO bursts coalesce per session and mutate GameSession strictly on EDT.
+    private static void verifyOffEdtInfoCoalescing() throws Exception {
+        Model_JFXChess model = new Model_JFXChess();
+        Workspace ws = new Workspace();
+        model.setWorkspace(ws);
+        Controller_Engine ctrl = new Controller_Engine(model);
+
+        Game game = new Game();
+        game.getRootNode().setBoard(new Board(true));
+        GameSession session = ws.createSession(game);
+        model.setGameSession(session);
+        session.setMode(Model_JFXChess.MODE_ANALYSIS);
+        ctrl.sendCommand(session, "isready");
+
+        AtomicInteger deliveries = new AtomicInteger(0);
+        AtomicBoolean anyOffEdt = new AtomicBoolean(false);
+        session.addPropertyChangeListener(evt -> {
+            if (!"engineInfo".equals(evt.getPropertyName())) {
+                return;
+            }
+            deliveries.incrementAndGet();
+            if (!SwingUtilities.isEventDispatchThread()) {
+                anyOffEdt.set(true);
+            }
+        });
+
+        try {
+            CountDownLatch edtHolding = new CountDownLatch(1);
+            CountDownLatch releaseEdt = new CountDownLatch(1);
+            SwingUtilities.invokeLater(() -> {
+                edtHolding.countDown();
+                try {
+                    releaseEdt.await(EDT_EVENT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            assertTrue(edtHolding.await(EDT_EVENT_TIMEOUT_MS, TimeUnit.MILLISECONDS),
+                    "EDT did not enter hold latch");
+
+            String[] burst = new String[INFO_BURST_COUNT];
+            for (int i = 0; i < INFO_BURST_COUNT; i++) {
+                burst[i] = "INFO burst-" + i;
+            }
+            fireEngineEventOffEdt(session.getEngineSession(), burst);
+
+            int deliveriesWhileHeld = deliveries.get();
+            releaseEdt.countDown();
+            SwingUtilities.invokeAndWait(() -> { });
+
+            assertEquals(0, deliveriesWhileHeld,
+                    "INFO event mutated GameSession off-EDT while EDT was blocked");
+            assertTrue(!anyOffEdt.get(),
+                    "Session engineInfo mutation occurred off the Swing EDT");
+            assertEquals("INFO burst-" + (INFO_BURST_COUNT - 1), session.getCurrentEngineInfo(),
+                    "Coalesced INFO must deliver the latest payload");
+            assertEquals(1, deliveries.get(),
+                    "20 queued INFO events must coalesce into a single EDT update");
+
+            // Confirm subsequent INFO after drain still arrives on EDT.
+            fireEngineEventOffEdt(session.getEngineSession(), "INFO after-drain");
+            SwingUtilities.invokeAndWait(() -> { });
+            assertTrue(!anyOffEdt.get(),
+                    "Post-drain INFO mutation occurred off the Swing EDT");
+            assertEquals("INFO after-drain", session.getCurrentEngineInfo(),
+                    "Post-drain INFO payload was lost");
+        } finally {
+            ws.closeAllSessions();
+        }
+    }
+
+    // Verify off-EDT BESTMOVE events marshal onto EDT and are never coalesced or dropped.
+    private static void verifyOffEdtBestmoveOrder() throws Exception {
+        Model_JFXChess model = new Model_JFXChess();
+        Workspace ws = new Workspace();
+        model.setWorkspace(ws);
+        Controller_Engine ctrl = new Controller_Engine(model);
+
+        Game game = new Game();
+        game.getRootNode().setBoard(new Board(true));
+        GameSession session = ws.createSession(game);
+        model.setGameSession(session);
+        session.setMode(Model_JFXChess.MODE_PLAYOUT_POSITION);
+        session.setBlockGui(true);
+        ctrl.sendCommand(session, "isready");
+
+        long zobristStart = session.getGame().getCurrentNode().getBoard().getZobrist();
+        Board afterE4 = new Board(true);
+        afterE4.apply(new Move("e2e4"));
+        long zobristAfterE4 = afterE4.getZobrist();
+
+        AtomicInteger edtMutations = new AtomicInteger(0);
+        AtomicBoolean anyOffEdt = new AtomicBoolean(false);
+        session.addPropertyChangeListener(evt -> {
+            String prop = evt.getPropertyName();
+            if (!"treeChanged".equals(prop)
+                    && !"currentGameNodeChanged".equals(prop)
+                    && !"blockGUI".equals(prop)) {
+                return;
+            }
+            if (SwingUtilities.isEventDispatchThread()) {
+                edtMutations.incrementAndGet();
+            } else {
+                anyOffEdt.set(true);
+            }
+        });
+
+        try {
+            CountDownLatch edtHolding = new CountDownLatch(1);
+            CountDownLatch releaseEdt = new CountDownLatch(1);
+            SwingUtilities.invokeLater(() -> {
+                edtHolding.countDown();
+                try {
+                    releaseEdt.await(EDT_EVENT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            assertTrue(edtHolding.await(EDT_EVENT_TIMEOUT_MS, TimeUnit.MILLISECONDS),
+                    "EDT did not enter hold latch");
+
+            fireEngineEventOffEdt(session.getEngineSession(),
+                    "BESTMOVE|e2e4|" + zobristStart,
+                    "BESTMOVE|e7e5|" + zobristAfterE4);
+
+            boolean mutatedWhileHeld = session.getGame().getRootNode().hasChild();
+            releaseEdt.countDown();
+            SwingUtilities.invokeAndWait(() -> { });
+
+            assertTrue(!mutatedWhileHeld,
+                    "BESTMOVE mutated Game/Board off-EDT while EDT was blocked");
+            assertTrue(!anyOffEdt.get(),
+                    "BESTMOVE session mutation occurred off the Swing EDT");
+            assertTrue(edtMutations.get() > 0,
+                    "Expected session mutation events on EDT for BESTMOVE");
+            assertEquals(2, session.getGame().getCurrentNode().getDepth(),
+                    "Both consecutive BESTMOVE events must execute without coalescing/dropping");
+            assertEquals("e5", session.getGame().getCurrentNode().getSan(),
+                    "Second consecutive BESTMOVE must apply 1... e5");
+            assertTrue(!session.isBlockGui(),
+                    "BESTMOVE must unlock blockGui on EDT");
+        } finally {
+            ws.closeAllSessions();
+        }
+    }
+
+    // Verify delayed book move fires via Swing Timer on the EDT rather than ForkJoinPool.
+    private static void verifyDelayedBookMoveOnEdt() throws Exception {
+        Board afterE4 = new Board(true);
+        afterE4.apply(new Move("e2e4"));
+        long targetZobrist = afterE4.getZobrist();
+
+        Model_JFXChess model = new Model_JFXChess();
+        Workspace ws = new Workspace();
+        model.setWorkspace(ws);
+        model.extBook = new PolyglotExt() {
+            @Override
+            public String getRandomMove(long zobrist) {
+                if (zobrist == targetZobrist) {
+                    return "e7e5";
+                }
+                return null;
+            }
+        };
+        Controller_Engine ctrl = new Controller_Engine(model);
+
+        Game game = new Game();
+        game.getRootNode().setBoard(new Board(true));
+        game.applyMove(new Move("e2e4"));
+        GameSession session = ws.createSession(game);
+        session.getGame().goToLeaf();
+        model.setGameSession(session);
+        session.setHumanPlayerColor(CONSTANTS.WHITE);
+        session.setMode(Model_JFXChess.MODE_PLAY_WHITE);
+        session.setComputerThinkTimeSecs(0);
+
+        AtomicBoolean treeMutated = new AtomicBoolean(false);
+        AtomicBoolean anyOffEdt = new AtomicBoolean(false);
+        session.addPropertyChangeListener(evt -> {
+            if (!"treeChanged".equals(evt.getPropertyName())) {
+                return;
+            }
+            treeMutated.set(true);
+            if (!SwingUtilities.isEventDispatchThread()) {
+                anyOffEdt.set(true);
+            }
+        });
+
+        try {
+            SwingUtilities.invokeAndWait(() -> ctrl.handleNewBoardPositionModePlay(session));
+            assertTrue(waitUntil(treeMutated::get, EDT_EVENT_TIMEOUT_MS),
+                    "Delayed book move did not apply within timeout");
+            SwingUtilities.invokeAndWait(() -> { });
+
+            assertTrue(!anyOffEdt.get(),
+                    "Delayed book move executed off the Swing EDT");
+            assertEquals("e5", session.getGame().getCurrentNode().getSan(),
+                    "Delayed book move must apply e7e5");
+            assertTrue(!session.isBlockGui(),
+                    "Delayed book move must unlock blockGui");
+        } finally {
+            ws.closeAllSessions();
+        }
+    }
+
+    // Verify pending book move Timer cancels on reschedule, mode change, new position, and close().
+    private static void verifyBookTimerCancel() throws Exception {
+        Board afterE4 = new Board(true);
+        afterE4.apply(new Move("e2e4"));
+        long targetZobrist = afterE4.getZobrist();
+
+        Model_JFXChess model = new Model_JFXChess();
+        Workspace ws = new Workspace();
+        model.setWorkspace(ws);
+        model.extBook = new PolyglotExt() {
+            @Override
+            public String getRandomMove(long zobrist) {
+                if (zobrist == targetZobrist) {
+                    return "e7e5";
+                }
+                return null;
+            }
+        };
+        Controller_Engine ctrl = new Controller_Engine(model);
+
+        Game game = new Game();
+        game.getRootNode().setBoard(new Board(true));
+        game.applyMove(new Move("e2e4"));
+        GameSession session = ws.createSession(game);
+        session.getGame().goToLeaf();
+        model.setGameSession(session);
+        session.setHumanPlayerColor(CONSTANTS.WHITE);
+        session.setMode(Model_JFXChess.MODE_PLAY_WHITE);
+        session.setComputerThinkTimeSecs(PENDING_BOOK_DELAY_SECS);
+
+        try {
+            // 1. Scheduling a second timer cancels the first single-shot timer.
+            Timer[] timers = new Timer[2];
+            SwingUtilities.invokeAndWait(() -> {
+                ctrl.handleNewBoardPositionModePlay(session);
+                timers[0] = readPendingBookTimer(session);
+                ctrl.handleNewBoardPositionModePlay(session);
+                timers[1] = readPendingBookTimer(session);
+            });
+            assertTrue(timers[0] != null && !timers[0].isRepeats(),
+                    "First pending book timer must be a single-shot Swing Timer");
+            assertTrue(timers[1] != null && timers[1] != timers[0] && !timers[1].isRepeats(),
+                    "Rescheduling must replace pending book timer");
+            assertTrue(!timers[0].isRunning(),
+                    "Prior pending book timer must be stopped on reschedule");
+            assertTrue(timers[1].isRunning(),
+                    "Replacement pending book timer must be running");
+
+            // 2. Mode change cancels pending timer (and prevents immediate 0ms timer from firing).
+            SwingUtilities.invokeAndWait(() -> {
+                session.setMode(Model_JFXChess.MODE_ENTER_MOVES);
+            });
+            assertTrue(!timers[1].isRunning(), "Mode change must stop pending book timer");
+            assertEquals(null, readPendingBookTimer(session), "Mode change must clear pendingBookTimer");
+
+            session.setComputerThinkTimeSecs(0);
+            SwingUtilities.invokeAndWait(() -> {
+                session.setMode(Model_JFXChess.MODE_PLAY_WHITE);
+                ctrl.handleNewBoardPositionModePlay(session);
+                session.setMode(Model_JFXChess.MODE_ENTER_MOVES);
+            });
+            Thread.sleep(CANCEL_SETTLE_MS);
+            SwingUtilities.invokeAndWait(() -> { });
+            assertEquals(1, session.getGame().getCurrentNode().getDepth(),
+                    "Cancelled 0ms book timer must not apply move after mode change");
+
+            // 3. New position via navigation and handleNewBoardPosition() cancels pending timer.
+            session.setComputerThinkTimeSecs(PENDING_BOOK_DELAY_SECS);
+            Timer[] navTimer = new Timer[1];
+            SwingUtilities.invokeAndWait(() -> {
+                session.setMode(Model_JFXChess.MODE_PLAY_WHITE);
+                ctrl.handleNewBoardPositionModePlay(session);
+                navTimer[0] = readPendingBookTimer(session);
+                session.goToParent();
+            });
+            assertTrue(navTimer[0] != null && !navTimer[0].isRunning(),
+                    "Position navigation must stop pending book timer");
+            assertEquals(null, readPendingBookTimer(session),
+                    "Position navigation must clear pendingBookTimer");
+
+            Timer[] posTimer = new Timer[1];
+            SwingUtilities.invokeAndWait(() -> {
+                session.goToChild(0);
+                ctrl.handleNewBoardPositionModePlay(session);
+                posTimer[0] = readPendingBookTimer(session);
+                session.getGame().goToRoot();
+                ctrl.handleNewBoardPosition(session);
+            });
+            assertTrue(posTimer[0] != null && !posTimer[0].isRunning(),
+                    "handleNewBoardPosition() must stop pending book timer");
+            assertEquals(null, readPendingBookTimer(session),
+                    "handleNewBoardPosition() must clear pendingBookTimer");
+
+            // 4. GameSession.close() cancels pending timer.
+            Timer[] closeTimer = new Timer[1];
+            SwingUtilities.invokeAndWait(() -> {
+                session.goToChild(0);
+                ctrl.handleNewBoardPositionModePlay(session);
+                closeTimer[0] = readPendingBookTimer(session);
+                session.close();
+            });
+            assertTrue(closeTimer[0] != null && !closeTimer[0].isRunning(),
+                    "GameSession.close() must stop pending book timer");
+            assertEquals(null, readPendingBookTimer(session),
+                    "GameSession.close() must clear pendingBookTimer");
+        } finally {
+            ws.closeAllSessions();
+        }
+    }
+
+    private static void fireEngineEventOffEdt(EngineSession engineSession, String... payloads) throws Exception {
+        Thread worker = new Thread(() -> {
+            PropertyChangeListener[] listeners = engineSession.getPropertyChangeListeners();
+            String prev = null;
+            for (String payload : payloads) {
+                PropertyChangeEvent evt = new PropertyChangeEvent(
+                        engineSession, PROP_ENGINE_INFO_FROM_THREAD, prev, payload);
+                for (PropertyChangeListener listener : listeners) {
+                    listener.propertyChange(evt);
+                }
+                prev = payload;
+            }
+        }, "test-engine-worker");
+        worker.start();
+        worker.join(EDT_EVENT_TIMEOUT_MS);
+        assertTrue(!worker.isAlive(), "Synthetic engine worker thread did not finish");
+    }
+
+    private static Timer readPendingBookTimer(GameSession session) {
+        try {
+            Field field = GameSession.class.getDeclaredField("pendingBookTimer");
+            field.setAccessible(true);
+            return (Timer) field.get(session);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError("Cannot read GameSession.pendingBookTimer", e);
+        }
     }
 
     public static void engineLifecycleTest() {
