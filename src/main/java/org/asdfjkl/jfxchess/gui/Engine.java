@@ -21,9 +21,15 @@ package org.asdfjkl.jfxchess.gui;
 import static java.lang.Integer.min;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.List;
 import org.asdfjkl.jfxchess.lib.CONSTANTS;
 
 public class Engine implements Comparator<Engine>{
+
+    private static final char DELIMITER_CHAR = '|';
+    private static final char ESCAPE_CHAR = '\\';
+    private static final String BOOL_TRUE = "true";
+    private static final String BOOL_FALSE = "false";
 
     private String name = "";
     private String path = "";
@@ -53,72 +59,124 @@ public class Engine implements Comparator<Engine>{
         options.add(option);
     }
 
-    public String writeToString() {
-        StringBuilder sb = new StringBuilder();
-        sb.append(name);
-        sb.append('|');
-        sb.append(path);
-        for(EngineOption enOpt : options) {
-            sb.append('|');
-            sb.append(enOpt.toUciOptionString());
-            if(enOpt.type == EngineOption.EN_OPT_TYPE_CHECK ||
-                    enOpt.type == EngineOption.EN_OPT_TYPE_BUTTON) {
-                if(enOpt.checkStatusValue) {
-                    sb.append("|true");
-                } else {
-                    sb.append("|false");
+    // Escape backslashes and delimiters so arbitrary names/paths round-trip cleanly.
+    private static String escapeToken(String value) {
+        if (value == null || value.isEmpty()) {
+            return "";
+        }
+
+        StringBuilder escaped = new StringBuilder(value.length());
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c == ESCAPE_CHAR || c == DELIMITER_CHAR) {
+                escaped.append(ESCAPE_CHAR);
+            }
+            escaped.append(c);
+        }
+
+        return escaped.toString();
+    }
+
+    // Split on unescaped '|' while preserving trailing empty tokens.
+    // Unknown '\x' pairs stay intact so legacy unescaped Windows paths still load.
+    private static List<String> splitTokens(String s) {
+        List<String> tokens = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == ESCAPE_CHAR && i + 1 < s.length()) {
+                char next = s.charAt(i + 1);
+                if (next == ESCAPE_CHAR || next == DELIMITER_CHAR) {
+                    current.append(next);
+                    i++;
+                    continue;
                 }
             }
-            if(enOpt.type == EngineOption.EN_OPT_TYPE_SPIN) {
-                sb.append("|");
+
+            if (c == DELIMITER_CHAR) {
+                tokens.add(current.toString());
+                current.setLength(0);
+                continue;
+            }
+
+            current.append(c);
+        }
+
+        tokens.add(current.toString());
+        return tokens;
+    }
+
+    public String writeToString() {
+        StringBuilder sb = new StringBuilder();
+        sb.append(escapeToken(name));
+        sb.append(DELIMITER_CHAR);
+        sb.append(escapeToken(path));
+
+        for (EngineOption enOpt : options) {
+            sb.append(DELIMITER_CHAR);
+            sb.append(escapeToken(enOpt.toUciOptionString()));
+
+            if (enOpt.type == EngineOption.EN_OPT_TYPE_CHECK
+                    || enOpt.type == EngineOption.EN_OPT_TYPE_BUTTON) {
+                sb.append(DELIMITER_CHAR);
+                if (enOpt.checkStatusValue) {
+                    sb.append(BOOL_TRUE);
+                } else {
+                    sb.append(BOOL_FALSE);
+                }
+            } else if (enOpt.type == EngineOption.EN_OPT_TYPE_SPIN) {
+                sb.append(DELIMITER_CHAR);
                 sb.append(enOpt.spinValue);
-            }
-            if(enOpt.type == EngineOption.EN_OPT_TYPE_STRING) {
-                sb.append("|");
-                sb.append(enOpt.stringValue);
-            }
-            if(enOpt.type == EngineOption.EN_OPT_TYPE_COMBO) {
-                sb.append("|");
-                sb.append(enOpt.comboValue);
+            } else if (enOpt.type == EngineOption.EN_OPT_TYPE_STRING) {
+                sb.append(DELIMITER_CHAR);
+                sb.append(escapeToken(enOpt.stringValue));
+            } else if (enOpt.type == EngineOption.EN_OPT_TYPE_COMBO) {
+                sb.append(DELIMITER_CHAR);
+                sb.append(escapeToken(enOpt.comboValue));
             }
         }
+
         return sb.toString();
     }
 
     public void restoreFromString(String s) {
 
         options.clear();
-        String[] values = s.split("\\|");
-        if(values.length > 0) {
-            name = values[0];
+        if (s == null) {
+            return;
         }
-        if(values.length > 1) {
-            path = values[1];
+
+        List<String> values = splitTokens(s);
+        if (!values.isEmpty()) {
+            name = values.get(0);
         }
-        for(int i=2;i< values.length;i+=2) {
-            if(i+1 < values.length) {
-                EngineOption option = new EngineOption();
-                String uciOptionString = values[i];
-                option.parseUciOptionString(uciOptionString);
-                if(option.type == EngineOption.EN_OPT_TYPE_CHECK ||
-                        option.type == EngineOption.EN_OPT_TYPE_BUTTON) {
-                    if(values[i+1].equals("true")) {
-                        option.checkStatusValue = true;
-                    } else {
-                        option.checkStatusValue = false;
-                    }
+        if (values.size() > 1) {
+            path = values.get(1);
+        }
+
+        for (int i = 2; i + 1 < values.size(); i += 2) {
+            EngineOption option = new EngineOption();
+            String uciOptionString = values.get(i);
+            String optionValue = values.get(i + 1);
+            option.parseUciOptionString(uciOptionString);
+
+            if (option.type == EngineOption.EN_OPT_TYPE_CHECK
+                    || option.type == EngineOption.EN_OPT_TYPE_BUTTON) {
+                option.checkStatusValue = BOOL_TRUE.equals(optionValue);
+            } else if (option.type == EngineOption.EN_OPT_TYPE_SPIN) {
+                try {
+                    option.spinValue = Integer.parseInt(optionValue);
+                } catch (NumberFormatException e) {
+                    option.spinValue = option.spinDefault;
                 }
-                if(option.type == EngineOption.EN_OPT_TYPE_SPIN) {
-                    option.spinValue = Integer.parseInt(values[i+1]);
-                }
-                if(option.type == EngineOption.EN_OPT_TYPE_STRING) {
-                    option.stringValue = values[i+1];
-                }
-                if(option.type == EngineOption.EN_OPT_TYPE_COMBO) {
-                    option.comboValue = values[i+1];
-                }
-                addEngineOption(option);
+            } else if (option.type == EngineOption.EN_OPT_TYPE_STRING) {
+                option.stringValue = optionValue;
+            } else if (option.type == EngineOption.EN_OPT_TYPE_COMBO) {
+                option.comboValue = optionValue;
             }
+
+            addEngineOption(option);
         }
     }
 

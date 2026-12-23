@@ -186,6 +186,67 @@ public final class TestGuiAndEngineRegressions {
         copy.setMultiPV(4);
         assertEquals(1, restored.getMultiPV(), "Engine.makeCopy must not share option instances");
 
+        // 6b. Regression H05 (T50): escaped delimiters, trailing empty string option, legacy & corrupt spin
+        Engine specialEng = new Engine();
+        specialEng.setName("Fast|Fish\\v2\\");
+        specialEng.setPath("C:\\Engines\\Fast|Fish\\sf.exe");
+
+        EngineOption specialSpin = new EngineOption();
+        specialSpin.parseUciOptionString("option name Hash type spin default 16 min 1 max 4096");
+        specialSpin.spinValue = 128;
+        specialEng.addEngineOption(specialSpin);
+
+        EngineOption evalFile = new EngineOption();
+        evalFile.parseUciOptionString("option name EvalFile type string default nn.nnue");
+        evalFile.stringValue = "C:\\nets\\a|b\\net.nnue";
+        specialEng.addEngineOption(evalFile);
+
+        EngineOption specialCombo = new EngineOption();
+        specialCombo.parseUciOptionString("option name Mode type combo default Normal var Normal");
+        specialCombo.comboValue = "A|B\\C";
+        specialEng.addEngineOption(specialCombo);
+
+        EngineOption trailingEmptyStr = new EngineOption();
+        trailingEmptyStr.parseUciOptionString("option name SyzygyPath type string default <empty>");
+        trailingEmptyStr.stringValue = "";
+        specialEng.addEngineOption(trailingEmptyStr);
+
+        Engine restoredSpecial = new Engine();
+        restoredSpecial.restoreFromString(specialEng.writeToString());
+        assertEquals("Fast|Fish\\v2\\", restoredSpecial.getName(), "Escaped name round-trip");
+        assertEquals("C:\\Engines\\Fast|Fish\\sf.exe", restoredSpecial.getPath(), "Escaped path round-trip");
+        assertEquals(4, restoredSpecial.options.size(), "Trailing empty option must be preserved");
+        assertEquals(128, restoredSpecial.options.get(0).spinValue, "Spin value after escaped tokens");
+        assertEquals("C:\\nets\\a|b\\net.nnue", restoredSpecial.options.get(1).stringValue,
+                "Escaped string option value round-trip");
+        assertEquals("A|B\\C", restoredSpecial.options.get(2).comboValue,
+                "Escaped combo option value round-trip");
+        assertEquals("SyzygyPath", restoredSpecial.options.get(3).name, "Trailing option name preserved");
+        assertEquals("", restoredSpecial.options.get(3).stringValue, "Trailing empty string option preserved");
+        assertTrue(restoredSpecial.options.get(3).isNotDefault(), "Empty SyzygyPath differs from <empty>");
+
+        // Legacy unescaped string with Windows backslashes remains backward-compatible
+        Engine legacyRestored = new Engine();
+        legacyRestored.restoreFromString(
+                "LegacyFish|C:\\Engines\\sf.exe|option name Hash type spin default 16 min 1 max 4096|64"
+                        + "|option name SyzygyPath type string default <empty>|C:\\tb\\345");
+        assertEquals("LegacyFish", legacyRestored.getName(), "Legacy engine name");
+        assertEquals("C:\\Engines\\sf.exe", legacyRestored.getPath(), "Legacy Windows path preserved");
+        assertEquals(2, legacyRestored.options.size(), "Legacy options count");
+        assertEquals(64, legacyRestored.options.get(0).spinValue, "Legacy spin value");
+        assertEquals("C:\\tb\\345", legacyRestored.options.get(1).stringValue, "Legacy Windows option path");
+
+        // Corrupt or empty spin tokens fall back to spinDefault without throwing
+        Engine corruptRestored = new Engine();
+        corruptRestored.restoreFromString(
+                "CorruptEng|/bin/eng|option name Hash type spin default 32 min 1 max 4096|not_a_number"
+                        + "|option name Threads type spin default 4 min 1 max 64|");
+        assertEquals(2, corruptRestored.options.size(), "Corrupt spin options still parsed");
+        assertEquals(32, corruptRestored.options.get(0).spinValue,
+                "Non-numeric spin token falls back to spinDefault");
+        assertEquals(4, corruptRestored.options.get(1).spinValue,
+                "Trailing empty spin token falls back to spinDefault");
+
         // 7. BotEngines: 10 bots, all options non-default (commit 771b751), portraits exist & decode
         ArrayList<BotEngine> bots = BotEngines.createEngines("dummy_sf5");
         assertEquals(10, bots.size(), "Expected 10 bots");
