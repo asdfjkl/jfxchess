@@ -37,6 +37,9 @@ import org.asdfjkl.jfxchess.gui.FileChooserFactory;
 import org.asdfjkl.jfxchess.gui.GameSession;
 import org.asdfjkl.jfxchess.gui.HighDPIHelper;
 import org.asdfjkl.jfxchess.gui.Model_JFXChess;
+import org.asdfjkl.jfxchess.gui.PgnDocument;
+import org.asdfjkl.jfxchess.gui.PgnDocumentEvent;
+import org.asdfjkl.jfxchess.gui.PgnGameId;
 import org.asdfjkl.jfxchess.gui.PgnSourceReference;
 import org.asdfjkl.jfxchess.gui.SidebarState;
 import org.asdfjkl.jfxchess.gui.TabCloseSide;
@@ -1984,7 +1987,153 @@ public class TestCases {
             throw new RuntimeException("Clearing modified status failed");
         }
 
+        // Regression tests for PgnDocument atomic write, streaming replace, empty replacement, and rollback.
+        Path tempDir = null;
+        try {
+            tempDir = Files.createTempDirectory("jfxchess-pgndoc-t18-");
+            Path pgnFile = tempDir.resolve("games.pgn");
+            PgnDocument doc = new PgnDocument(pgnFile, new PgnReader());
+            ArrayList<PgnDocumentEvent> events = new ArrayList<>();
+            doc.addListener(events::add);
+
+            // 1. Atomic writeSingleGame: create then overwrite with zero leftover temp files.
+            Game gameA = makeSyncTestGame("Atomic 1", "Alice", "Bob", "1-0", "e2e4");
+            PgnGameId idA = doc.writeSingleGame(gameA);
+            if (idA == null || doc.getEntries().size() != 1 || doc.getRevision() != 1) {
+                throw new AssertionError("writeSingleGame initial write failed");
+            }
+            if (!"Alice".equals(doc.loadGame(idA).getHeader("White"))) {
+                throw new AssertionError("writeSingleGame initial content mismatch");
+            }
+            assertNoTempFilesInDir(tempDir);
+
+            Game gameB = makeSyncTestGame("Atomic 2", "Carol", "Dave", "0-1", "d2d4");
+            PgnGameId idB = doc.writeSingleGame(gameB);
+            if (idB == null || doc.getEntries().size() != 1 || doc.getRevision() != 2) {
+                throw new AssertionError("writeSingleGame overwrite failed");
+            }
+            if (!"Carol".equals(doc.loadGame(idB).getHeader("White"))) {
+                throw new AssertionError("writeSingleGame overwrite content mismatch");
+            }
+            assertNoTempFilesInDir(tempDir);
+
+            // 2. Streaming replaceRange on middle game preserves prefix, suffix, and all IDs.
+            Game gameC = makeSyncTestGame("Game C", "Eve", "Frank", "1/2-1/2", "c2c4");
+            Game gameD = makeSyncTestGame("Game D", "Grace", "Heidi", "1-0", "g1f3");
+            PgnGameId idC = doc.appendGame(gameC);
+            PgnGameId idD = doc.appendGame(gameD);
+            if (!doc.getGameIds().equals(List.of(idB, idC, idD))) {
+                throw new AssertionError("Unexpected game IDs before replace: " + doc.getGameIds());
+            }
+
+            Game gameCUpdated = makeSyncTestGame("Game C Updated", "Eve2", "Frank2", "1-0", "b1c3");
+            doc.replaceGame(idC, new PgnPrinter().printGame(gameCUpdated));
+            if (!doc.getGameIds().equals(List.of(idB, idC, idD))) {
+                throw new AssertionError("Middle replace changed game IDs: " + doc.getGameIds());
+            }
+            if (!"Carol".equals(doc.loadGame(idB).getHeader("White"))
+                    || !"Eve2".equals(doc.loadGame(idC).getHeader("White"))
+                    || !"Grace".equals(doc.loadGame(idD).getHeader("White"))) {
+                throw new AssertionError("Streaming replaceRange corrupted neighbor or target games");
+            }
+            assertNoTempFilesInDir(tempDir);
+
+            // 3. Empty replacements: first game, last game, and sole remaining game.
+            doc.replaceGame(idB, "");
+            if (!doc.getGameIds().equals(List.of(idC, idD))) {
+                throw new AssertionError("Empty replacement of first game stole or lost IDs: " + doc.getGameIds());
+            }
+            if (!"Eve2".equals(doc.loadGame(idC).getHeader("White"))
+                    || !"Grace".equals(doc.loadGame(idD).getHeader("White"))) {
+                throw new AssertionError("Surviving games corrupted after empty replacement of first game");
+            }
+
+            doc.replaceGame(idD, "");
+            if (!doc.getGameIds().equals(List.of(idC))) {
+                throw new AssertionError("Empty replacement of last game failed: " + doc.getGameIds());
+            }
+            if (!"Eve2".equals(doc.loadGame(idC).getHeader("White"))) {
+                throw new AssertionError("Surviving game corrupted after empty replacement of last game");
+            }
+
+            doc.replaceGame(idC, "");
+            if (!doc.getEntries().isEmpty()) {
+                throw new AssertionError("Empty replacement of sole game should yield empty entries");
+            }
+
+            // 4. Rebuild rollback: preserve prior entries, IDs, revision, and events on unreadable file errors.
+            PgnGameId keep1 = doc.writeSingleGame(gameA);
+            PgnGameId keep2 = doc.appendGame(gameB);
+            List<PgnGameId> expectedIds = List.of(keep1, keep2);
+            long expectedRevision = doc.getRevision();
+            int expectedEventCount = events.size();
+
+            // 4a. Missing file error
+            Files.delete(pgnFile);
+            boolean missingThrew = false;
+            try {
+                doc.reload();
+            } catch (IOException expected) {
+                missingThrew = true;
+            }
+            if (!missingThrew) {
+                throw new AssertionError("reload() must propagate IOException for missing file");
+            }
+            if (!doc.getGameIds().equals(expectedIds)
+                    || doc.getEntries().size() != 2
+                    || doc.getRevision() != expectedRevision
+                    || events.size() != expectedEventCount) {
+                throw new AssertionError("rebuild() wiped or altered state after missing-file IOException");
+            }
+
+            // 4b. Unreadable path error (directory in place of file)
+            Files.createDirectory(pgnFile);
+            boolean unreadableThrew = false;
+            try {
+                doc.reload();
+            } catch (IOException expected) {
+                unreadableThrew = true;
+            }
+            if (!unreadableThrew) {
+                throw new AssertionError("reload() must propagate IOException for unreadable directory path");
+            }
+            if (!doc.getGameIds().equals(expectedIds)
+                    || doc.getEntries().size() != 2
+                    || doc.getRevision() != expectedRevision
+                    || events.size() != expectedEventCount) {
+                throw new AssertionError("rebuild() wiped or altered state after unreadable-path IOException");
+            }
+        } catch (IOException e) {
+            throw new RuntimeException("PgnDocument hardening test failed unexpectedly", e);
+        } finally {
+            if (tempDir != null) {
+                deleteDirectoryQuietly(tempDir);
+            }
+        }
+
         System.out.println("testing pgn document session synchronization ... pass");
+    }
+
+    private void assertNoTempFilesInDir(Path dir) throws IOException {
+        try (var stream = Files.list(dir)) {
+            List<Path> leftovers = stream
+                    .filter(p -> p.getFileName().toString().endsWith(".tmp"))
+                    .toList();
+            if (!leftovers.isEmpty()) {
+                throw new AssertionError("Leftover temp files found: " + leftovers);
+            }
+        }
+    }
+
+    private void deleteDirectoryQuietly(Path dir) {
+        try (var stream = Files.walk(dir)) {
+            List<Path> paths = stream.sorted((a, b) -> b.compareTo(a)).toList();
+            for (Path p : paths) {
+                Files.deleteIfExists(p);
+            }
+        } catch (IOException ignored) {
+            // Best-effort cleanup of test temp dir.
+        }
     }
 
     public void databaseLifecycleAndPersistenceTest() {

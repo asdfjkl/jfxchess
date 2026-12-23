@@ -1,5 +1,5 @@
 /* JFXChess - A Chess Graphical User Interface
- * Copyright (C) 2026 Dominik Klein
+ * Copyright (C) 2020-2026 Dominik Klein
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -19,15 +19,15 @@
 package org.asdfjkl.jfxchess.gui;
 
 import org.asdfjkl.jfxchess.lib.Game;
-import org.asdfjkl.jfxchess.lib.GameInfo;
 import org.asdfjkl.jfxchess.lib.PgnByteLexer;
-import org.asdfjkl.jfxchess.lib.PgnChessDatabase;
 import org.asdfjkl.jfxchess.lib.PgnGameInfo;
 import org.asdfjkl.jfxchess.lib.PgnPrinter;
 import org.asdfjkl.jfxchess.lib.PgnReader;
 import org.asdfjkl.jfxchess.lib.ProgressListener;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -44,6 +44,10 @@ import java.util.Map;
 import java.util.Objects;
 
 public class PgnDocument {
+
+    private static final String TEMP_FILE_PREFIX = "jfxchess-pgn-";
+    private static final String TEMP_FILE_SUFFIX = ".tmp";
+    private static final int PROGRESS_BATCH_SIZE = 10000;
 
     private final Path path;
     private final PgnReader reader;
@@ -94,11 +98,11 @@ public class PgnDocument {
         return getGameIds().indexOf(gameId);
     }
 
-    public void reload() {
+    public void reload() throws IOException {
         reload(null);
     }
 
-    public void reload(ProgressListener progressListener) {
+    public void reload(ProgressListener progressListener) throws IOException {
         rebuild(PgnDocumentEvent.Type.DOCUMENT_RELOADED, null, null, progressListener);
     }
 
@@ -124,11 +128,18 @@ public class PgnDocument {
         return getGameIdAt(entries.size() - 1);
     }
 
+    // Write to a sibling temp file and move into place to avoid partial-write corruption.
     public PgnGameId writeSingleGame(Game game) throws IOException {
         Objects.requireNonNull(game, "game");
-        Files.writeString(path, new PgnPrinter().printGame(game) + "\n",
-                StandardCharsets.UTF_8, StandardOpenOption.CREATE,
-                StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+        String content = new PgnPrinter().printGame(game) + "\n";
+        Path temporaryPath = createTempFile();
+        try {
+            Files.writeString(temporaryPath, content, StandardCharsets.UTF_8,
+                    StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+            moveReplacement(temporaryPath);
+        } finally {
+            Files.deleteIfExists(temporaryPath);
+        }
         rebuild(PgnDocumentEvent.Type.DOCUMENT_RELOADED, null, null, null);
         if (entries.size() != 1) {
             throw new IOException("saved game could not be found while rescanning " + path);
@@ -182,26 +193,58 @@ public class PgnDocument {
         return index;
     }
 
+    // Stream prefix, replacement bytes, and suffix via FileChannel with pure long offsets.
     private void replaceRange(long startOffset, long endOffset, String replacement)
             throws IOException {
         long fileSize = Files.size(path);
         if (startOffset < 0 || endOffset < startOffset || endOffset > fileSize) {
             throw new IllegalArgumentException("invalid PGN game range");
         }
-        Path parent = path.getParent();
-        Path temporaryPath = Files.createTempFile(parent == null ? Path.of(".") : parent,
-                "jfxchess-pgn-", ".tmp");
+        Path temporaryPath = createTempFile();
         try {
-            byte[] content = Files.readAllBytes(path);
-            try (var output = Files.newOutputStream(temporaryPath,
-                    StandardOpenOption.TRUNCATE_EXISTING)) {
-                output.write(content, 0, (int) startOffset);
-                output.write(replacement.getBytes(StandardCharsets.UTF_8));
-                output.write(content, (int) endOffset, content.length - (int) endOffset);
+            byte[] replacementBytes = replacement.getBytes(StandardCharsets.UTF_8);
+            try (FileChannel source = FileChannel.open(path, StandardOpenOption.READ);
+                 FileChannel target = FileChannel.open(temporaryPath,
+                         StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
+                long sourceSize = source.size();
+                if (endOffset > sourceSize) {
+                    throw new IOException("PGN file shrank before streaming range");
+                }
+                copyRange(source, target, 0L, startOffset);
+                writeBuffer(target, ByteBuffer.wrap(replacementBytes));
+                copyRange(source, target, endOffset, sourceSize - endOffset);
             }
             moveReplacement(temporaryPath);
         } finally {
             Files.deleteIfExists(temporaryPath);
+        }
+    }
+
+    private Path createTempFile() throws IOException {
+        Path parent = path.getParent();
+        Path tempDir = parent == null ? Path.of(".") : parent;
+        return Files.createTempFile(tempDir, TEMP_FILE_PREFIX, TEMP_FILE_SUFFIX);
+    }
+
+    private void copyRange(FileChannel source,
+                           FileChannel target,
+                           long startOffset,
+                           long length) throws IOException {
+        long position = startOffset;
+        long remaining = length;
+        while (remaining > 0) {
+            long transferred = source.transferTo(position, remaining, target);
+            if (transferred <= 0) {
+                throw new IOException("unexpected EOF while streaming " + path);
+            }
+            position += transferred;
+            remaining -= transferred;
+        }
+    }
+
+    private void writeBuffer(FileChannel target, ByteBuffer buffer) throws IOException {
+        while (buffer.hasRemaining()) {
+            target.write(buffer);
         }
     }
 
@@ -216,27 +259,15 @@ public class PgnDocument {
         }
     }
 
+    // Scan into local maps and swap into fields only after scanning succeeds.
     private void rebuild(PgnDocumentEvent.Type type,
                          PgnGameId forcedAffectedId,
                          List<PgnGameId> knownUnchangedIds,
-                         ProgressListener progressListener) {
-        ArrayList<PgnGameInfo> scannedEntries = new ArrayList<>();
-        try {
-            PgnChessDatabase db = new PgnChessDatabase();
-            db.open(path.toString());
-            db.scanGames(progressListener);
-            for (GameInfo info : db.getIndex()) {
-                if (info instanceof PgnGameInfo pgnInfo) {
-                    scannedEntries.add(pgnInfo);
-                }
-            }
-        } catch (IOException e) {
-            e.printStackTrace();
-        }
-        int forcedIndex = type == PgnDocumentEvent.Type.GAME_REPLACED
-                ? indexOf(forcedAffectedId)
-                : -1;
-        ArrayList<String> scannedFingerprints = new ArrayList<>();
+                         ProgressListener progressListener) throws IOException {
+        ArrayList<PgnGameInfo> scannedEntries = scanEntries(progressListener);
+        int forcedIndex = resolveForcedIndex(type, forcedAffectedId, scannedEntries.size());
+
+        ArrayList<String> scannedFingerprints = new ArrayList<>(scannedEntries.size());
         for (PgnGameInfo entry : scannedEntries) {
             scannedFingerprints.add(fingerprint(entry));
         }
@@ -277,6 +308,128 @@ public class PgnDocument {
         fingerprints.putAll(rebuiltFingerprints);
         revision++;
         publish(new PgnDocumentEvent(type, this, revision, affectedIds));
+    }
+
+    private int resolveForcedIndex(PgnDocumentEvent.Type type,
+                                   PgnGameId forcedAffectedId,
+                                   int scannedCount) {
+        if (type != PgnDocumentEvent.Type.GAME_REPLACED || forcedAffectedId == null) {
+            return -1;
+        }
+        if (scannedCount < entries.size()) {
+            return -1;
+        }
+        int index = indexOf(forcedAffectedId);
+        if (index < 0 || index >= scannedCount) {
+            return -1;
+        }
+        return index;
+    }
+
+    // Scan game headers and byte offsets without modifying document state on I/O failure.
+    private ArrayList<PgnGameInfo> scanEntries(ProgressListener progressListener)
+            throws IOException {
+        ArrayList<PgnGameInfo> scannedEntries = new ArrayList<>();
+        long fileSize = Files.size(path);
+        long gamesRead = 0;
+
+        try (PgnByteLexer lexer = new PgnByteLexer(path.toFile())) {
+            int token;
+            PgnGameInfo current = null;
+
+            while ((token = lexer.nextToken()) != PgnByteLexer.TOKEN_EOF) {
+                if (progressListener != null && progressListener.isCancelled()) {
+                    break;
+                }
+
+                if (token == PgnByteLexer.TOKEN_TAG) {
+                    if (current == null) {
+                        current = new PgnGameInfo();
+                        current.setOffset(lexer.getTagStartOffset());
+                    }
+                    applyTag(current, lexer.getTagName(), lexer.getTagValue());
+                    continue;
+                }
+
+                if (current != null) {
+                    gamesRead++;
+                    if (gamesRead > PROGRESS_BATCH_SIZE) {
+                        reportProgress(progressListener, current.getOffset(), fileSize);
+                        gamesRead = 0;
+                    }
+                    if (current.isValid()) {
+                        scannedEntries.add(current);
+                    }
+                    current = null;
+                }
+
+                int nextToken = lexer.skipToNextTag();
+                if (nextToken == PgnByteLexer.TOKEN_TAG) {
+                    lexer.pushBackToken();
+                }
+            }
+
+            if (current != null && current.isValid()) {
+                scannedEntries.add(current);
+            }
+        }
+        return scannedEntries;
+    }
+
+    private void applyTag(PgnGameInfo entry, String tag, String value) {
+        switch (tag) {
+            case "Event" -> {
+                entry.setEvent(value);
+                entry.markValid();
+            }
+            case "Site" -> {
+                entry.setSite(value);
+                entry.markValid();
+            }
+            case "Round" -> {
+                entry.setRound(value);
+                entry.markValid();
+            }
+            case "White" -> {
+                entry.setWhite(value);
+                entry.markValid();
+            }
+            case "Black" -> {
+                entry.setBlack(value);
+                entry.markValid();
+            }
+            case "Result" -> {
+                entry.setResult(value);
+                entry.markValid();
+            }
+            case "Date" -> {
+                entry.setDate(value);
+                entry.markValid();
+            }
+            case "ECO" -> {
+                entry.setEco(value);
+                entry.markValid();
+            }
+            case "WhiteElo" -> {
+                entry.setWhiteElo(value);
+                entry.markValid();
+            }
+            case "BlackElo" -> {
+                entry.setBlackElo(value);
+                entry.markValid();
+            }
+            default -> {
+                // Ignore non-indexed PGN tags during header scan.
+            }
+        }
+    }
+
+    private void reportProgress(ProgressListener listener, long offset, long fileSize) {
+        if (listener == null || fileSize <= 0) {
+            return;
+        }
+        int percent = (int) ((offset * 100L) / fileSize);
+        listener.onProgress(percent);
     }
 
     private List<PgnGameId> determineAffectedIds(Map<PgnGameId, PgnGameInfo> rebuiltEntries,
