@@ -24,12 +24,18 @@ import org.asdfjkl.jfxchess.lib.GameInfo;
 
 import javax.swing.*;
 import java.io.IOException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class ChessSaveGameWorker extends SwingWorker<GameInfo, Integer> {
+
+    private static final int PROGRESS_START = 50;
+    private static final int PROGRESS_COMPLETE = 100;
 
     private final ChessDatabase database;
     private final Game game;
     private final ChessSaveListener listener;
+    private final AtomicBoolean delivered = new AtomicBoolean(false);
+    private volatile GameInfo savedInfo;
 
     public ChessSaveGameWorker(ChessDatabase database, Game game, ChessSaveListener listener) {
         this.database = database;
@@ -42,9 +48,18 @@ public class ChessSaveGameWorker extends SwingWorker<GameInfo, Integer> {
         if (database == null) {
             throw new IOException("No chess database is open");
         }
-        setProgress(50);
+        if (isCancelled()) {
+            return null;
+        }
+        setProgress(PROGRESS_START);
         GameInfo info = database.appendGame(game);
-        setProgress(100);
+        savedInfo = info;
+
+        // Cancel during appendGame() fired done() early; redeliver committed info.
+        if (isCancelled()) {
+            SwingUtilities.invokeLater(this::finishOnEdt);
+        }
+        setProgress(PROGRESS_COMPLETE);
         return info;
     }
 
@@ -55,17 +70,25 @@ public class ChessSaveGameWorker extends SwingWorker<GameInfo, Integer> {
     }
 
     private void finishOnEdt() {
+        if (listener == null) {
+            return;
+        }
+        // Deliver committed GameInfo even if cancel arrived after appendGame() wrote to disk.
+        GameInfo committed = savedInfo;
+        if (committed != null) {
+            if (delivered.compareAndSet(false, true)) {
+                listener.onSaveFinished(committed, null);
+            }
+            return;
+        }
+        if (isCancelled() || !delivered.compareAndSet(false, true)) {
+            return;
+        }
         try {
-            if (!isCancelled()) {
-                GameInfo info = get();
-                if (listener != null) {
-                    listener.onSaveFinished(info, null);
-                }
-            }
+            GameInfo info = get();
+            listener.onSaveFinished(info, null);
         } catch (Exception e) {
-            if (listener != null) {
-                listener.onSaveFinished(null, e);
-            }
+            listener.onSaveFinished(null, e);
         }
     }
 }
