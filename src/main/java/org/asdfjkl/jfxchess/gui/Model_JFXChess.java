@@ -724,8 +724,17 @@ private boolean shortcutsEnabled = true;
 
     public void setActiveDatabase(ChessDatabase activeDatabase) {
         ChessDatabase oldDatabase = this.activeDatabase;
+        boolean replacing = (oldDatabase != null && oldDatabase != activeDatabase);
+        if (replacing) {
+            detachSessionsForDb(oldDatabase);
+        }
+
         this.activeDatabase = activeDatabase;
         pcs.firePropertyChange("activeDatabaseChanged", oldDatabase, activeDatabase);
+
+        if (replacing) {
+            closeReplacedDb(oldDatabase);
+        }
 
         if (activeDatabase != null && activeDatabase.isOpen()) {
             setDbSidebarState(SidebarState.EXPANDED);
@@ -780,12 +789,67 @@ private boolean shortcutsEnabled = true;
     }
 
     public void closeActiveDatabase() throws java.io.IOException {
-        if (activeDatabase != null) {
-            ChessDatabase db = activeDatabase;
-            db.close();
-            detachAllSessions();
-            setActiveDatabase(null);
+        if (activeDatabase == null) {
+            return;
         }
+
+        ChessDatabase db = activeDatabase;
+        if (workspace != null && db.getPath() != null && isCachedInWorkspace(db)) {
+            workspace.closeAndRemoveDatabase(db.getPath());
+        }
+        if (db.isOpen()) {
+            db.close();
+        }
+        detachAllSessions();
+        setActiveDatabase(null);
+    }
+
+    // Detach only sessions pointing at the replaced database so unrelated tabs stay intact.
+    private void detachSessionsForDb(ChessDatabase db) {
+        if (workspace == null || db == null || db.getPath() == null) {
+            return;
+        }
+
+        Path targetPath = db.getPath().toAbsolutePath().normalize();
+        for (GameSession session : workspace.getSessions()) {
+            PgnSourceReference ref = session.getPgnSourceReference();
+            if (ref == null || ref.getDocumentPath() == null) {
+                continue;
+            }
+            Path sessionPath = ref.getDocumentPath().toAbsolutePath().normalize();
+            if (targetPath.equals(sessionPath)) {
+                session.setPgnSourceReference(null);
+            }
+        }
+    }
+
+    // Close and evict replaced database so FileChannels never leak on Windows.
+    private void closeReplacedDb(ChessDatabase db) {
+        if (db == null) {
+            return;
+        }
+
+        if (workspace != null && db.getPath() != null && isCachedInWorkspace(db)) {
+            workspace.closeAndRemoveDatabase(db.getPath());
+        }
+        if (db.isOpen()) {
+            try {
+                db.close();
+            } catch (java.io.IOException ignored) {
+            }
+        }
+    }
+
+    private boolean isCachedInWorkspace(ChessDatabase db) {
+        if (workspace == null || db == null) {
+            return false;
+        }
+        for (ChessDatabase cached : workspace.getDatabases()) {
+            if (cached == db) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean databaseModifiedWarning = false;
@@ -1233,11 +1297,7 @@ private boolean shortcutsEnabled = true;
 
             if (worker.isCancelled() || getActiveDatabase() == null) {
                 if (worker.isCancelled()) {
-                    try {
-                        db.close();
-                    } catch (Exception e) {
-                        e.printStackTrace();
-                    }
+                    workspace.closeAndRemoveDatabase(db.getPath());
                     setActiveDatabase(null);
                 }
                 detachAllSessions();

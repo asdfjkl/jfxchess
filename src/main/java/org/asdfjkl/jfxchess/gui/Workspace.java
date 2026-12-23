@@ -1,5 +1,5 @@
 /* JFXChess - A Chess Graphical User Interface
- * Copyright (C) 2026 Dominik Klein
+ * Copyright (C) 2020-2026 Dominik Klein
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -165,6 +165,11 @@ public class Workspace {
     public ChessDatabase getOrCreateDatabase(Path path) {
         Path canonicalPath = normalizeDatabasePath(path);
         ChessDatabase database = databases.get(canonicalPath);
+        if (database != null && !database.isOpen()) {
+            // Evict closed cached instance so reopening creates a live handle.
+            databases.remove(canonicalPath);
+            database = null;
+        }
         if (database == null) {
             try {
                 if (Files.exists(canonicalPath)) {
