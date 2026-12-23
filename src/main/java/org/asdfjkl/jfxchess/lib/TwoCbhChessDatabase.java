@@ -55,6 +55,8 @@ public class TwoCbhChessDatabase implements ChessDatabase {
     static final long TWO_CBA_NO_ANNOTATIONS = 0L;
     static final long TWO_CBG_MAGIC = 0x1122334455667788L;
     private static final int SCAN_BATCH_RECORDS = 2048;
+    private static final int CANCEL_POLL_STRIDE = 256;
+    private static final int PLAYER_PROGRESS_STRIDE = 4096;
 
     private Path basePath;
     private Path twoCbhPath;
@@ -377,7 +379,12 @@ public class TwoCbhChessDatabase implements ChessDatabase {
                     break;
                 }
 
+                boolean cancelled = false;
                 for (int i = 0; i < recordsRead; i++) {
+                    if (i > 0 && (i % CANCEL_POLL_STRIDE) == 0 && listener != null && listener.isCancelled()) {
+                        cancelled = true;
+                        break;
+                    }
                     int off = i * TWO_CBH_RECORD_SIZE;
                     long flags = CbCommon.readI64LE(buf, off);
                     // Skip guiding texts (0x02), deleted records (0x80), and non-game records (!(flags & 0x01))
@@ -418,6 +425,10 @@ public class TwoCbhChessDatabase implements ChessDatabase {
                                 ecoRaw
                         ));
                     }
+                }
+
+                if (cancelled) {
+                    break;
                 }
 
                 rawIndex += recordsRead;
@@ -2192,13 +2203,11 @@ public class TwoCbhChessDatabase implements ChessDatabase {
         int[] lastDates = new int[playerCount];
 
         for (int i = 0; i < total; i++) {
-            if ((i % 4096) == 0) {
-                if (listener != null && listener.isCancelled()) {
-                    return new PlayerDirectory(revision, List.of());
-                }
-                if (listener != null) {
-                    listener.onProgress((int) (((long) i * 20L) / total));
-                }
+            if ((i % CANCEL_POLL_STRIDE) == 0 && listener != null && listener.isCancelled()) {
+                return new PlayerDirectory(revision, List.of());
+            }
+            if ((i % PLAYER_PROGRESS_STRIDE) == 0 && listener != null) {
+                listener.onProgress((int) (((long) i * 20L) / total));
             }
             TwoCbhGameInfo g = entries.get(i);
             int date = CbCommon.toScidPackedDate(g.getPackedDate());
@@ -2230,6 +2239,9 @@ public class TwoCbhChessDatabase implements ChessDatabase {
         ArrayList<PlayerSummary> rows = new ArrayList<>();
         int limit = Math.min(playerCount, names.length);
         for (int id = 0; id < limit; id++) {
+            if ((id % CANCEL_POLL_STRIDE) == 0 && listener != null && listener.isCancelled()) {
+                return new PlayerDirectory(revision, List.of());
+            }
             if (counts[id] <= 0 || PlayerDirectoryScanner.isBlankPlayer(names[id])) {
                 continue;
             }

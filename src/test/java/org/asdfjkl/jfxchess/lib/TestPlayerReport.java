@@ -20,12 +20,19 @@ package org.asdfjkl.jfxchess.lib;
 
 import com.formdev.flatlaf.FlatDarkLaf;
 import com.formdev.flatlaf.FlatLightLaf;
+import org.asdfjkl.jfxchess.gui.ChessReplaceGameWorker;
+import org.asdfjkl.jfxchess.gui.ChessSaveGameWorker;
+import org.asdfjkl.jfxchess.gui.ChessScanWorker;
+import org.asdfjkl.jfxchess.gui.ChessSearchWorker;
 import org.asdfjkl.jfxchess.gui.Controller_Pgn;
 import org.asdfjkl.jfxchess.gui.Controller_Report;
+import org.asdfjkl.jfxchess.gui.DialogProgress;
 import org.asdfjkl.jfxchess.gui.DialogSelectPlayer;
 import org.asdfjkl.jfxchess.gui.Frame_PlayerReport;
 import org.asdfjkl.jfxchess.gui.HighDPIHelper;
 import org.asdfjkl.jfxchess.gui.Model_JFXChess;
+import org.asdfjkl.jfxchess.gui.PlayerDirectoryWorker;
+import org.asdfjkl.jfxchess.gui.PlayerReportWorker;
 import org.asdfjkl.jfxchess.gui.ReportDocxExporter;
 import org.asdfjkl.jfxchess.gui.ReportPdfExporter;
 import org.asdfjkl.jfxchess.gui.View_Database;
@@ -44,6 +51,7 @@ import javax.swing.JMenuItem;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JPopupMenu;
+import javax.swing.JProgressBar;
 import javax.swing.JScrollPane;
 import javax.swing.JTable;
 import javax.swing.JTextField;
@@ -51,6 +59,7 @@ import javax.swing.KeyStroke;
 import javax.swing.LookAndFeel;
 import javax.swing.Scrollable;
 import javax.swing.SwingUtilities;
+import javax.swing.SwingWorker;
 import javax.swing.Timer;
 import javax.swing.UIManager;
 import javax.swing.WindowConstants;
@@ -65,6 +74,7 @@ import java.awt.Window;
 import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
 import java.awt.event.KeyEvent;
+import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -80,7 +90,11 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -126,6 +140,17 @@ public final class TestPlayerReport {
     private static final String ARABIC_SAMPLE = "\u0623\u0645\u064A\u0646";
     private static final String VALID_SURROGATE_PAIR = "\uD83D\uDE00";
 
+    private static final String CANCELLING_LABEL = "Cancelling...";
+    private static final int POLL_TEST_GAME_COUNT = 600;
+    private static final int MIN_CANCEL_POLLS = 2;
+    private static final long WORKER_WAIT_SEC = 5L;
+    private static final int HANG_GUARD_MS = 1500;
+
+    private enum CancelTrigger {
+        BUTTON,
+        WINDOW_CLOSE
+    }
+
     private enum PromptReply {
         YES,
         NO,
@@ -161,6 +186,7 @@ public final class TestPlayerReport {
         unsavedReportCloseGuardTest();
         reportScrollAndThemeTest();
         selectPlayerDebounceTest();
+        dialogProgressCancelTest();
     }
 
     public static void statsAndMathTest() {
@@ -1877,6 +1903,544 @@ public final class TestPlayerReport {
             } catch (Exception ignored) {
             }
         }
+    }
+
+    // Verify cooperative DialogProgress cancel keeps CBH/2CBH channels open, disposes before
+    // worker callbacks, never hangs on already-done workers, and DB loops poll cancel <= 256 games.
+    public static void dialogProgressCancelTest() {
+        System.out.println("Testing DialogProgress cancel(false), done()/DONE order, and DB cancel polling...");
+        Path tempDir = null;
+        try {
+            tempDir = Files.createTempDirectory("jfxchess_pr_progress_");
+            verifyCancelPollFrequency(tempDir);
+
+            if (GraphicsEnvironment.isHeadless()) {
+                System.out.println("  dialogProgressCancelTest GUI checks SKIPPED (headless environment).");
+                return;
+            }
+
+            Path cbhPath = tempDir.resolve("cancel_test.cbh");
+            Path twoCbhPath = tempDir.resolve("cancel_test.2cbh");
+            Path pgnPath = tempDir.resolve("done_order.pgn");
+
+            seedSampleDb(cbhPath, 16);
+            seedSampleDb(twoCbhPath, 16);
+            seedSampleDb(pgnPath, 4);
+
+            verifyCancelKeepsChannels(cbhPath, CancelTrigger.BUTTON);
+            verifyCancelKeepsChannels(twoCbhPath, CancelTrigger.WINDOW_CLOSE);
+            verifyDoneOrderAllWorkers(cbhPath, pgnPath);
+            verifyAlreadyDoneNoHang();
+
+            System.out.println("  dialogProgressCancelTest PASSED.");
+        } catch (Exception e) {
+            if (e instanceof RuntimeException re) {
+                throw re;
+            }
+            throw new RuntimeException(e);
+        } finally {
+            deleteDir(tempDir);
+        }
+    }
+
+    private static void seedSampleDb(Path dbPath, int gameCount) throws IOException {
+        PgnReader reader = new PgnReader();
+        ChessDatabase db = ChessDatabase.createDatabase(dbPath.toString());
+        try {
+            for (int i = 0; i < gameCount; i++) {
+                String pgn = "[Event \"CancelCup\"]\n[Site \"Vienna\"]\n[Date \"2025.05.01\"]\n"
+                        + "[Round \"" + (i + 1) + "\"]\n"
+                        + "[White \"Alpha, Player" + i + "\"]\n[Black \"Beta, Player" + i + "\"]\n"
+                        + "[Result \"1-0\"]\n[WhiteElo \"2300\"]\n[BlackElo \"2200\"]\n\n"
+                        + "1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 1-0\n";
+                db.appendGame(reader.readGame(pgn));
+            }
+        } finally {
+            db.close();
+        }
+    }
+
+    private static void verifyCancelKeepsChannels(Path dbPath, CancelTrigger trigger) throws Exception {
+        ChessDatabase db = ChessDatabase.openDatabase(dbPath.toString());
+        try {
+            db.scanGames();
+            List<GameInfo> index = db.getIndex();
+            assertTrue(!index.isEmpty(), "Seeded DB must contain games: " + dbPath.getFileName());
+            GameInfo firstGame = index.get(0);
+
+            CountDownLatch workerStarted = new CountDownLatch(1);
+            CountDownLatch dialogOpened = new CountDownLatch(1);
+            CountDownLatch allowWorkerExit = new CountDownLatch(1);
+            CountDownLatch workerFinished = new CountDownLatch(1);
+
+            AtomicBoolean workerSawInterrupt = new AtomicBoolean(false);
+            AtomicBoolean workerExited = new AtomicBoolean(false);
+            AtomicReference<Throwable> workerError = new AtomicReference<>();
+
+            SwingWorker<Void, Void> worker = new SwingWorker<>() {
+                @Override
+                protected Void doInBackground() {
+                    try {
+                        workerStarted.countDown();
+                        long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(WORKER_WAIT_SEC);
+                        while (!isCancelled() && System.currentTimeMillis() < deadline) {
+                            db.loadGame(firstGame);
+                            setProgress(40);
+                        }
+                        allowWorkerExit.await(WORKER_WAIT_SEC, TimeUnit.SECONDS);
+                        workerSawInterrupt.set(Thread.currentThread().isInterrupted());
+                        // Active FileChannel read after cancel must stay open (no ClosedByInterruptException).
+                        db.loadGame(firstGame);
+                    } catch (Throwable t) {
+                        workerError.set(t);
+                    } finally {
+                        workerExited.set(true);
+                        workerFinished.countDown();
+                    }
+                    return null;
+                }
+            };
+
+            AtomicBoolean disposedPrematurely = new AtomicBoolean(false);
+            AtomicBoolean cancelBtnEnabledAfter = new AtomicBoolean(true);
+            AtomicReference<String> progressTextAfter = new AtomicReference<>("");
+            AtomicBoolean workerExitedBeforeReturn = new AtomicBoolean(false);
+            DialogProgress[] dlgRef = new DialogProgress[1];
+
+            Thread cancelDriver = new Thread(() -> {
+                try {
+                    assertTrue(workerStarted.await(WORKER_WAIT_SEC, TimeUnit.SECONDS),
+                            "Worker must enter doInBackground before cancel");
+                    assertTrue(dialogOpened.await(WORKER_WAIT_SEC, TimeUnit.SECONDS),
+                            "DialogProgress must open before cancel");
+
+                    runOnEdt(() -> {
+                        DialogProgress dlg = dlgRef[0];
+                        JButton cancelBtn = findButtonByText(dlg, "Cancel");
+                        JProgressBar bar = findProgressBar(dlg);
+                        assertTrue(cancelBtn != null, "Cancel button must exist");
+                        assertTrue(bar != null, "Progress bar must exist");
+
+                        if (trigger == CancelTrigger.BUTTON) {
+                            cancelBtn.doClick();
+                        } else {
+                            dlg.dispatchEvent(new WindowEvent(dlg, WindowEvent.WINDOW_CLOSING));
+                        }
+
+                        disposedPrematurely.set(!dlg.isDisplayable() || !dlg.isVisible());
+                        cancelBtnEnabledAfter.set(cancelBtn.isEnabled());
+                        progressTextAfter.set(bar.getString());
+                    });
+                } catch (Throwable t) {
+                    workerError.compareAndSet(null, t);
+                } finally {
+                    allowWorkerExit.countDown();
+                }
+            }, "test-cancel-driver");
+            cancelDriver.setDaemon(true);
+            cancelDriver.start();
+
+            runOnEdt(() -> {
+                DialogProgress dlg = new DialogProgress((Window) null, worker, "Cancel Channel Test");
+                dlgRef[0] = dlg;
+                dlg.addWindowListener(new WindowAdapter() {
+                    @Override
+                    public void windowOpened(WindowEvent e) {
+                        dialogOpened.countDown();
+                    }
+                });
+                worker.execute();
+                dlg.setVisible(true);
+                workerExitedBeforeReturn.set(workerExited.get());
+            });
+
+            assertTrue(workerFinished.await(WORKER_WAIT_SEC, TimeUnit.SECONDS),
+                    "Cancelled worker must finish cleanly for " + dbPath.getFileName());
+            cancelDriver.join(TimeUnit.SECONDS.toMillis(WORKER_WAIT_SEC));
+
+            assertTrue(workerError.get() == null,
+                    "Worker must not fail on cancel (" + dbPath.getFileName() + "): " + workerError.get());
+            assertTrue(!disposedPrematurely.get(),
+                    "DialogProgress must wait for state=DONE instead of disposing on cancel (" + trigger + ")");
+            assertTrue(!cancelBtnEnabledAfter.get(),
+                    "Cancel button must be disabled while cancelling (" + trigger + ")");
+            assertEquals(CANCELLING_LABEL, progressTextAfter.get(),
+                    "Progress bar text must switch to Cancelling... (" + trigger + ")");
+            assertTrue(!workerSawInterrupt.get(),
+                    "Cooperative cancel(false) must not interrupt worker thread (" + trigger + ")");
+            assertTrue(workerExitedBeforeReturn.get(),
+                    "DialogProgress.setVisible(true) must stay blocked until worker exits (" + trigger + ")");
+
+            // Subsequent loadGame() and scanGames() prove shared CBH/2CBH FileChannels stayed open.
+            Game reloaded = db.loadGame(firstGame);
+            assertTrue(reloaded != null && reloaded.getRootNode().hasChild(),
+                    "loadGame() must succeed after worker cancellation on " + dbPath.getFileName());
+            assertEquals("Alpha, Player0", reloaded.getHeader("White"),
+                    "Loaded White header must match after cancellation on " + dbPath.getFileName());
+
+            db.scanGames();
+            assertEquals(index.size(), db.getIndex().size(),
+                    "scanGames() must still read full index after cancellation on " + dbPath.getFileName());
+        } finally {
+            db.close();
+        }
+    }
+
+    private static void verifyDoneOrderAllWorkers(Path cbhPath, Path pgnPath) throws Exception {
+        ChessDatabase cbhDb = ChessDatabase.openDatabase(cbhPath.toString());
+        ChessDatabase pgnDb = ChessDatabase.openDatabase(pgnPath.toString());
+        try {
+            cbhDb.scanGames();
+            pgnDb.scanGames();
+            PlayerSummary target = cbhDb.playerFromGame(cbhDb.getIndex().get(0), PlayerSide.WHITE);
+            SearchPattern pattern = new SearchPattern();
+            pattern.setSearchGameData(true);
+            pattern.setWhiteName("Alpha, Player0");
+
+            // 1. PlayerDirectoryWorker
+            verifyWorkerDoneOrder("PlayerDirectoryWorker", (opened, doneCb) ->
+                    new PlayerDirectoryWorker(cbhDb, null, dir -> doneCb.run()) {
+                        @Override
+                        protected PlayerDirectory doInBackground() {
+                            awaitLatch(opened);
+                            return super.doInBackground();
+                        }
+                    });
+
+            // 2. PlayerReportWorker
+            verifyWorkerDoneOrder("PlayerReportWorker", (opened, doneCb) ->
+                    new PlayerReportWorker(cbhDb, List.of(target), 20, null, report -> doneCb.run()) {
+                        @Override
+                        protected PlayerReport doInBackground() throws Exception {
+                            awaitLatch(opened);
+                            return super.doInBackground();
+                        }
+                    });
+
+            // 3. ChessScanWorker
+            verifyWorkerDoneOrder("ChessScanWorker", (opened, doneCb) ->
+                    new ChessScanWorker(cbhDb, list -> doneCb.run()) {
+                        @Override
+                        protected ArrayList<GameInfo> doInBackground() throws Exception {
+                            awaitLatch(opened);
+                            return super.doInBackground();
+                        }
+                    });
+
+            // 4. ChessSearchWorker
+            verifyWorkerDoneOrder("ChessSearchWorker", (opened, doneCb) ->
+                    new ChessSearchWorker(cbhDb, pattern, list -> doneCb.run()) {
+                        @Override
+                        protected ArrayList<GameInfo> doInBackground() throws Exception {
+                            awaitLatch(opened);
+                            return super.doInBackground();
+                        }
+                    });
+
+            // 5. ChessSaveGameWorker
+            Game extraGame = new PgnReader().readGame(
+                    "[Event \"SaveOrder\"]\n[Site \"Vienna\"]\n[Date \"2025.06.01\"]\n[Round \"1\"]\n"
+                            + "[White \"Gamma, Test\"]\n[Black \"Delta, Test\"]\n[Result \"1/2-1/2\"]\n\n"
+                            + "1. d4 d5 1/2-1/2\n");
+            verifyWorkerDoneOrder("ChessSaveGameWorker", (opened, doneCb) ->
+                    new ChessSaveGameWorker(pgnDb, extraGame, (info, err) -> {
+                        assertTrue(err == null && info != null, "Save worker must succeed");
+                        doneCb.run();
+                    }) {
+                        @Override
+                        protected GameInfo doInBackground() throws Exception {
+                            awaitLatch(opened);
+                            return super.doInBackground();
+                        }
+                    });
+
+            // 6. ChessReplaceGameWorker
+            GameInfo firstPgn = pgnDb.getIndex().get(0);
+            Game replacement = pgnDb.loadGame(firstPgn);
+            replacement.setHeader("Site", "Graz");
+            verifyWorkerDoneOrder("ChessReplaceGameWorker", (opened, doneCb) ->
+                    new ChessReplaceGameWorker(pgnDb, replacement, firstPgn, result -> {
+                        assertEquals("SUCCESS", result, "Replace worker must succeed");
+                        doneCb.run();
+                    }) {
+                        @Override
+                        protected String doInBackground() {
+                            awaitLatch(opened);
+                            return super.doInBackground();
+                        }
+                    });
+        } finally {
+            cbhDb.close();
+            pgnDb.close();
+        }
+    }
+
+    @FunctionalInterface
+    private interface WorkerFactory {
+        SwingWorker<?, ?> create(CountDownLatch dialogOpened, Runnable onCallback);
+    }
+
+    private static void verifyWorkerDoneOrder(String label, WorkerFactory factory) throws Exception {
+        CountDownLatch dialogOpened = new CountDownLatch(1);
+        CountDownLatch callbackLatch = new CountDownLatch(1);
+        AtomicBoolean dialogAliveInCallback = new AtomicBoolean(true);
+        DialogProgress[] dlgRef = new DialogProgress[1];
+
+        SwingWorker<?, ?> worker = factory.create(dialogOpened, () -> {
+            DialogProgress dlg = dlgRef[0];
+            dialogAliveInCallback.set(dlg != null && (dlg.isDisplayable() || dlg.isVisible()));
+            callbackLatch.countDown();
+        });
+
+        runOnEdt(() -> {
+            DialogProgress dlg = new DialogProgress((Window) null, worker, label);
+            dlgRef[0] = dlg;
+            dlg.addWindowListener(new WindowAdapter() {
+                @Override
+                public void windowOpened(WindowEvent e) {
+                    dialogOpened.countDown();
+                }
+            });
+            worker.execute();
+            dlg.setVisible(true);
+        });
+
+        assertTrue(callbackLatch.await(WORKER_WAIT_SEC, TimeUnit.SECONDS),
+                label + ": completion callback must run");
+        assertTrue(!dialogAliveInCallback.get(),
+                label + ": DialogProgress must be disposed BEFORE completion callback runs");
+    }
+
+    private static void verifyAlreadyDoneNoHang() throws Exception {
+        // Case A: worker already finished before DialogProgress construction.
+        SwingWorker<Void, Void> finishedBeforeCtor = new SwingWorker<>() {
+            @Override
+            protected Void doInBackground() {
+                return null;
+            }
+        };
+        finishedBeforeCtor.execute();
+        finishedBeforeCtor.get(WORKER_WAIT_SEC, TimeUnit.SECONDS);
+        flushEdt();
+
+        assertAlreadyDoneReturnsFast(finishedBeforeCtor, "already-done before bindWorker");
+
+        // Case B: DialogProgress constructed first, worker finishes before setVisible(true).
+        SwingWorker<Void, Void> finishedBeforeShow = new SwingWorker<>() {
+            @Override
+            protected Void doInBackground() {
+                return null;
+            }
+        };
+        DialogProgress[] dlgRef = new DialogProgress[1];
+        runOnEdt(() -> dlgRef[0] = new DialogProgress((Window) null, finishedBeforeShow, "Pre-show Done"));
+        finishedBeforeShow.execute();
+        finishedBeforeShow.get(WORKER_WAIT_SEC, TimeUnit.SECONDS);
+        flushEdt();
+
+        AtomicBoolean hung = new AtomicBoolean(false);
+        runOnEdt(() -> {
+            DialogProgress dlg = dlgRef[0];
+            Timer guard = new Timer(HANG_GUARD_MS, e -> {
+                hung.set(true);
+                dlg.dispose();
+            });
+            guard.setRepeats(false);
+            guard.start();
+            try {
+                dlg.setVisible(true);
+            } finally {
+                guard.stop();
+            }
+            assertTrue(!dlg.isDisplayable(), "Pre-show done dialog must be disposed");
+        });
+        assertTrue(!hung.get(), "DialogProgress.setVisible(true) hung when worker finished before show");
+    }
+
+    private static void assertAlreadyDoneReturnsFast(SwingWorker<?, ?> doneWorker, String label) throws Exception {
+        AtomicBoolean hung = new AtomicBoolean(false);
+        runOnEdt(() -> {
+            DialogProgress dlg = new DialogProgress((Window) null, doneWorker, label);
+            Timer guard = new Timer(HANG_GUARD_MS, e -> {
+                hung.set(true);
+                dlg.dispose();
+            });
+            guard.setRepeats(false);
+            guard.start();
+            try {
+                dlg.setVisible(true);
+            } finally {
+                guard.stop();
+            }
+            assertTrue(!dlg.isDisplayable(), label + ": dialog must be disposed");
+        });
+        assertTrue(!hung.get(), label + ": DialogProgress.setVisible(true) hung on already-done worker");
+    }
+
+    private static void verifyCancelPollFrequency(Path tempDir) throws IOException {
+        Path pgnPath = tempDir.resolve("poll_600.pgn");
+        StringBuilder sb = new StringBuilder(POLL_TEST_GAME_COUNT * 128);
+        for (int i = 0; i < POLL_TEST_GAME_COUNT; i++) {
+            sb.append("[Event \"PollCup\"]\n[Site \"Berlin\"]\n[Date \"2025.01.01\"]\n")
+                    .append("[Round \"").append(i + 1).append("\"]\n")
+                    .append("[White \"WhitePlayer_").append(i).append("\"]\n")
+                    .append("[Black \"BlackPlayer_").append(i).append("\"]\n")
+                    .append("[Result \"1-0\"]\n[WhiteElo \"2100\"]\n[BlackElo \"2000\"]\n\n")
+                    .append("1. e4 e5 2. Nf3 Nc6 1-0\n\n");
+        }
+        Files.writeString(pgnPath, sb.toString(), StandardCharsets.UTF_8);
+
+        Path scidPath = tempDir.resolve("poll_600.si5");
+        Path cbhPath = tempDir.resolve("poll_600.cbh");
+        Path twoCbhPath = tempDir.resolve("poll_600.2cbh");
+
+        PgnChessDatabase seedPgn = new PgnChessDatabase(pgnPath.toString());
+        try {
+            seedPgn.scanGames();
+            List<GameInfo> sourceGames = seedPgn.getIndex();
+            assertEquals(POLL_TEST_GAME_COUNT, sourceGames.size(), "PGN poll fixture size");
+
+            // 1. PlayerDirectoryScanner.scanByNames (must poll every <= 256 games)
+            AtomicInteger scannerPolls = new AtomicInteger();
+            PlayerDirectory cancelledNames = PlayerDirectoryScanner.scanByNames(
+                    sourceGames, 1L, cancelOnPoll(scannerPolls, MIN_CANCEL_POLLS));
+            assertTrue(scannerPolls.get() >= MIN_CANCEL_POLLS,
+                    "PlayerDirectoryScanner.scanByNames must poll cancel every <= 256 games, got " + scannerPolls.get());
+            assertTrue(cancelledNames.getAll().isEmpty(),
+                    "Cancelled PlayerDirectoryScanner.scanByNames must return empty directory");
+
+            importSeedDb(seedPgn, sourceGames, scidPath);
+            importSeedDb(seedPgn, sourceGames, cbhPath);
+            importSeedDb(seedPgn, sourceGames, twoCbhPath);
+        } finally {
+            seedPgn.close();
+        }
+
+        SearchPattern headerPattern = new SearchPattern();
+        headerPattern.setSearchGameData(true);
+        headerPattern.setEvent("PollCup");
+
+        Board afterE4 = new Board(true);
+        afterE4.apply(new Move("e2e4"));
+        SearchPattern posPattern = new SearchPattern();
+        posPattern.setSearchPosition(true);
+        posPattern.setSearchBoard(afterE4);
+
+        // 2. Audit fresh instances of all 4 DB formats (initial index empty for T43-safe scanGames check)
+        verifyDbLoopPolls("PGN", pgnPath, headerPattern, posPattern);
+        verifyDbLoopPolls("SCID5", scidPath, headerPattern, posPattern);
+        verifyDbLoopPolls("CBH", cbhPath, headerPattern, posPattern);
+        verifyDbLoopPolls("2CBH", twoCbhPath, headerPattern, posPattern);
+
+        // 3. SCID5 forEachOpeningMove (uses PHASE1_CANCEL_STRIDE)
+        ChessDatabase scidDb = ChessDatabase.openDatabase(scidPath.toString());
+        try {
+            scidDb.scanGames();
+            AtomicInteger bookPolls = new AtomicInteger();
+            int bookProcessed = scidDb.forEachOpeningMove(
+                    scidDb.getIndex(), 10, (z, m, r, e) -> { }, cancelOnPoll(bookPolls, MIN_CANCEL_POLLS));
+            assertTrue(bookPolls.get() >= MIN_CANCEL_POLLS && bookProcessed < POLL_TEST_GAME_COUNT,
+                    "SCID5 forEachOpeningMove must poll cancel every <= 256 games (polls="
+                            + bookPolls.get() + ", processed=" + bookProcessed + ")");
+        } finally {
+            scidDb.close();
+        }
+    }
+
+    private static void importSeedDb(ChessDatabase source,
+                                     List<GameInfo> games,
+                                     Path targetPath) throws IOException {
+        ChessDatabase target = ChessDatabase.createDatabase(targetPath.toString());
+        try {
+            target.importGames(source, games, null);
+        } finally {
+            target.close();
+        }
+    }
+
+    private static void verifyDbLoopPolls(String label,
+                                          Path dbPath,
+                                          SearchPattern headerPattern,
+                                          SearchPattern posPattern) throws IOException {
+        ChessDatabase db = ChessDatabase.openDatabase(dbPath.toString());
+        try {
+            AtomicInteger scanPolls = new AtomicInteger();
+            db.scanGames(cancelOnPoll(scanPolls, MIN_CANCEL_POLLS));
+            assertTrue(scanPolls.get() >= MIN_CANCEL_POLLS && db.getIndex().size() < POLL_TEST_GAME_COUNT,
+                    label + ".scanGames must poll cancel every <= 256 games (polls="
+                            + scanPolls.get() + ", scanned=" + db.getIndex().size() + ")");
+
+            // Full scan before testing scanPlayers, forEachGame, and search.
+            db.scanGames();
+            List<GameInfo> fullIndex = db.getIndex();
+            assertEquals(POLL_TEST_GAME_COUNT, fullIndex.size(), label + " full rescan count");
+
+            AtomicInteger playerPolls = new AtomicInteger();
+            PlayerDirectory dir = db.scanPlayers(cancelOnPoll(playerPolls, MIN_CANCEL_POLLS));
+            assertTrue(playerPolls.get() >= MIN_CANCEL_POLLS,
+                    label + ".scanPlayers must poll cancel every <= 256 games, got " + playerPolls.get());
+            assertTrue(dir.getAll().isEmpty(),
+                    label + ".scanPlayers must abort with empty directory on cancel");
+
+            AtomicInteger forEachPolls = new AtomicInteger();
+            AtomicInteger visited = new AtomicInteger();
+            db.forEachGame(fullIndex, (info, game) -> visited.incrementAndGet(),
+                    cancelOnPoll(forEachPolls, MIN_CANCEL_POLLS));
+            assertTrue(forEachPolls.get() >= MIN_CANCEL_POLLS && visited.get() < POLL_TEST_GAME_COUNT,
+                    label + ".forEachGame must poll cancel every <= 256 games, got " + forEachPolls.get());
+
+            db.resetSearch();
+            AtomicInteger headerPolls = new AtomicInteger();
+            db.search(headerPattern, cancelOnPoll(headerPolls, MIN_CANCEL_POLLS));
+            assertTrue(headerPolls.get() >= MIN_CANCEL_POLLS && db.getSearchResults().size() < POLL_TEST_GAME_COUNT,
+                    label + ".search(header) must poll cancel every <= 256 games (polls="
+                            + headerPolls.get() + ", hits=" + db.getSearchResults().size() + ")");
+
+            db.resetSearch();
+            AtomicInteger posPolls = new AtomicInteger();
+            db.search(posPattern, cancelOnPoll(posPolls, MIN_CANCEL_POLLS));
+            assertTrue(posPolls.get() >= MIN_CANCEL_POLLS && db.getSearchResults().size() < POLL_TEST_GAME_COUNT,
+                    label + ".search(position) must poll cancel every <= 256 games (polls="
+                            + posPolls.get() + ", hits=" + db.getSearchResults().size() + ")");
+        } finally {
+            db.close();
+        }
+    }
+
+    private static ProgressListener cancelOnPoll(AtomicInteger pollCounter, int cancelAtPoll) {
+        return new ProgressListener() {
+            @Override
+            public void onProgress(int percent) {
+            }
+
+            @Override
+            public boolean isCancelled() {
+                return pollCounter.incrementAndGet() >= cancelAtPoll;
+            }
+        };
+    }
+
+    private static void awaitLatch(CountDownLatch latch) {
+        try {
+            latch.await(WORKER_WAIT_SEC, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static JProgressBar findProgressBar(Container root) {
+        for (Component comp : root.getComponents()) {
+            if (comp instanceof JProgressBar bar) {
+                return bar;
+            }
+            if (comp instanceof Container child) {
+                JProgressBar found = findProgressBar(child);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
     }
 
     private static void assertMutedColor(Container root, String phase) {

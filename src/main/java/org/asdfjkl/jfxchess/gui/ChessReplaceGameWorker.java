@@ -70,6 +70,11 @@ public class ChessReplaceGameWorker extends SwingWorker<String, Integer> {
 
     @Override
     protected void done() {
+        // Defer callbacks so queued state=DONE disposes DialogProgress first.
+        SwingUtilities.invokeLater(this::finishOnEdt);
+    }
+
+    private void finishOnEdt() {
         try {
             String result = get();
             if (listener != null) {

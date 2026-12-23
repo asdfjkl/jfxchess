@@ -30,6 +30,7 @@ final class PlayerDirectoryScanner {
 
     static final int MIN_VALID_ELO = 100;
     static final int MAX_VALID_ELO = 3500;
+    private static final int CANCEL_POLL_STRIDE = 256;
     private static final int PROGRESS_STRIDE = 4096;
     private static final int DATE_YEAR_SHIFT = 9;
     private static final int DATE_MONTH_SHIFT = 5;
@@ -99,13 +100,11 @@ final class PlayerDirectoryScanner {
         int total = games.size();
 
         for (int i = 0; i < total; i++) {
-            if ((i % PROGRESS_STRIDE) == 0) {
-                if (listener != null && listener.isCancelled()) {
-                    return new PlayerDirectory(revision, List.of());
-                }
-                if (listener != null && total > 0) {
-                    listener.onProgress((int) (((long) i * 100L) / total));
-                }
+            if ((i % CANCEL_POLL_STRIDE) == 0 && listener != null && listener.isCancelled()) {
+                return new PlayerDirectory(revision, List.of());
+            }
+            if ((i % PROGRESS_STRIDE) == 0 && listener != null && total > 0) {
+                listener.onProgress((int) (((long) i * 100L) / total));
             }
 
             GameInfo g = games.get(i);
@@ -115,7 +114,12 @@ final class PlayerDirectoryScanner {
         }
 
         ArrayList<PlayerSummary> rows = new ArrayList<>(map.size());
+        int rowIdx = 0;
         for (Map.Entry<String, NameAcc> me : map.entrySet()) {
+            if ((rowIdx % CANCEL_POLL_STRIDE) == 0 && listener != null && listener.isCancelled()) {
+                return new PlayerDirectory(revision, List.of());
+            }
+            rowIdx++;
             NameAcc acc = me.getValue();
             rows.add(new PlayerSummary(
                     PlayerSummary.NO_PLAYER_ID,

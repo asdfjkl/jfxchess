@@ -61,6 +61,11 @@ public class ChessSearchWorker extends SwingWorker<ArrayList<GameInfo>, Integer>
 
     @Override
     protected void done() {
+        // Defer callbacks so queued state=DONE disposes DialogProgress first.
+        SwingUtilities.invokeLater(this::finishOnEdt);
+    }
+
+    private void finishOnEdt() {
         try {
             if (!isCancelled()) {
                 ArrayList<GameInfo> result = get();

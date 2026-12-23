@@ -25,6 +25,7 @@ import org.asdfjkl.jfxchess.lib.PlayerSummary;
 import org.asdfjkl.jfxchess.lib.ProgressListener;
 
 import javax.swing.JOptionPane;
+import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
 import java.awt.Component;
 import java.util.ArrayList;
@@ -75,6 +76,11 @@ public class PlayerReportWorker extends SwingWorker<PlayerReport, Void> {
 
     @Override
     protected void done() {
+        // Defer callbacks so queued state=DONE disposes DialogProgress first.
+        SwingUtilities.invokeLater(this::finishOnEdt);
+    }
+
+    private void finishOnEdt() {
         if (isCancelled()) {
             return;
         }

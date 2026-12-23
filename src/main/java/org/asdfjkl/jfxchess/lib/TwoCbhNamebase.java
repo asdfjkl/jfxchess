@@ -40,6 +40,7 @@ final class TwoCbhNamebase implements AutoCloseable {
     private static final int PLAYER_CACHE_LIMIT = 65536;
     private static final int EVENT_CACHE_LIMIT = 32768;
     private static final int MISC_CACHE_LIMIT = 8192;
+    private static final int READ_NAMES_CHUNK_RECORDS = 256;
     private static final int SLOT_PLAYER = 0;
     private static final int SLOT_TOURNAMENT = 1;
     private static final int SLOT_SOURCE = 2;
@@ -744,7 +745,7 @@ final class TwoCbhNamebase implements AutoCloseable {
         }
         int count = (int) Math.min(countLong, needed.length);
         String[] names = new String[count];
-        int chunkRecords = 1024;
+        int chunkRecords = READ_NAMES_CHUNK_RECORDS;
         long chunkSpan = chunkRecords * bucketStride;
         byte[] chunk = new byte[(int) Math.min(chunkSpan, fileSize)];
 
