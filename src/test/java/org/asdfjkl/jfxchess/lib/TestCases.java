@@ -3603,6 +3603,9 @@ public class TestCases {
             // 9. Verify 17-bit MAX_SG5_GAME_SIZE (131,071) enforcement across SCID5 and converter.
             verifyScid5MaxGameSize(tempDir);
 
+            // 10. Verify flag preservation, blank Result normalization, atomic snapshot, and batch finally publish.
+            verifyScid5ReplaceAndBatch(tempDir);
+
             // Clean up temporary files
             Files.deleteIfExists(si5);
             Files.deleteIfExists(sn5);
@@ -3967,6 +3970,254 @@ public class TestCases {
         }
     }
 
+    private void verifyScid5ReplaceAndBatch(Path tempDir) throws IOException {
+        final int userFlags = (1 << 4) | (1 << 15) | (1 << 21);
+        final int deletedUserFlags = (1 << 5) | (1 << 12);
+        final int expectedWhiteRatingType = 2;
+        final int expectedBlackRatingType = 3;
+        final int expectedVariant = 1;
+        final String oldEvent = "BeforeReplace";
+        final String newEvent = "AfterReplace";
+        final String batchEvent = "BatchImportOk";
+        final String customPromoFen = "4k3/P7/8/8/8/8/8/4K3 w - - 0 1";
+
+        Path baseDb = tempDir.resolve("replace_batch_db");
+        String baseName = baseDb.toString();
+        Path si5 = Path.of(baseName + ".si5");
+        Path sn5 = Path.of(baseName + ".sn5");
+        Path sg5 = Path.of(baseName + ".sg5");
+        Path batchPgn = tempDir.resolve("batch_partial_src.pgn");
+
+        Scid5ChessDatabase db = new Scid5ChessDatabase();
+        PgnChessDatabase pgnSrc = new PgnChessDatabase();
+        ArrayList<ChessDatabaseEvent> events = new ArrayList<>();
+        ChessDatabaseListener listener = events::add;
+        db.addListener(listener);
+
+        try {
+            db.createNew(baseName);
+
+            // Append Game 0 with custom FEN + queen promotion (bits 0 and 1 set).
+            Game promoGame = new Game();
+            promoGame.setHeader("Event", oldEvent);
+            promoGame.setHeader("White", "FlagWhite");
+            promoGame.setHeader("Black", "FlagBlack");
+            promoGame.setHeader("Result", "1-0");
+            promoGame.setHeader("SetUp", "1");
+            promoGame.setHeader("FEN", customPromoFen);
+            promoGame.getRootNode().setBoard(new Board(customPromoFen));
+            promoGame.applyMove(new Move("a7a8q"));
+            db.appendGame(promoGame);
+
+            // Append Game 1 to test replacing a deleted record with user flags.
+            db.appendGame(makeSyncTestGame("DeletedTarget", "DelW", "DelB", "0-1", "e2e4"));
+
+            // Persist custom SCID5 user flags, rating types, variant, and FLAG_DELETE on disk.
+            Scid5GameInfo init0 = (Scid5GameInfo) db.getAllEntries().get(0);
+            int expectedInitialFlags = Scid5GameInfo.FLAG_CUSTOM_START | Scid5GameInfo.FLAG_PROMO | userFlags;
+            init0.setFlags(expectedInitialFlags);
+            init0.setWhiteRatingType(expectedWhiteRatingType);
+            init0.setBlackRatingType(expectedBlackRatingType);
+            init0.setVariant(expectedVariant);
+            Scid5Index.updateEntry(si5, 0, init0);
+
+            Scid5GameInfo init1 = (Scid5GameInfo) db.getAllEntries().get(1);
+            int expectedDeletedFlags = Scid5GameInfo.FLAG_DELETE | deletedUserFlags;
+            init1.setFlags(expectedDeletedFlags);
+            Scid5Index.updateEntry(si5, 1, init1);
+
+            db.scanGames();
+            if (db.getIndex().size() != 1) {
+                throw new RuntimeException("Expected 1 active game after marking Game 1 deleted");
+            }
+
+            SearchPattern oldPattern = new SearchPattern();
+            oldPattern.setEvent(oldEvent);
+            SearchPattern newPattern = new SearchPattern();
+            newPattern.setEvent(newEvent);
+
+            db.search(oldPattern);
+            Scid5GameInfo beforeEntry = (Scid5GameInfo) db.getIndex().get(0);
+            UUID origId = beforeEntry.getId();
+            if (beforeEntry.getFlags() != expectedInitialFlags) {
+                throw new RuntimeException("Unexpected initial flags before replace: " + beforeEntry.getFlags());
+            }
+            List<GameInfo> preSnap = db.searchSnapshot(oldPattern, null);
+            if (preSnap.size() != 1 || preSnap.get(0) != beforeEntry) {
+                throw new RuntimeException("Expected pre-replace snapshot to hold original entry");
+            }
+
+            // Replace Game 0 with standard start, knight underpromotion, and blank whitespace Result.
+            Game replacement0 = new Game();
+            replacement0.setHeader("Event", newEvent);
+            replacement0.setHeader("White", "FlagWhite");
+            replacement0.setHeader("Black", "FlagBlack");
+            replacement0.setHeader("Result", "   ");
+            replacement0.getRootNode().setBoard(new Board(true));
+            replacement0.applyMove(new Move("a2a4"));
+            replacement0.applyMove(new Move("b7b5"));
+            replacement0.applyMove(new Move("a4b5"));
+            replacement0.applyMove(new Move("c7c6"));
+            replacement0.applyMove(new Move("b5b6"));
+            replacement0.applyMove(new Move("c8a6"));
+            replacement0.applyMove(new Move("b6b7"));
+            replacement0.applyMove(new Move("a6c8"));
+            replacement0.applyMove(new Move("b7a8n"));
+
+            events.clear();
+            db.replaceGame(replacement0, beforeEntry);
+
+            // Old snapshot object must remain untouched for concurrent readers.
+            if (!oldEvent.equals(beforeEntry.getEvent())
+                    || !"1-0".equals(beforeEntry.getResult())
+                    || beforeEntry.getFlags() != expectedInitialFlags) {
+                throw new RuntimeException("replaceGame() mutated old live Scid5GameInfo visible to snapshot readers");
+            }
+
+            // Live index, allEntries, searchResults, event, and snapshot must point to the new copy with same UUID.
+            Scid5GameInfo afterEntry = (Scid5GameInfo) db.getIndex().get(0);
+            int expectedReplacedFlags = userFlags | Scid5GameInfo.FLAG_UNDER_PROMO;
+            if (afterEntry == beforeEntry || !origId.equals(afterEntry.getId())) {
+                throw new RuntimeException("replaceGame() must swap in a new Scid5GameInfo copy with the same UUID");
+            }
+            if (db.getAllEntries().get(0) != afterEntry) {
+                throw new RuntimeException("allEntries was not updated with the replacement copy");
+            }
+            if (db.getSearchResults().size() != 1 || db.getSearchResults().get(0) != afterEntry) {
+                throw new RuntimeException("searchResults was not swapped to the replacement copy");
+            }
+            if (events.size() != 1
+                    || events.get(0).getType() != ChessDatabaseEvent.Type.GAME_REPLACED
+                    || events.get(0).getAffectedGames().get(0) != afterEntry) {
+                throw new RuntimeException("GAME_REPLACED event did not publish the new replacement copy");
+            }
+            if (afterEntry.getFlags() != expectedReplacedFlags) {
+                throw new RuntimeException("replaceGame() failed to preserve user flags / recompute promo bits: expected "
+                        + expectedReplacedFlags + ", got " + afterEntry.getFlags());
+            }
+            if (!"*".equals(afterEntry.getResult())) {
+                throw new RuntimeException("Blank Result must normalize to '*', got: '" + afterEntry.getResult() + "'");
+            }
+            if (afterEntry.getWhiteRatingType() != expectedWhiteRatingType
+                    || afterEntry.getBlackRatingType() != expectedBlackRatingType
+                    || afterEntry.getVariant() != expectedVariant) {
+                throw new RuntimeException("replaceGame() dropped rating types or variant metadata");
+            }
+            if (!db.searchSnapshot(oldPattern, null).isEmpty()) {
+                throw new RuntimeException("entriesSnapshot still matched old Event after replaceGame()");
+            }
+            List<GameInfo> postSnap = db.searchSnapshot(newPattern, null);
+            if (postSnap.size() != 1 || postSnap.get(0) != afterEntry) {
+                throw new RuntimeException("entriesSnapshot did not atomically publish replacement entry");
+            }
+
+            // Replace deleted Game 1 and verify FLAG_DELETE + user flags + blank Result -> "*".
+            Scid5GameInfo deletedBefore = (Scid5GameInfo) db.getAllEntries().get(1);
+            Game replacement1 = makeSyncTestGame("DeletedReplaced", "DelW", "DelB", "", "d2d4");
+            db.replaceGame(replacement1, deletedBefore);
+
+            Scid5GameInfo deletedAfter = (Scid5GameInfo) db.getAllEntries().get(1);
+            if (deletedAfter == deletedBefore || deletedAfter.getFlags() != expectedDeletedFlags) {
+                throw new RuntimeException("replaceGame() dropped FLAG_DELETE or user flags on deleted game");
+            }
+            if (!"*".equals(deletedAfter.getResult()) || db.getIndex().size() != 1) {
+                throw new RuntimeException("Deleted game replacement corrupted Result or active entries list");
+            }
+
+            // Reopen from disk to confirm preserved flags and metadata persisted in .si5.
+            db.close();
+            db.open(si5.toString());
+            db.scanGames();
+            Scid5GameInfo disk0 = (Scid5GameInfo) db.getIndex().get(0);
+            if (disk0.getFlags() != expectedReplacedFlags
+                    || !"*".equals(disk0.getResult())
+                    || disk0.getWhiteRatingType() != expectedWhiteRatingType
+                    || disk0.getBlackRatingType() != expectedBlackRatingType
+                    || disk0.getVariant() != expectedVariant) {
+                throw new RuntimeException("Replaced flags/metadata did not persist cleanly to .si5");
+            }
+            Scid5GameInfo disk1 = (Scid5GameInfo) db.getAllEntries().get(1);
+            if (disk1.getFlags() != expectedDeletedFlags || !"*".equals(disk1.getResult())) {
+                throw new RuntimeException("Deleted game flags did not persist cleanly to .si5");
+            }
+
+            // Mid-batch I/O failure in importGames() must still refresh snapshot and publish partial persisted games.
+            pgnSrc.createNew(batchPgn.toString());
+            pgnSrc.appendGame(makeSyncTestGame(batchEvent, "BatchWhite", "BatchBlack", "1-0", "d2d4"));
+            Game oversized = makeSyncTestGame("OversizedFail", "BigW", "BigB", "1-0", "e2e4");
+            oversized.getEndNode().setComment("x".repeat(Scid5Index.MAX_SG5_GAME_SIZE + 100));
+            pgnSrc.appendGame(oversized);
+
+            long revBeforeImport = db.getRevision();
+            events.clear();
+            boolean importThrew = false;
+            try {
+                db.importGames(pgnSrc, pgnSrc.getIndex(), null);
+            } catch (IOException expected) {
+                importThrew = true;
+            }
+            if (!importThrew) {
+                throw new RuntimeException("Expected mid-batch IOException in importGames()");
+            }
+            if (db.getRevision() != revBeforeImport + 1) {
+                throw new RuntimeException("Partial importGames() failure did not increment revision");
+            }
+            if (events.size() != 1
+                    || events.get(0).getType() != ChessDatabaseEvent.Type.GAME_APPENDED
+                    || events.get(0).getAffectedGames().size() != 1) {
+                throw new RuntimeException("Partial importGames() failure did not publish GAME_APPENDED event");
+            }
+            SearchPattern batchPattern = new SearchPattern();
+            batchPattern.setEvent(batchEvent);
+            List<GameInfo> importedSnap = db.searchSnapshot(batchPattern, null);
+            if (importedSnap.size() != 1 || !batchEvent.equals(importedSnap.get(0).getEvent())) {
+                throw new RuntimeException("Partial importGames() failure did not refresh entriesSnapshot");
+            }
+            Game importedLoaded = db.loadGame(importedSnap.get(0));
+            if (!batchEvent.equals(importedLoaded.getHeader("Event"))) {
+                throw new RuntimeException("Partially imported game was not flushed cleanly to disk");
+            }
+
+            // Mid-batch failure in deleteGames() must still refresh snapshot and publish partial persisted deletions.
+            GameInfo importedInfo = importedSnap.get(0);
+            GameInfo missingInfo = new Scid5GameInfo(9999);
+            long revBeforeDelete = db.getRevision();
+            events.clear();
+            boolean deleteThrew = false;
+            try {
+                db.deleteGames(List.of(importedInfo, missingInfo), null);
+            } catch (IllegalArgumentException expected) {
+                deleteThrew = true;
+            }
+            if (!deleteThrew) {
+                throw new RuntimeException("Expected mid-batch IllegalArgumentException in deleteGames()");
+            }
+            if (db.getRevision() != revBeforeDelete + 1) {
+                throw new RuntimeException("Partial deleteGames() failure did not increment revision");
+            }
+            if (events.size() != 1
+                    || events.get(0).getType() != ChessDatabaseEvent.Type.GAME_DELETED
+                    || events.get(0).getAffectedGames().size() != 1
+                    || !importedInfo.getId().equals(events.get(0).getAffectedGames().get(0).getId())) {
+                throw new RuntimeException("Partial deleteGames() failure did not publish GAME_DELETED event");
+            }
+            if (!db.searchSnapshot(batchPattern, null).isEmpty()) {
+                throw new RuntimeException("Partial deleteGames() failure did not refresh entriesSnapshot");
+            }
+            if (db.searchSnapshot(newPattern, null).size() != 1) {
+                throw new RuntimeException("Partial deleteGames() unexpectedly removed unrelated active game");
+            }
+        } finally {
+            db.removeListener(listener);
+            closeQuietly(pgnSrc);
+            closeQuietly(db);
+            Files.deleteIfExists(si5);
+            Files.deleteIfExists(sn5);
+            Files.deleteIfExists(sg5);
+            Files.deleteIfExists(batchPgn);
+        }
+    }
+
     public void scid5SearchTest() {
         System.out.println("TEST: SCID5 search by header patterns and progress reporting");
         String scidFile = getScidPath("sample_db.si5");
@@ -4134,9 +4385,10 @@ public class TestCases {
             );
             db.replaceGame(replacement, target);
 
-            if (target.getStoredLineCode() != 0) {
+            Scid5GameInfo replacedEntry = (Scid5GameInfo) db.getIndex().get(targetGameNumber);
+            if (replacedEntry.getStoredLineCode() != 0) {
                 throw new RuntimeException("Expected storedLineCode == 0 in memory after replaceGame(), got: "
-                        + target.getStoredLineCode());
+                        + replacedEntry.getStoredLineCode());
             }
 
             db.search(oldOpeningPattern);
