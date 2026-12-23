@@ -1074,11 +1074,220 @@ public final class TestCbhSupport {
                     "2CBH"
             );
 
+            // 9. Verify real ChessBase offset-12 .2cba blocks never collide with unannotated games
+            verifyOffset12TwoCba(tempDir);
+            verifyRealTwoCbaProbe(tempDir);
+
             System.out.println("  twoCbhWriteOperationsAndRoundTripTest PASSED.");
         } catch (IOException e) {
             throw new RuntimeException(e);
         } finally {
             deleteDirRecursive(tempDir);
+        }
+    }
+
+    private static void verifyOffset12TwoCba(Path tempDir) throws IOException {
+        final long realOffset12 = TwoCbhChessDatabase.TWO_CBA_MIN_BLOCK_OFFSET;
+        final long noAnnoOffset = TwoCbhChessDatabase.TWO_CBA_NO_ANNOTATIONS;
+        final int realCbaHeaderSize = (int) TwoCbhChessDatabase.TWO_CBA_MIN_BLOCK_OFFSET;
+        final int cbaOffFieldOffset = TwoCbhChessDatabase.TWO_CBH_HEADER_SIZE + 0x10;
+        final String g0RootNote = "Game 0 root note at offset 12";
+        final String g0MoveNote = "Game 0 offset-12 annotation that must remain intact";
+        final String g1ShortNote = "G1 note";
+
+        Path dbPath = tempDir.resolve("offset12_real_layout.2cbh");
+        Path cbaPath = tempDir.resolve("offset12_real_layout.2cba");
+
+        // Build a valid 2CBH with annotated Game 0, then relocate its .2cba block to offset 12.
+        TwoCbhChessDatabase initDb = new TwoCbhChessDatabase();
+        initDb.createNew(dbPath.toString());
+        try {
+            Game g0 = buildSmallGame("Offset12 Event", "ProbeSite", "2026.12.22", "1",
+                    "Zero, White", "Zero, Black", "1-0");
+            g0.getRootNode().setComment(g0RootNote);
+            GameNode g0Move1 = g0.getRootNode().getVariation(0);
+            g0Move1.setComment(g0MoveNote);
+            g0Move1.addNag(CONSTANTS.NAG_GOOD_MOVE);
+            initDb.appendGame(g0);
+        } finally {
+            initDb.close();
+        }
+
+        byte[] origCba = Files.readAllBytes(cbaPath);
+        int blockLen = origCba.length - TwoCbhChessDatabase.TWO_CBA_HEADER_SIZE;
+        byte[] realCba = new byte[realCbaHeaderSize + blockLen];
+        putI64LE(realCba, 0, realCba.length);
+        putI32LE(realCba, 8, realCbaHeaderSize);
+        System.arraycopy(origCba, TwoCbhChessDatabase.TWO_CBA_HEADER_SIZE, realCba, realCbaHeaderSize, blockLen);
+        Files.write(cbaPath, realCba);
+
+        byte[] cbhBytes = Files.readAllBytes(dbPath);
+        putI64LE(cbhBytes, cbaOffFieldOffset, realOffset12);
+        Files.write(dbPath, cbhBytes);
+
+        // Open, verify Game 0 at offset 12, append unannotated Game 1, then replace Game 1.
+        TwoCbhChessDatabase db = new TwoCbhChessDatabase(dbPath.toString());
+        try {
+            db.scanGames();
+            assertEquals(1, db.getIndex().size(), "Offset-12 DB has 1 initial game");
+            TwoCbhGameInfo info0 = (TwoCbhGameInfo) db.getIndex().get(0);
+            assertEquals(realOffset12, info0.getCbaOffset(), "Game 0 must point to offset 12");
+
+            Game loaded0 = db.loadGame(info0);
+            assertEquals(g0RootNote, loaded0.getRootNode().getComment(), "Game 0 root comment at offset 12");
+            assertEquals(g0MoveNote, loaded0.getRootNode().getVariation(0).getComment(),
+                    "Game 0 move 1 comment at offset 12");
+            assertTrue(loaded0.getRootNode().getVariation(0).getNags().contains(CONSTANTS.NAG_GOOD_MOVE),
+                    "Game 0 move 1 NAG at offset 12");
+
+            // Append unannotated Game 1: must NOT steal Game 0's annotations at offset 12.
+            Game g1Plain = buildSmallGame("Plain Event", "ProbeSite", "2026.12.22", "2",
+                    "One, White", "One, Black", "*");
+            TwoCbhGameInfo info1 = (TwoCbhGameInfo) db.appendGame(g1Plain);
+            Game loaded1 = db.loadGame(info1);
+            assertEquals("", loaded1.getRootNode().getComment(),
+                    "Unannotated Game 1 must not steal Game 0 root comment");
+            assertEquals("", loaded1.getRootNode().getVariation(0).getComment(),
+                    "Unannotated Game 1 must not steal Game 0 move comment");
+            assertTrue(loaded1.getRootNode().getVariation(0).getNags().isEmpty(),
+                    "Unannotated Game 1 must not steal Game 0 NAGs");
+            assertEquals(noAnnoOffset, info1.getCbaOffset(),
+                    "Unannotated Game 1 must store NO_ANNOTATIONS offset 0");
+
+            // Replace Game 1 with a shorter annotated game (would overwrite offset 12 in-place under old bug).
+            Game g1Annotated = buildSmallGame("Annotated G1", "ProbeSite", "2026.12.22", "2",
+                    "One, White", "One, Black", "1/2-1/2");
+            g1Annotated.getRootNode().getVariation(0).setComment(g1ShortNote);
+            db.replaceGame(g1Annotated, info1);
+
+            Game loaded1After = db.loadGame(info1);
+            assertEquals("", loaded1After.getRootNode().getComment(), "Replaced Game 1 root comment");
+            assertEquals(g1ShortNote, loaded1After.getRootNode().getVariation(0).getComment(),
+                    "Replaced Game 1 move comment");
+
+            Game loaded0After = db.loadGame(info0);
+            assertEquals(g0RootNote, loaded0After.getRootNode().getComment(),
+                    "Game 0 root comment at offset 12 must survive Game 1 replace");
+            assertEquals(g0MoveNote, loaded0After.getRootNode().getVariation(0).getComment(),
+                    "Game 0 move comment at offset 12 must survive Game 1 replace");
+            assertTrue(loaded0After.getRootNode().getVariation(0).getNags().contains(CONSTANTS.NAG_GOOD_MOVE),
+                    "Game 0 NAG at offset 12 must survive Game 1 replace");
+        } finally {
+            db.close();
+        }
+
+        // Reopen from disk, verify persistence, then replace Game 1 back to unannotated.
+        TwoCbhChessDatabase reopened = new TwoCbhChessDatabase(dbPath.toString());
+        try {
+            reopened.scanGames();
+            assertEquals(2, reopened.getIndex().size(), "Reopened offset-12 DB has 2 games");
+            TwoCbhGameInfo reInfo0 = (TwoCbhGameInfo) reopened.getIndex().get(0);
+            TwoCbhGameInfo reInfo1 = (TwoCbhGameInfo) reopened.getIndex().get(1);
+            assertEquals(realOffset12, reInfo0.getCbaOffset(), "Persisted Game 0 stays at offset 12");
+            assertTrue(reInfo1.getCbaOffset() > realOffset12, "Persisted Game 1 block sits after offset 12");
+
+            Game re0 = reopened.loadGame(reInfo0);
+            assertEquals(g0RootNote, re0.getRootNode().getComment(), "Persisted Game 0 root comment");
+            assertEquals(g0MoveNote, re0.getRootNode().getVariation(0).getComment(), "Persisted Game 0 move comment");
+            Game re1 = reopened.loadGame(reInfo1);
+            assertEquals(g1ShortNote, re1.getRootNode().getVariation(0).getComment(), "Persisted Game 1 move comment");
+
+            // Replace Game 1 back to unannotated -> must store 0L and keep Game 0 intact.
+            Game g1Cleared = buildSmallGame("Cleared G1", "ProbeSite", "2026.12.22", "2",
+                    "One, White", "One, Black", "*");
+            reopened.replaceGame(g1Cleared, reInfo1);
+            assertEquals(noAnnoOffset, reInfo1.getCbaOffset(), "Replaced unannotated Game 1 uses offset 0");
+            assertEquals("", reopened.loadGame(reInfo1).getRootNode().getVariation(0).getComment(),
+                    "Cleared Game 1 loads with no comment");
+            assertEquals(g0MoveNote, reopened.loadGame(reInfo0).getRootNode().getVariation(0).getComment(),
+                    "Game 0 remains intact after clearing Game 1");
+
+            // 2CBH -> 2CBH fast-path import must copy offset-12 Game 0 and keep unannotated Game 1 at offset 0.
+            Path importDstPath = tempDir.resolve("offset12_imported.2cbh");
+            TwoCbhChessDatabase importDst = new TwoCbhChessDatabase();
+            importDst.createNew(importDstPath.toString());
+            try {
+                importDst.importGames(reopened, reopened.getIndex(), null);
+                assertEquals(2, importDst.getIndex().size(), "Imported count");
+                TwoCbhGameInfo imp0 = (TwoCbhGameInfo) importDst.getIndex().get(0);
+                TwoCbhGameInfo imp1 = (TwoCbhGameInfo) importDst.getIndex().get(1);
+                assertEquals(g0MoveNote, importDst.loadGame(imp0).getRootNode().getVariation(0).getComment(),
+                        "Imported Game 0 preserves offset-12 annotation");
+                assertEquals(noAnnoOffset, imp1.getCbaOffset(), "Imported unannotated Game 1 keeps offset 0");
+                assertEquals("", importDst.loadGame(imp1).getRootNode().getVariation(0).getComment(),
+                        "Imported unannotated Game 1 has no comment");
+            } finally {
+                importDst.close();
+            }
+        } finally {
+            reopened.close();
+        }
+
+        // Direct 2CBH -> SCID5 conversion must read offset-12 Game 0 and leave offset-0 Game 1 unannotated.
+        Path scidPath = tempDir.resolve("offset12_out.si5");
+        int converted = CbhToScid5Converter.convert(dbPath, scidPath, null);
+        assertEquals(2, converted, "Offset-12 2CBH -> SCID5 converted count");
+        assertRoundTripEquivalent(dbPath, scidPath, "Offset-12 2CBH -> SCID5");
+    }
+
+    private static void verifyRealTwoCbaProbe(Path tempDir) throws IOException {
+        Path probeSrc = Path.of("cbh_probe", "twocbh_cba_probe.2cbh");
+        if (!Files.exists(probeSrc)) {
+            return;
+        }
+
+        final long realOffset12 = TwoCbhChessDatabase.TWO_CBA_MIN_BLOCK_OFFSET;
+        final long noAnnoOffset = TwoCbhChessDatabase.TWO_CBA_NO_ANNOTATIONS;
+        final String[] exts = {".2cbh", ".2cbg", ".2cba", ".2lid"};
+        Path copyDir = tempDir.resolve("real_twocba_probe_copy");
+        Files.createDirectories(copyDir);
+        for (String ext : exts) {
+            Path src = Path.of("cbh_probe", "twocbh_cba_probe" + ext);
+            if (Files.exists(src)) {
+                Files.copy(src, copyDir.resolve("twocbh_cba_probe" + ext));
+            }
+        }
+
+        Path copyCbh = copyDir.resolve("twocbh_cba_probe.2cbh");
+        TwoCbhChessDatabase db = new TwoCbhChessDatabase(copyCbh.toString());
+        try {
+            db.scanGames();
+            assertEquals(2, db.getIndex().size(), "Real 2CBA probe game count");
+            TwoCbhGameInfo info0 = (TwoCbhGameInfo) db.getIndex().get(0);
+            assertEquals(realOffset12, info0.getCbaOffset(), "Real probe Game 0 sits at offset 12");
+            assertEquals("hello", db.loadGame(info0).getRootNode().getVariation(0).getComment(),
+                    "Real probe Game 0 comment");
+
+            Game g2Plain = buildSmallGame("Probe Append", "Probe", "2026.12.22", "3",
+                    "Appended, White", "Appended, Black", "*");
+            TwoCbhGameInfo info2 = (TwoCbhGameInfo) db.appendGame(g2Plain);
+            assertEquals(noAnnoOffset, info2.getCbaOffset(), "Real probe appended unannotated game uses offset 0");
+            assertEquals("", db.loadGame(info2).getRootNode().getVariation(0).getComment(),
+                    "Real probe appended unannotated game must not steal offset-12 comment");
+
+            Game g2Short = buildSmallGame("Probe Replace", "Probe", "2026.12.22", "3",
+                    "Appended, White", "Appended, Black", "*");
+            g2Short.getRootNode().getVariation(0).setComment("hi");
+            db.replaceGame(g2Short, info2);
+
+            assertEquals("hi", db.loadGame(info2).getRootNode().getVariation(0).getComment(),
+                    "Real probe replaced Game 2 comment");
+            assertEquals("hello", db.loadGame(info0).getRootNode().getVariation(0).getComment(),
+                    "Real probe Game 0 comment at offset 12 must remain intact");
+        } finally {
+            db.close();
+        }
+
+        TwoCbhChessDatabase reopened = new TwoCbhChessDatabase(copyCbh.toString());
+        try {
+            reopened.scanGames();
+            assertEquals(3, reopened.getIndex().size(), "Reopened real probe has 3 games");
+            assertEquals("hello", reopened.loadGame(reopened.getIndex().get(0)).getRootNode().getVariation(0).getComment(),
+                    "Reopened real probe Game 0 comment at offset 12 intact");
+            assertEquals("hi", reopened.loadGame(reopened.getIndex().get(2)).getRootNode().getVariation(0).getComment(),
+                    "Reopened real probe Game 2 comment intact");
+        } finally {
+            reopened.close();
         }
     }
 

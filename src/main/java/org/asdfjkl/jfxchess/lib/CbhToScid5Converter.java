@@ -1760,7 +1760,7 @@ public final class CbhToScid5Converter {
                     for (int k = 0; k < batchCount; k++) {
                         int idx = sortOrder[k];
                         long off = batchCbaOffset[idx];
-                        if (off >= 12L && off + 24L <= cbaSize) {
+                        if (off >= TwoCbhChessDatabase.TWO_CBA_MIN_BLOCK_OFFSET && off + 24L <= cbaSize) {
                             if (TwoCbhChessDatabase.readUpToAt(cbaCh, off, hdr24, 24) == 24) {
                                 long magic = CbCommon.readI64LE(hdr24, 0);
                                 int pLen = CbCommon.readI32LE(hdr24, 8);

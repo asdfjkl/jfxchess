@@ -51,7 +51,8 @@ public class TwoCbhChessDatabase implements ChessDatabase {
     static final int TWO_CBH_HEADER_SIZE = 192;
     static final int TWO_CBH_RECORD_SIZE = 192;
     static final int TWO_CBA_HEADER_SIZE = 16;
-    static final long TWO_CBA_EMPTY_SENTINEL = 12L;
+    static final long TWO_CBA_MIN_BLOCK_OFFSET = 12L;
+    static final long TWO_CBA_NO_ANNOTATIONS = 0L;
     static final long TWO_CBG_MAGIC = 0x1122334455667788L;
     private static final int SCAN_BATCH_RECORDS = 2048;
 
@@ -564,7 +565,7 @@ public class TwoCbhChessDatabase implements ChessDatabase {
         // Reverse variation order so child 0 is mainline and siblings preserve C_rev order.
         CbhChessDatabase.reverseVariationOrder(game.getRootNode());
 
-        if (tgi.getCbaOffset() >= TWO_CBA_EMPTY_SENTINEL && twoCbaChannel != null) {
+        if (tgi.getCbaOffset() >= TWO_CBA_MIN_BLOCK_OFFSET && twoCbaChannel != null) {
             Map<Integer, CbhChessDatabase.MoveAnnotation> annotations =
                     readTwoCbaBlock(twoCbaChannel, tgi.getCbaOffset());
             if (!annotations.isEmpty()) {
@@ -768,7 +769,7 @@ public class TwoCbhChessDatabase implements ChessDatabase {
             FileChannel cbaChannel,
             long cbaOffset) throws IOException {
         long fileSize = cbaChannel.size();
-        if (cbaOffset < TWO_CBA_EMPTY_SENTINEL || cbaOffset + 24L > fileSize) {
+        if (cbaOffset < TWO_CBA_MIN_BLOCK_OFFSET || cbaOffset + 24L > fileSize) {
             return Collections.emptyMap();
         }
         byte[] hdr = new byte[24];
@@ -1087,8 +1088,8 @@ public class TwoCbhChessDatabase implements ChessDatabase {
                             int sourceId = namebase.findOrAddSource(source);
 
                             long cbgOffset = appendTwoCbgBlock(rawCbg);
-                            long cbaOffset = TWO_CBA_EMPTY_SENTINEL;
-                            if (srcCbaCh != null && srcInfo.getCbaOffset() >= TWO_CBA_EMPTY_SENTINEL) {
+                            long cbaOffset = TWO_CBA_NO_ANNOTATIONS;
+                            if (srcCbaCh != null && srcInfo.getCbaOffset() >= TWO_CBA_MIN_BLOCK_OFFSET) {
                                 byte[] rawCba = readRawMagicBlock(srcCbaCh, srcInfo.getCbaOffset());
                                 if (rawCba != null) {
                                     cbaOffset = appendTwoCbaBlock(rawCba);
@@ -1205,7 +1206,7 @@ public class TwoCbhChessDatabase implements ChessDatabase {
         int sourceId = namebase.findOrAddSource(newGame.getHeader("Source"));
 
         long cbgOffset = writeOrReplaceTwoCbgBlock(target.getCbgOffset(), enc.twoCbgBlock);
-        long cbaOffset = TWO_CBA_EMPTY_SENTINEL;
+        long cbaOffset = TWO_CBA_NO_ANNOTATIONS;
         if (enc.twoCbaBlock != null) {
             cbaOffset = writeOrReplaceTwoCbaBlock(target.getCbaOffset(), enc.twoCbaBlock);
         }
@@ -1475,7 +1476,7 @@ public class TwoCbhChessDatabase implements ChessDatabase {
 
     private long writeOrReplaceTwoCbaBlock(long oldOffset, byte[] newBlock) throws IOException {
         ensureTwoCbaWritableChannel();
-        if (oldOffset >= TWO_CBA_EMPTY_SENTINEL && oldOffset + 24L <= twoCbaChannel.size()) {
+        if (oldOffset >= TWO_CBA_MIN_BLOCK_OFFSET && oldOffset + 24L <= twoCbaChannel.size()) {
             byte[] hdr = new byte[24];
             if (readUpToAt(twoCbaChannel, oldOffset, hdr, 24) == 24) {
                 long magic = CbCommon.readI64LE(hdr, 0);
@@ -1499,7 +1500,7 @@ public class TwoCbhChessDatabase implements ChessDatabase {
         int sourceId = namebase.findOrAddSource(game.getHeader("Source"));
 
         long cbgOffset = appendTwoCbgBlock(enc.twoCbgBlock);
-        long cbaOffset = TWO_CBA_EMPTY_SENTINEL;
+        long cbaOffset = TWO_CBA_NO_ANNOTATIONS;
         if (enc.twoCbaBlock != null) {
             cbaOffset = appendTwoCbaBlock(enc.twoCbaBlock);
         }
