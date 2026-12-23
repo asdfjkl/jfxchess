@@ -221,13 +221,15 @@ public final class PlayerReportBuilder {
             if (target == null) {
                 continue;
             }
-            if (target.getPlayerId() >= 0) {
-                targetIds.add(target.getPlayerId());
-            }
             String clean = target.getName().trim();
             if (!clean.isEmpty()) {
-                targetNames.add(clean);
                 aliasSet.add(clean);
+            }
+            // Match findPlayerGames(): only name-only targets fall back to name matching.
+            if (target.getPlayerId() >= 0) {
+                targetIds.add(target.getPlayerId());
+            } else if (!clean.isEmpty()) {
+                targetNames.add(clean);
             }
         }
 
@@ -920,8 +922,9 @@ public final class PlayerReportBuilder {
                                        Set<String> targetNames) {
         if (!targetIds.isEmpty()) {
             int id = extractSideId(info, side);
-            if (id >= 0 && targetIds.contains(id)) {
-                return true;
+            if (id >= 0) {
+                // Valid DB player ID takes strict precedence over homonymous names.
+                return targetIds.contains(id);
             }
         }
         String name = (side == PlayerSide.WHITE) ? info.getWhite() : info.getBlack();

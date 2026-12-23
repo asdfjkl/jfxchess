@@ -35,6 +35,7 @@ import javax.xml.parsers.DocumentBuilderFactory;
 import java.awt.Component;
 import java.awt.Container;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -51,6 +52,20 @@ import java.util.zip.ZipInputStream;
 // End-to-end automated regression tests for Player Report stats, ECO, books, 4 DB formats, JSON, DOCX, PDF, and UI.
 public final class TestPlayerReport {
 
+    private static final int HOMONYM_WHITE_ID = 10;
+    private static final int HOMONYM_BLACK_ID = 20;
+    private static final int HOMONYM_WHITE_ELO = 2100;
+    private static final int HOMONYM_BLACK_ELO = 2350;
+    private static final int HOMONYM_BOOK_PLIES = 40;
+    private static final int HOMONYM_REF_YEAR = 2026;
+    private static final String HOMONYM_NAME = "Smith, John";
+
+    private static final int SN5_LENGTH_SHIFT = 3;
+    private static final int SN5_TYPE_MASK = 0x07;
+    private static final int SN5_VARINT_STEP = 7;
+    private static final int SN5_VARINT_MASK = 0x7F;
+    private static final int SN5_VARINT_CONT = 0x80;
+
     private TestPlayerReport() {
     }
 
@@ -58,6 +73,7 @@ public final class TestPlayerReport {
         statsAndMathTest();
         ecoAndBooksTest();
         allFourFormatsConsistencyTest();
+        homonymousIdPrecedenceTest();
         jsonRoundTripAndDbDeletionTest();
         jsonCodecHardeningTest();
         simpleJsonApiTest();
@@ -763,6 +779,157 @@ public final class TestPlayerReport {
         } finally {
             deleteDir(tempDir);
         }
+    }
+
+    // Verify player ID takes precedence over homonymous names in SCID5 self-name matchups.
+    private static void homonymousIdPrecedenceTest() {
+        System.out.println("Testing PlayerReportBuilder ID precedence over homonymous names...");
+        Path tempDir = null;
+        try {
+            tempDir = Files.createTempDirectory("jfxchess_pr_homonym_");
+            Path si5Path = tempDir.resolve("homonym.si5");
+            Path sn5Path = tempDir.resolve("homonym.sn5");
+            Path sg5Path = tempDir.resolve("homonym.sg5");
+
+            // Populate .sn5 with two distinct player IDs sharing the exact same display name.
+            ByteArrayOutputStream sn5Bytes = new ByteArrayOutputStream();
+            for (int id = 0; id <= HOMONYM_BLACK_ID; id++) {
+                String playerName = (id == HOMONYM_WHITE_ID || id == HOMONYM_BLACK_ID)
+                        ? HOMONYM_NAME
+                        : ("Filler, P" + id);
+                writeSn5Record(sn5Bytes, Scid5Namebase.NAME_PLAYER, playerName);
+            }
+            writeSn5Record(sn5Bytes, Scid5Namebase.NAME_EVENT, "Homonym Open");
+            writeSn5Record(sn5Bytes, Scid5Namebase.NAME_SITE, "Berlin");
+            writeSn5Record(sn5Bytes, Scid5Namebase.NAME_ROUND, "1");
+            Files.write(sn5Path, sn5Bytes.toByteArray());
+
+            // Encode one Sicilian Najdorf game won by Black (ID 20) against White (ID 10).
+            PgnReader reader = new PgnReader();
+            Game game = reader.readGame(
+                    "[Event \"Homonym Open\"]\n[Site \"Berlin\"]\n[Date \"2025.06.01\"]\n[Round \"1\"]\n"
+                            + "[White \"" + HOMONYM_NAME + "\"]\n[Black \"" + HOMONYM_NAME + "\"]\n"
+                            + "[Result \"0-1\"]\n[WhiteElo \"" + HOMONYM_WHITE_ELO + "\"]\n"
+                            + "[BlackElo \"" + HOMONYM_BLACK_ELO + "\"]\n\n"
+                            + "1. e4 c5 2. Nf3 d6 3. d4 cxd4 4. Nxd4 Nf6 5. Nc3 a6 0-1\n");
+            Scid5EncodeResult enc = Scid5MoveEncoder.encode(game);
+            Files.write(sg5Path, Arrays.copyOf(enc.data, enc.dataSize));
+
+            Scid5GameInfo entry = new Scid5GameInfo(0);
+            entry.setSg5Offset(0L);
+            entry.setSg5Length(enc.dataSize);
+            entry.setWhiteId(HOMONYM_WHITE_ID);
+            entry.setBlackId(HOMONYM_BLACK_ID);
+            entry.setEventId(0);
+            entry.setSiteId(0);
+            entry.setRoundId(0);
+            entry.setWhiteEloVal(HOMONYM_WHITE_ELO);
+            entry.setBlackEloVal(HOMONYM_BLACK_ELO);
+            entry.setGameDatePacked(Scid5GameInfo.encodeDate("2025.06.01"));
+            entry.setResult("0-1");
+            entry.setHalfMoves(enc.halfMoves);
+            entry.setFlags(enc.flags);
+            entry.setFinalMatSig(enc.finalMatSig);
+            entry.setHomePawnCount(enc.homePawnCount);
+            entry.setHomePawnData(enc.homePawnData);
+            entry.markValid();
+            Scid5Index.appendEntry(si5Path, entry);
+
+            Scid5ChessDatabase db = new Scid5ChessDatabase(si5Path.toString());
+            try {
+                db.scanGames();
+                assertEquals(1, db.getIndex().size(), "Expected 1 game in homonym SCID5 DB");
+                Scid5GameInfo row = (Scid5GameInfo) db.getIndex().get(0);
+                assertEquals(HOMONYM_WHITE_ID, row.getWhiteId(), "White player ID");
+                assertEquals(HOMONYM_BLACK_ID, row.getBlackId(), "Black player ID");
+                assertEquals(HOMONYM_NAME, row.getWhite(), "White display name");
+                assertEquals(HOMONYM_NAME, row.getBlack(), "Black display name");
+
+                PlayerSummary blackTarget = db.playerFromGame(row, PlayerSide.BLACK);
+                assertTrue(blackTarget != null, "Black target resolved");
+                assertEquals(HOMONYM_BLACK_ID, blackTarget.getPlayerId(), "Black target ID");
+
+                PlayerReport blackReport = PlayerReportBuilder.build(
+                        db, List.of(blackTarget), HOMONYM_BOOK_PLIES, HOMONYM_REF_YEAR, null);
+                assertBlackHomonymReport(blackReport, "ID 20 only");
+
+                // Even when a name-only homonym target accompanies ID 20, ID precedence must hold.
+                PlayerSummary nameOnlyHomonym = PlayerSummary.forTarget(PlayerSummary.NO_PLAYER_ID, HOMONYM_NAME);
+                PlayerReport mixedReport = PlayerReportBuilder.build(
+                        db, List.of(blackTarget, nameOnlyHomonym), HOMONYM_BOOK_PLIES, HOMONYM_REF_YEAR, null);
+                assertBlackHomonymReport(mixedReport, "ID 20 + name-only homonym");
+
+                PlayerSummary whiteTarget = db.playerFromGame(row, PlayerSide.WHITE);
+                assertTrue(whiteTarget != null, "White target resolved");
+                assertEquals(HOMONYM_WHITE_ID, whiteTarget.getPlayerId(), "White target ID");
+
+                PlayerReport whiteReport = PlayerReportBuilder.build(
+                        db, List.of(whiteTarget), HOMONYM_BOOK_PLIES, HOMONYM_REF_YEAR, null);
+                assertEquals(1, whiteReport.getTotalGames(), "ID 10 total games");
+                assertEquals(0, whiteReport.getWins(), "ID 10 wins");
+                assertEquals(1, whiteReport.getLosses(), "ID 10 losses");
+                assertEquals(1, whiteReport.getWhiteStats().getGames(), "ID 10 White games");
+                assertEquals(0, whiteReport.getBlackStats().getGames(), "ID 10 Black games");
+                assertEquals(HOMONYM_WHITE_ELO, whiteReport.getLatestElo(), "ID 10 White Elo");
+                assertEquals(HOMONYM_BLACK_ELO, whiteReport.getAvgOppElo(), "ID 10 opp Elo");
+                assertEquals(1, whiteReport.getWhiteFirstMoves().size(), "ID 10 White 1st move recorded");
+                assertEquals("e4", whiteReport.getWhiteFirstMoves().get(0).getSan(), "ID 10 played 1.e4");
+                assertTrue(whiteReport.getBlackVsE4().isEmpty(), "ID 10 has no Black repertoire");
+            } finally {
+                db.close();
+            }
+            System.out.println("  homonymousIdPrecedenceTest PASSED.");
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        } finally {
+            deleteDir(tempDir);
+        }
+    }
+
+    private static void assertBlackHomonymReport(PlayerReport report, String label) {
+        assertEquals(HOMONYM_NAME, report.getPlayerName(), label + ": player name");
+        assertEquals(1, report.getTotalGames(), label + ": total games");
+        assertEquals(1, report.getWins(), label + ": wins");
+        assertEquals(0, report.getDraws(), label + ": draws");
+        assertEquals(0, report.getLosses(), label + ": losses");
+
+        assertEquals(0, report.getWhiteStats().getGames(), label + ": White games");
+        assertEquals(1, report.getBlackStats().getGames(), label + ": Black games");
+        assertEquals(1, report.getBlackStats().getWins(), label + ": Black wins");
+        assertEquals(0, report.getBlackStats().getLosses(), label + ": Black losses");
+
+        assertEquals(HOMONYM_BLACK_ELO, report.getLatestElo(), label + ": Black Elo");
+        assertEquals(HOMONYM_BLACK_ELO, report.getPeakElo(), label + ": Black peak Elo");
+        assertEquals(HOMONYM_WHITE_ELO, report.getAvgOppElo(), label + ": White opponent Elo");
+
+        assertTrue(report.getWhiteFirstMoves().isEmpty(), label + ": no White repertoire moves");
+        assertEquals(1, report.getBlackVsE4().size(), label + ": Black vs e4 repertoire count");
+        assertEquals("c5", report.getBlackVsE4().get(0).getSan(), label + ": Black played 1...c5");
+        assertTrue(report.getOpenings(PlayerSide.WHITE, PlayerReport.OpeningGrouping.FAMILY).isEmpty(),
+                label + ": no White opening families");
+        List<PlayerReport.OpeningStat> blackVars = report.getOpenings(
+                PlayerSide.BLACK, PlayerReport.OpeningGrouping.VARIATION);
+        assertEquals(1, blackVars.size(), label + ": 1 Black opening variation");
+        assertTrue(blackVars.get(0).getName().contains("Najdorf"),
+                label + ": expected Najdorf in Black repertoire, got " + blackVars.get(0).getName());
+
+        assertTrue(report.getWhiteBook().getEntries().isEmpty(), label + ": White book empty");
+        assertTrue(!report.getBlackBook().getEntries().isEmpty(), label + ": Black book populated");
+        assertEquals(1, report.getRecentGames().size(), label + ": recent games count");
+        assertEquals(PlayerSide.BLACK, report.getRecentGames().get(0).getColor(), label + ": recent color BLACK");
+        assertEquals(PlayerReport.GameOutcome.WIN, report.getRecentGames().get(0).getOutcome(),
+                label + ": recent outcome WIN");
+    }
+
+    private static void writeSn5Record(ByteArrayOutputStream out, int type, String value) {
+        byte[] utf8 = value.getBytes(StandardCharsets.UTF_8);
+        long header = (((long) utf8.length) << SN5_LENGTH_SHIFT) | (type & SN5_TYPE_MASK);
+        while ((header & ~((long) SN5_VARINT_MASK)) != 0L) {
+            out.write((int) ((header & SN5_VARINT_MASK) | SN5_VARINT_CONT));
+            header >>>= SN5_VARINT_STEP;
+        }
+        out.write((int) (header & SN5_VARINT_MASK));
+        out.writeBytes(utf8);
     }
 
     private static void collectButtonLabels(Container container, List<String> out) {
