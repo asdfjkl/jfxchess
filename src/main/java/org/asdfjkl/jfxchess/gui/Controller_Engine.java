@@ -43,6 +43,12 @@ public class Controller_Engine implements PropertyChangeListener {
     private static final String PROP_SESSION_ADDED = "sessionAdded";
     private static final String PROP_SESSION_REMOVED = "sessionRemoved";
     private static final String PROP_ENGINE_INFO_FROM_THREAD = "engineInfoFromThread";
+    private static final String CMD_STOP = "stop";
+    private static final String CMD_ISREADY = "isready";
+    private static final String UCI_NO_MOVE = "(none)";
+    private static final String UCI_NULL_MOVE = "0000";
+    private static final int MIN_BESTMOVE_FIELDS = 2;
+    private static final int FULL_BESTMOVE_FIELDS = 7;
 
     private final Model_JFXChess model;
     private final Set<EngineSession> registeredEngineSessions = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -370,7 +376,8 @@ public class Controller_Engine implements PropertyChangeListener {
     }
 
     public void sendNewPosition(GameSession session, String s) {
-        sendCommand(session, "stop");
+        sendCommand(session, CMD_STOP);
+        sendCommand(session, CMD_ISREADY);
         sendCommand(session, s);
     }
 
@@ -900,7 +907,7 @@ public class Controller_Engine implements PropertyChangeListener {
     }
 
     public void handleBestMove(GameSession session, String bestmove) {
-        if (session == null) {
+        if (session == null || bestmove == null || bestmove.isEmpty()) {
             return;
         }
         int mode = session.getMode();
@@ -908,9 +915,17 @@ public class Controller_Engine implements PropertyChangeListener {
             return;
         }
         String[] bestmoveItems = bestmove.split("\\|");
+        if (bestmoveItems.length < MIN_BESTMOVE_FIELDS) {
+            return;
+        }
 
-        String zobristString = bestmoveItems[bestmoveItems.length - 1];
-        long zobrist = Long.parseLong(zobristString);
+        String zobristString = bestmoveItems[bestmoveItems.length - 1].trim();
+        long zobrist;
+        try {
+            zobrist = Long.parseLong(zobristString);
+        } catch (NumberFormatException e) {
+            return;
+        }
 
         if (zobrist != session.getGame().getCurrentNode().getBoard().getZobrist()) {
             // if this bestmove is for a different position than the current,
@@ -930,9 +945,20 @@ public class Controller_Engine implements PropertyChangeListener {
                 mode == Model_JFXChess.MODE_PLAY_BLACK  ||
                 mode == Model_JFXChess.MODE_PLAYOUT_POSITION) {
 
-            // todo: catch Exceptions!
-            String uci = bestmoveItems[1].split(" ")[0];
-            Move m = new Move(uci);
+            String moveField = bestmoveItems[1].trim();
+            if (moveField.isEmpty()) {
+                return;
+            }
+            String uci = moveField.split("\\s+")[0];
+            if (uci.isEmpty() || UCI_NO_MOVE.equals(uci) || UCI_NULL_MOVE.equals(uci)) {
+                return;
+            }
+            Move m;
+            try {
+                m = new Move(uci);
+            } catch (IllegalArgumentException e) {
+                return;
+            }
             Board b = session.getGame().getCurrentNode().getBoard();
             if (b.isLegal(m)) {
                 if (mode == Model_JFXChess.MODE_PLAY_WHITE && b.turn == CONSTANTS.BLACK) {
@@ -961,6 +987,17 @@ public class Controller_Engine implements PropertyChangeListener {
         }
 
         if (mode == Model_JFXChess.MODE_GAME_ANALYSIS) {
+            if (bestmoveItems.length < FULL_BESTMOVE_FIELDS) {
+                return;
+            }
+            int parsedEval;
+            int parsedMate;
+            try {
+                parsedEval = Integer.parseInt(bestmoveItems[2]);
+                parsedMate = Integer.parseInt(bestmoveItems[5]);
+            } catch (NumberFormatException e) {
+                return;
+            }
 
             // first update information for current node
             model.childBestPv = model.currentBestPv;
@@ -969,9 +1006,9 @@ public class Controller_Engine implements PropertyChangeListener {
             model.childMateInMoves = model.currentMateInMoves;
 
             model.currentBestPv = bestmoveItems[3];
-            model.currentBestEval = Integer.parseInt(bestmoveItems[2]);
+            model.currentBestEval = parsedEval;
             model.currentIsMate = bestmoveItems[4].equals("true");
-            model.currentMateInMoves = Integer.parseInt(bestmoveItems[5]);
+            model.currentMateInMoves = parsedMate;
 
             // double check, since some engines misreport / report not quickly enough
             if (session.getGame().getCurrentNode().getBoard().isCheckmate()) {
@@ -1125,7 +1162,7 @@ public class Controller_Engine implements PropertyChangeListener {
     }
 
     public void handleNewEngineInfo(GameSession session, String s) {
-        if (session == null) {
+        if (session == null || s == null) {
             return;
         }
         // we show info only during analysis, not when playing

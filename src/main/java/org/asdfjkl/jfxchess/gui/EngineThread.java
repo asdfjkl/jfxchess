@@ -39,6 +39,23 @@ public class EngineThread extends Thread {
 
     private static final String CMD_QUIT = "quit";
     private static final String CMD_START_PREFIX = "start ";
+    private static final String CMD_UCI = "uci";
+    private static final String CMD_STOP = "stop";
+    private static final String CMD_ISREADY = "isready";
+    private static final String CMD_SETOPTION_PREFIX = "setoption";
+    private static final String CMD_MULTIPV_PREFIX = "setoption name MultiPV value ";
+    private static final String CMD_POSITION_PREFIX = "position ";
+    private static final String CMD_POSITION_FEN = "position fen ";
+    private static final String CMD_POSITION_STARTPOS = "position startpos";
+    private static final String RESP_UCIOK = "uciok";
+    private static final String RESP_READYOK = "readyok";
+    private static final String RESP_BESTMOVE = "bestmove";
+    private static final String RESP_INFO_STRING = "info string";
+    private static final String EVENT_INFO_PREFIX = "INFO ";
+    private static final String EVENT_BESTMOVE_PREFIX = "BESTMOVE|";
+    private static final int MAX_LINES_PER_TICK = 100;
+    private static final long INFO_EMIT_INTERVAL_MS = 100L;
+    private static final long BESTMOVE_EMIT_INTERVAL_MS = 800L;
     private static final long ACTIVE_SLEEP_MS = 1L;
     private static final long IDLE_POLL_MS = 100L;
     private static final long QUIT_WAIT_MS = 500L;
@@ -69,6 +86,8 @@ public class EngineThread extends Thread {
 
     private boolean readyok = false;
     private boolean uciok = false;
+    private boolean waitingReady = false;
+    private boolean discardOutput = false;
 
     private String sharedString;
     private final PropertyChangeSupport support = new PropertyChangeSupport(this);
@@ -116,7 +135,7 @@ public class EngineThread extends Thread {
     private void take_write_and_flush(String cmd) {
         try {
             String ignored = cmdQueue.poll(100, TimeUnit.MILLISECONDS); // <- FIX
-            if (ignored == null) {
+            if (ignored == null || engineInput == null) {
                 return;
             }
             engineInput.write(cmd + "\n");
@@ -286,10 +305,196 @@ public class EngineThread extends Thread {
 
             readyok = false;
             uciok = false;
+            waitingReady = false;
+            discardOutput = false;
         } catch (IOException e) {
             e.printStackTrace(System.out);
         }
         this.engineInfo.strength = -1;
+    }
+
+    // Parse one engine stdout line using the unified UCI readyok/discard state machine.
+    private void processOutputLine(String line) {
+        String trimmed = line.trim();
+        if (RESP_UCIOK.equals(trimmed)) {
+            uciok = true;
+            readyok = true;
+            waitingReady = false;
+            discardOutput = false;
+            return;
+        }
+        if (RESP_READYOK.equals(trimmed)) {
+            readyok = true;
+            waitingReady = false;
+            discardOutput = false;
+            return;
+        }
+        if (discardOutput || trimmed.isEmpty()) {
+            return;
+        }
+        if (isBestmoveLine(trimmed)) {
+            handleBestmoveLine(trimmed);
+            return;
+        }
+        if (trimmed.startsWith(RESP_INFO_STRING)) {
+            return;
+        }
+        try {
+            engineInfo.update(line);
+        } catch (RuntimeException ignored) {
+            // Keep EngineThread alive on malformed engine output.
+        }
+    }
+
+    private boolean isBestmoveLine(String trimmed) {
+        if (!trimmed.startsWith(RESP_BESTMOVE)) {
+            return false;
+        }
+        if (trimmed.length() == RESP_BESTMOVE.length()) {
+            return true;
+        }
+        return Character.isWhitespace(trimmed.charAt(RESP_BESTMOVE.length()));
+    }
+
+    private void handleBestmoveLine(String trimmed) {
+        if (engineInfo.zobrist == 0L) {
+            return;
+        }
+        try {
+            String movePayload = trimmed.substring(RESP_BESTMOVE.length()).trim();
+            if (movePayload.isEmpty()) {
+                return;
+            }
+            String formatted = EVENT_BESTMOVE_PREFIX
+                    + movePayload
+                    + "|" + engineInfo.score.get(0)
+                    + "|" + String.join(" ", engineInfo.pvList)
+                    + "|" + engineInfo.seesMate.get(0)
+                    + "|" + engineInfo.mate.get(0)
+                    + "|" + engineInfo.zobrist;
+            engineInfo.bestmove = formatted;
+            setSharedString(formatted);
+            lastBestmoveUpdate = System.currentTimeMillis();
+        } catch (RuntimeException ignored) {
+            // Keep EngineThread alive on malformed bestmove lines.
+        }
+    }
+
+    private void updateMultiPvCount(String cmd) {
+        if (!cmd.startsWith(CMD_MULTIPV_PREFIX)) {
+            return;
+        }
+        try {
+            int parsed = Integer.parseInt(cmd.substring(CMD_MULTIPV_PREFIX.length()).trim());
+            if (parsed >= 1) {
+                engineInfo.nrPvLines = Math.min(parsed, Model_JFXChess.MAX_PV);
+            }
+        } catch (NumberFormatException ignored) {
+        }
+    }
+
+    private void updatePositionState(String cmd) {
+        Matcher matchMoves = REG_MOVES.matcher(cmd);
+        int cnt = 0;
+        while (matchMoves.find()) {
+            cnt++;
+        }
+        if (cnt > 0) {
+            engineInfo.halfmoves = cnt;
+        }
+        if (cmd.startsWith(CMD_POSITION_FEN) || cmd.startsWith(CMD_POSITION_STARTPOS)) {
+            engineInfo.setFen(cmd);
+        }
+    }
+
+    // Dispatch one queued outbound UCI command in exact 10-step protocol precedence.
+    private void dispatchNextCommand() {
+        String cmd = cmdQueue.peek();
+        if (cmd == null) {
+            return;
+        }
+
+        // 1. Always handle quit first so hung or non-UCI binaries terminate immediately.
+        if (CMD_QUIT.equals(cmd)) {
+            cmdQueue.poll();
+            engineInfo.clear();
+            cleanupProcess();
+            uciok = false;
+            readyok = false;
+            waitingReady = false;
+            discardOutput = false;
+            return;
+        }
+
+        // 2. Leave start queued until the previous process has exited.
+        if (cmd.startsWith(CMD_START_PREFIX)) {
+            return;
+        }
+
+        // 3. Send uci and reset handshake/readiness state.
+        if (CMD_UCI.equals(cmd)) {
+            take_write_and_flush(cmd);
+            uciok = false;
+            readyok = false;
+            waitingReady = false;
+            discardOutput = false;
+            return;
+        }
+
+        // 4. Gate: wait for uciok unless a quit is pending.
+        if (!uciok) {
+            if (hasPendingQuit()) {
+                dropUntilQuit();
+            }
+            return;
+        }
+
+        // 5. Stop current search and discard stale output until readyok.
+        if (CMD_STOP.equals(cmd)) {
+            take_write_and_flush(cmd);
+            discardOutput = true;
+            engineInfo.bestmove = "";
+            return;
+        }
+
+        // 6. Barrier: allow one in-flight isready at a time.
+        if (CMD_ISREADY.equals(cmd)) {
+            if (waitingReady) {
+                if (hasPendingQuit()) {
+                    dropUntilQuit();
+                }
+                return;
+            }
+            take_write_and_flush(cmd);
+            readyok = false;
+            waitingReady = true;
+            return;
+        }
+
+        // 7. Gate: wait for readyok before setoption, position, or go.
+        if (!readyok) {
+            if (hasPendingQuit()) {
+                dropUntilQuit();
+            }
+            return;
+        }
+
+        // 8. setoption runs only when uciok && readyok.
+        if (cmd.startsWith(CMD_SETOPTION_PREFIX)) {
+            updateMultiPvCount(cmd);
+            take_write_and_flush(cmd);
+            return;
+        }
+
+        // 9. position runs only when uciok && readyok after previous search drained.
+        if (cmd.startsWith(CMD_POSITION_PREFIX)) {
+            updatePositionState(cmd);
+            take_write_and_flush(cmd);
+            return;
+        }
+
+        // 10. Any remaining command (go, ucinewgame, etc.).
+        take_write_and_flush(cmd);
     }
 
     @Override
@@ -327,38 +532,16 @@ public class EngineThread extends Thread {
                 if (engineOutput != null) {
                     int linesRead = 0;
                     try {
-                        while (engineOutput.ready() && linesRead < 100) {
+                        while (engineOutput != null && engineOutput.ready() && linesRead < MAX_LINES_PER_TICK) {
                             String line = engineOutput.readLine();
                             if (line == null) {
                                 closeQuietly(engineOutput);
                                 engineOutput = null;
+                                closeQuietly(engineInput);
+                                engineInput = null;
                                 break;
                             }
-
-                            if (line.contains("readyok")) {
-                                readyok = true;
-                                continue;
-                            }
-                            if (line.contains("uciok")) {
-                                uciok = true;
-                                continue;
-                            }
-                            if (!line.isEmpty()) {
-                                if (line.startsWith("bestmove")) {
-                                    engineInfo.bestmove = "BESTMOVE|"
-                                            + line.substring(9)
-                                            +"|"+engineInfo.score.get(0)
-                                            +"|"+String.join(" ", engineInfo.pvList)
-                                            +"|"+engineInfo.seesMate.get(0)
-                                            +"|"+engineInfo.mate.get(0)
-                                            +"|"+engineInfo.zobrist;
-                                    linesRead++;
-                                    continue;
-                                }
-                                // update engine info with
-                                // other output lines
-                                engineInfo.update(line);
-                            }
+                            processOutputLine(line);
                             linesRead++;
                         }
                     } catch (IOException e) {
@@ -366,129 +549,31 @@ public class EngineThread extends Thread {
                     }
                 }
 
-                // send update to GUI
-                long currentMs = System.currentTimeMillis();
-                if ((currentMs - lastInfoUpdate) > 100) {
-                    setSharedString("INFO " + engineInfo.toHtml());
-                    lastInfoUpdate = currentMs;
+                if (engineIsOn() && !cmdQueue.isEmpty()) {
+                    dispatchNextCommand();
                 }
 
-                // we need to constantly send "bestmove". If we only send it once,
-                // and the user keeps flooding the GUI with events, i.e. by frequently resizing
-                // the window or other inputs, the GUI might skip to handle (the only one)
-                // bestmove info. Instead, the GUI will receive bestmove frequently
-                // but ignore the info, if already processed.
-                if ((currentMs - lastBestmoveUpdate) > 800) {
-                    setSharedString(engineInfo.bestmove);
-                    lastBestmoveUpdate = currentMs;
-                }
-
-                if (!engineIsOn()) {
-                    continue;
-                }
-
-                // When we have come this far in the while-loop
-                // we know that the process is alive -> engine is running.
-                // The commands uci, quit, setoption and isready are
-                // treated in special ways. We are not expecting any
-                // other commands from the engine controller until isready
-                // has been sent at least once, and we have received readyok
-                // from the engine.
-                if (!cmdQueue.isEmpty()) {
-                    // The problem of sending stop first if we are in "go infinite"-mode
-                    // is handled in EngineController.
-                    // Don't remove from queue until we know which command it is.
-                    // It could be some other command just waiting for us to
-                    // pass the readyok check below, now or in the next loop, maybe.
-                    String cmd = cmdQueue.peek();
-                    if (cmd == null) {
-                        // What to do here?
-                        // Better luck next loop!
-                        continue;
-                    }
-
-                    // Always handle quit first so hung or non-UCI binaries terminate immediately.
-                    if (cmd.equals(CMD_QUIT)) {
-                        cmdQueue.poll();
-                        engineInfo.clear();
-                        cleanupProcess();
-                        uciok = false;
-                        readyok = false;
-                        if (Thread.currentThread().isInterrupted()) {
-                            break;
+                // Emit periodic INFO and non-empty BESTMOVE updates only when active and not discarding.
+                if (engineIsOn() && !discardOutput) {
+                    long currentMs = System.currentTimeMillis();
+                    if ((currentMs - lastInfoUpdate) > INFO_EMIT_INTERVAL_MS) {
+                        try {
+                            setSharedString(EVENT_INFO_PREFIX + engineInfo.toHtml());
+                        } catch (RuntimeException ignored) {
                         }
-                        continue;
+                        lastInfoUpdate = currentMs;
                     }
 
-                    // even after stop, quit and waiting for the process to die,
-                    // the process.isAlive() method can take time
-                    // before it answers false. So when restarting, the start
-                    // command was being sent to the dead engine as a normal
-                    // command below. The following statement prevents that.
-                    if (cmd.startsWith(CMD_START_PREFIX)) {
-                        continue;
-                    }
-
-                    // The command uci must be sent immediately after startup.
-                    // Some engines will not report readyok on isready directly
-                    // after startup (like e.g. arasan). thus we require of the
-                    // engine controller to always send 'uci' after starting an
-                    // engine process by the start command.
-                    if (cmd.equals("uci")) {
-                        take_write_and_flush(cmd);
-                        uciok = false;
-                        // Set the uciok flag to false.
-                        // This thread won't send any other commands
-                        // until uciok has been received.
-                        continue;
-                    }
-
-                    // Go no further until we have received uciok, unless a quit is pending.
-                    if (!uciok) {
-                        if (hasPendingQuit()) {
-                            dropUntilQuit();
+                    // Periodically re-emit non-empty bestmove while not discarding stopped search output.
+                    if ((currentMs - lastBestmoveUpdate) > BESTMOVE_EMIT_INTERVAL_MS) {
+                        if (!engineInfo.bestmove.isEmpty()) {
+                            try {
+                                setSharedString(engineInfo.bestmove);
+                            } catch (RuntimeException ignored) {
+                            }
                         }
-                        continue;
+                        lastBestmoveUpdate = currentMs;
                     }
-
-                    // We can (and maybe should, according to the UCI-protocol),
-                    // be ready to send the setoption commands directly after uciok
-                    // has been received.
-                    if (cmd.startsWith("setoption")) {
-                        if (cmd.startsWith("setoption name MultiPV value")) {
-                            engineInfo.nrPvLines = Integer.parseInt(cmd.substring(29));
-                        }
-                        take_write_and_flush(cmd);
-                        continue;
-                    }
-
-                    if (cmd.equals("stop")) {
-                        take_write_and_flush(cmd);
-                        continue;
-                    }
-
-                    if (cmd.equals("isready")) {
-                        readyok = false;
-                        take_write_and_flush(cmd);
-                        continue;
-                    }
-
-                    if (!readyok) {
-                        continue;
-                    }
-
-                    if (cmd.startsWith("position")) {
-                        Matcher matchMoves = REG_MOVES.matcher(cmd);
-                        int cnt = 0;
-                        while (matchMoves.find()) cnt++;
-                        if (cnt > 0) engineInfo.halfmoves = cnt;
-                    }
-
-                    if ((cmd.startsWith("position fen")) || (cmd.startsWith("position startpos"))) {
-                        engineInfo.setFen(cmd);
-                    }
-
-                    take_write_and_flush(cmd);
                 }
             }
 
