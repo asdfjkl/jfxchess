@@ -97,16 +97,6 @@ public class Model_JFXChess {
     // he is not able to/does not accidentally move the computer's pieces
     // on the computer's turn
 
-    public String currentBestPv = "";
-    public int currentBestEval = 0;
-    public int currentMateInMoves = -1;
-    public boolean currentIsMate = false;
-
-    public String childBestPv = "";
-    public int childBestEval = 0;
-    public int childMateInMoves = -1;
-    public boolean childIsMate = false;
-
     public PolyglotExt extBook = new PolyglotExt();
 
     private int defaultAnalysisThinkTimeSecs = DEFAULT_ANALYSIS_SECS;
