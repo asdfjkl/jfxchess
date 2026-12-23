@@ -40,6 +40,10 @@ final class TwoCbhNamebase implements AutoCloseable {
     private static final int PLAYER_CACHE_LIMIT = 65536;
     private static final int EVENT_CACHE_LIMIT = 32768;
     private static final int MISC_CACHE_LIMIT = 8192;
+    private static final int SLOT_PLAYER = 0;
+    private static final int SLOT_TOURNAMENT = 1;
+    private static final int SLOT_SOURCE = 2;
+    private static final int SLOT_ANNOTATOR = 3;
 
     static final int DEFAULT_HEADER_SIZE = 184;
     static final int DEFAULT_SLOT_COUNT = 6;
@@ -443,7 +447,10 @@ final class TwoCbhNamebase implements AutoCloseable {
     }
 
     String readPlayerUncached(int id) {
-        byte[] buf = readSlotRecord(0, id, 256);
+        if (id < 0 || channel == null || slotCount <= SLOT_PLAYER || id >= entryCounts[SLOT_PLAYER]) {
+            return "";
+        }
+        byte[] buf = readSlotRecord(SLOT_PLAYER, id, slotSizes[SLOT_PLAYER]);
         if (buf == null) {
             return "";
         }
@@ -473,7 +480,7 @@ final class TwoCbhNamebase implements AutoCloseable {
         }
         String decodedEvent;
         String decodedSite;
-        byte[] buf = readSlotRecord(1, id, 256);
+        byte[] buf = readSlotRecord(SLOT_TOURNAMENT, id, slotSizes[SLOT_TOURNAMENT]);
         if (buf == null) {
             decodedSite = "";
             decodedEvent = "";
@@ -536,7 +543,7 @@ final class TwoCbhNamebase implements AutoCloseable {
                 return cached;
             }
         }
-        byte[] buf = readSlotRecord(2, id, 220);
+        byte[] buf = readSlotRecord(SLOT_SOURCE, id, slotSizes[SLOT_SOURCE]);
         String title = "";
         if (buf != null && buf.length >= 8) {
             int[] cursor = new int[]{4};
@@ -565,7 +572,7 @@ final class TwoCbhNamebase implements AutoCloseable {
                 return cached;
             }
         }
-        byte[] buf = readSlotRecord(3, id, 256);
+        byte[] buf = readSlotRecord(SLOT_ANNOTATOR, id, slotSizes[SLOT_ANNOTATOR]);
         String name = "";
         if (buf != null && buf.length >= 8) {
             int[] cursor = new int[]{4};

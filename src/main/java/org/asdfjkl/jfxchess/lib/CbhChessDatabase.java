@@ -53,6 +53,7 @@ public class CbhChessDatabase implements ChessDatabase {
     static final int CBG_HEADER_SIZE = 26;
     static final int CBA_HEADER_SIZE = 26;
     private static final int SCAN_BATCH_RECORDS = 4096;
+    private static final String[] NAMEBASE_EXTENSIONS = {".cbp", ".cbt", ".cbc", ".cbs"};
 
     private Path basePath;
     private Path cbhPath;
@@ -113,6 +114,23 @@ public class CbhChessDatabase implements ChessDatabase {
         return p;
     }
 
+    // Probe existing namebase siblings so a read-only .cbp/.cbt/.cbc/.cbs marks the DB read-only.
+    private static boolean hasReadOnlyNamebase(Path base) {
+        for (String ext : NAMEBASE_EXTENSIONS) {
+            Path sibling = resolveExistingSibling(base, ext);
+            if (!Files.exists(sibling)) {
+                continue;
+            }
+            try (FileChannel ignored = FileChannel.open(
+                    sibling, StandardOpenOption.READ, StandardOpenOption.WRITE)) {
+                // Probe OS write permission without modifying file contents.
+            } catch (IOException e) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     @Override
     public boolean isReadOnly() {
         return readOnly;
@@ -135,12 +153,16 @@ public class CbhChessDatabase implements ChessDatabase {
         this.cbaPath = cba;
 
         this.namebase.load(base);
-        boolean ro = false;
-        try {
-            this.cbhChannel = FileChannel.open(cbh, StandardOpenOption.READ, StandardOpenOption.WRITE);
-        } catch (IOException e) {
+        boolean ro = hasReadOnlyNamebase(base);
+        if (!ro) {
+            try {
+                this.cbhChannel = FileChannel.open(cbh, StandardOpenOption.READ, StandardOpenOption.WRITE);
+            } catch (IOException e) {
+                this.cbhChannel = FileChannel.open(cbh, StandardOpenOption.READ);
+                ro = true;
+            }
+        } else {
             this.cbhChannel = FileChannel.open(cbh, StandardOpenOption.READ);
-            ro = true;
         }
         if (Files.exists(cbg)) {
             if (!ro) {

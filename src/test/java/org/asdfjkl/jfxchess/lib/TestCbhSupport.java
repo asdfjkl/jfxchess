@@ -96,6 +96,11 @@ public final class TestCbhSupport {
             // 4. Parallel search corrupt-record isolation & per-chunk Future recovery
             verifyCorruptCbgSearch(tempDir);
 
+            // 5. CBH namebase slack resolution (28/32), read-only sibling check, and rollback
+            verifyCbhSlabSlack(tempDir);
+            verifyCbhRoNamebase(tempDir);
+            verifyCbhNamebaseRollback(tempDir);
+
             System.out.println("  syntheticCbhStandardAndFeaturesTest PASSED.");
         } catch (IOException e) {
             throw new RuntimeException(e);
@@ -705,6 +710,227 @@ public final class TestCbhSupport {
         }
     }
 
+    // Verify CBH entity slabs with trailing slack or truncation resolve 28/32 headers cleanly.
+    private static void verifyCbhSlabSlack(Path tempDir) throws IOException {
+        final int[] headerSizes = {32, 28};
+        final int nonAlignedCbpSlack = 19;
+        final int nonAlignedCbtSlack = 17;
+        final int alignedCbcSlack = 62;
+        final int alignedCbsSlack = 68;
+
+        for (int hdrSize : headerSizes) {
+            Path base = tempDir.resolve("slack_hdr_" + hdrSize);
+            writeSyntheticCbhDatabase(base, hdrSize, 26);
+            appendSlackBytes(Path.of(base.toString() + ".cbp"), nonAlignedCbpSlack);
+            appendSlackBytes(Path.of(base.toString() + ".cbt"), nonAlignedCbtSlack);
+            appendSlackBytes(Path.of(base.toString() + ".cbc"), alignedCbcSlack);
+            appendSlackBytes(Path.of(base.toString() + ".cbs"), alignedCbsSlack);
+
+            CbhChessDatabase db = new CbhChessDatabase(base.toString() + ".cbh");
+            try {
+                db.scanGames();
+                assertEquals(3, db.getNamebase().getPlayerCount(), "Slack hdr=" + hdrSize + " player count");
+                assertEquals(1, db.getNamebase().getTournamentCount(), "Slack hdr=" + hdrSize + " tour count");
+                assertEquals(1, db.getNamebase().getAnnotatorCount(), "Slack hdr=" + hdrSize + " anno count");
+                assertEquals(1, db.getNamebase().getSourceCount(), "Slack hdr=" + hdrSize + " source count");
+
+                GameInfo info0 = db.getIndex().get(0);
+                assertEquals("Fischer, Bobby", info0.getWhite(), "Slack hdr=" + hdrSize + " White");
+                assertEquals("Spassky, Boris", info0.getBlack(), "Slack hdr=" + hdrSize + " Black");
+                assertEquals("Winter Cup", info0.getEvent(), "Slack hdr=" + hdrSize + " Event");
+                assertEquals("Zurich", info0.getSite(), "Slack hdr=" + hdrSize + " Site");
+
+                Game loaded0 = db.loadGame(info0);
+                assertEquals("Test Annotator", loaded0.getHeader("Annotator"), "Slack hdr=" + hdrSize + " Annotator");
+                assertEquals("Test Source", loaded0.getHeader("Source"), "Slack hdr=" + hdrSize + " Source");
+            } finally {
+                db.close();
+            }
+
+            // Truncated slab: header claims 10 records, file has 2 full records + 11 trailing bytes.
+            Path truncBase = tempDir.resolve("trunc_hdr_" + hdrSize);
+            byte[] truncCbp = buildCbhEntityFile(hdrSize, 67, 2, (buf, off, idx) -> {
+                if (idx == 0) {
+                    putWin1252Fixed(buf, off + 9, 30, "Fischer");
+                    putWin1252Fixed(buf, off + 39, 20, "Bobby");
+                } else {
+                    putWin1252Fixed(buf, off + 9, 30, "Spassky");
+                    putWin1252Fixed(buf, off + 39, 20, "Boris");
+                }
+            });
+            putI32LE(truncCbp, 0, 10);
+            byte[] withTail = Arrays.copyOf(truncCbp, truncCbp.length + 11);
+            Files.write(Path.of(truncBase.toString() + ".cbp"), withTail);
+
+            CbhNamebase nb = new CbhNamebase();
+            nb.load(truncBase);
+            assertEquals(2, nb.getPlayerCount(), "Truncated hdr=" + hdrSize + " clamped player count");
+            assertEquals("Fischer, Bobby", nb.getPlayer(0), "Truncated hdr=" + hdrSize + " player 0");
+            assertEquals("Spassky, Boris", nb.getPlayer(1), "Truncated hdr=" + hdrSize + " player 1");
+            assertEquals("", nb.getPlayer(2), "Truncated hdr=" + hdrSize + " out-of-range player");
+        }
+    }
+
+    private static void appendSlackBytes(Path file, int slackLen) throws IOException {
+        byte[] slack = new byte[slackLen];
+        Arrays.fill(slack, (byte) 0x5A);
+        Files.write(file, slack, StandardOpenOption.APPEND);
+    }
+
+    // Verify CbhChessDatabase.open() marks readOnly when any existing namebase sibling is read-only.
+    private static void verifyCbhRoNamebase(Path tempDir) throws IOException {
+        final String[] exts = {".cbp", ".cbt", ".cbc", ".cbs"};
+        Path base = tempDir.resolve("ro_sibling_cbh");
+        writeSyntheticCbhDatabase(base, 32, 26);
+
+        for (String ext : exts) {
+            Path sibling = Path.of(base.toString() + ext);
+            assertTrue(sibling.toFile().setReadOnly(), "Failed to mark " + ext + " read-only");
+            try {
+                CbhChessDatabase db = new CbhChessDatabase(base.toString() + ".cbh");
+                try {
+                    assertTrue(db.isReadOnly(), "CBH must be readOnly when " + ext + " is read-only");
+                    Game extra = buildSmallGame("Blocked", "Nowhere", "2026.12.23", "1", "W", "B", "*");
+                    assertThrowsUnsupported(() -> db.appendGame(extra), "appendGame on RO " + ext);
+                } finally {
+                    db.close();
+                }
+            } finally {
+                sibling.toFile().setWritable(true);
+            }
+        }
+
+        CbhChessDatabase writable = new CbhChessDatabase(base.toString() + ".cbh");
+        try {
+            assertTrue(!writable.isReadOnly(), "CBH must become writable once siblings are writable");
+        } finally {
+            writable.close();
+        }
+    }
+
+    // Verify CbhNamebase does not commit memory on disk IOException in appendRecord/flushSlab.
+    private static void verifyCbhNamebaseRollback(Path tempDir) throws IOException {
+        Path base = tempDir.resolve("rollback_nb");
+        Path cbp = Path.of(base.toString() + ".cbp");
+        CbhNamebase nb = new CbhNamebase();
+        nb.createEmpty(base);
+        assertEquals(0, nb.findOrAddPlayer("Alpha, First"), "Initial player id");
+        assertEquals(1, nb.getPlayerCount(), "Initial player count");
+
+        assertTrue(cbp.toFile().setReadOnly(), "Failed to mark .cbp read-only");
+        try {
+            boolean singleFailed = false;
+            try {
+                nb.findOrAddPlayer("Fail, Single");
+            } catch (IOException expected) {
+                singleFailed = true;
+            }
+            assertTrue(singleFailed, "Non-batch append to read-only .cbp must throw IOException");
+            assertEquals(1, nb.getPlayerCount(), "Non-batch IOException must not bump slab count");
+            assertEquals("", nb.getPlayer(1), "Non-batch IOException must not expose uncommitted record");
+
+            nb.beginBatch();
+            nb.findOrAddPlayer("Fail, Batch");
+            boolean batchFailed = false;
+            try {
+                nb.flushBatch();
+            } catch (IOException expected) {
+                batchFailed = true;
+            }
+            assertTrue(batchFailed, "Batch flush to read-only .cbp must throw IOException");
+            assertEquals(1, nb.getPlayerCount(), "Batch flush IOException must not bump slab count");
+            assertEquals("", nb.getPlayer(1), "Batch flush IOException must not expose uncommitted record");
+        } finally {
+            cbp.toFile().setWritable(true);
+        }
+
+        // After restoring write permission, retrying flushBatch must persist pending bytes cleanly.
+        nb.flushBatch();
+        assertEquals(2, nb.getPlayerCount(), "Retry flushBatch commits pending record");
+        assertEquals("Fail, Batch", nb.getPlayer(1), "Committed batch record readable");
+        assertEquals(2, nb.findOrAddPlayer("Fail, Single"), "Subsequent single append gets next id");
+
+        CbhNamebase reloaded = new CbhNamebase();
+        reloaded.load(base);
+        assertEquals(3, reloaded.getPlayerCount(), "Reloaded player count after recovery");
+        assertEquals("Alpha, First", reloaded.getPlayer(0), "Reloaded player 0");
+        assertEquals("Fail, Batch", reloaded.getPlayer(1), "Reloaded player 1");
+        assertEquals("Fail, Single", reloaded.getPlayer(2), "Reloaded player 2");
+    }
+
+    // Verify 2CBH >260B UTF-8 records crossing byte 256 round-trip intact and readPlayerUncached bounds.
+    private static void verifyTwoCbhLongRecords(Path tempDir) throws IOException {
+        // Slot 1 layout: 4B prefix + 4B siteLen + 140B site + 4B eventLen = byte 152 start of event.
+        // Event has 6B ("Café ") + 97B ("E"*97) -> byte 255, so 3-byte UTF-8 '日' occupies bytes 255..257.
+        String longSite = "Zurich-" + "S".repeat(133);
+        String longEvent = "Caf\u00E9 " + "E".repeat(97) + "\u65E5-Championship-2026-Final";
+        int tourUtf8Bytes = longSite.getBytes(StandardCharsets.UTF_8).length
+                + longEvent.getBytes(StandardCharsets.UTF_8).length;
+        assertTrue(tourUtf8Bytes > 260, "Tournament site+event must exceed 260 UTF-8 bytes");
+
+        // Slot 0 layout: 4B prefix + 4B lastLen + 140B last + 4B firstLen = byte 152 start of first.
+        String longLast = "Karpov-" + "L".repeat(133);
+        String longFirst = "Anatoly " + "F".repeat(95) + "\u65E5-Master";
+        String longWhite = longLast + ", " + longFirst;
+
+        // Slot 3 layout: 4B prefix + 4B annoLen -> byte 8 start of annotator; 247B prefix puts '日' at 255..257.
+        String longAnnotator = "GM Caf\u00E9 " + "A".repeat(238) + "\u65E5-Analysis-Notes";
+
+        Path dbPath = tempDir.resolve("long_utf8_records.2cbh");
+        TwoCbhChessDatabase db = new TwoCbhChessDatabase();
+        db.createNew(dbPath.toString());
+        try {
+            Game g = buildSmallGame(longEvent, longSite, "2026.12.23", "1", longWhite, "Short, Black", "1-0");
+            g.setHeader("Annotator", longAnnotator);
+            db.appendGame(g);
+
+            // Add a 2nd game with a new tournament so Slot 1 has 2 entries while Slot 0 stays at 2 entries.
+            Game g2 = buildSmallGame("Second Event", "Second Site", "2026.12.23", "2", longWhite, "Short, Black", "0-1");
+            db.appendGame(g2);
+            // Add a 3rd tournament so .2lid has 3 buckets (> 2 players in Slot 0).
+            Game g3 = buildSmallGame("Third Event", "Third Site", "2026.12.23", "3", longWhite, "Short, Black", "*");
+            db.appendGame(g3);
+        } finally {
+            db.close();
+        }
+
+        // Plant non-empty bytes in unused bucket 2 Slot 0 so an unguarded readPlayerUncached(2) would read them.
+        Path lidPath = tempDir.resolve("long_utf8_records.2lid");
+        byte[] lidBytes = Files.readAllBytes(lidPath);
+        int bucket2Off = TwoCbhNamebase.DEFAULT_HEADER_SIZE + 2 * 4234;
+        write2LidTwoStrings(lidBytes, bucket2Off, "Ghost", "Player");
+        Files.write(lidPath, lidBytes);
+
+        // Reopen cold so caches are empty and records must be read from disk via readSlotRecord().
+        TwoCbhChessDatabase reopened = new TwoCbhChessDatabase(dbPath.toString());
+        try {
+            reopened.scanGames();
+            ArrayList<GameInfo> idx = reopened.getIndex();
+            assertEquals(3, idx.size(), "Long UTF-8 2CBH game count");
+
+            GameInfo info0 = idx.get(0);
+            assertEquals(longSite, info0.getSite(), "2CBH long Site round-trip");
+            assertEquals(longEvent, info0.getEvent(), "2CBH long Event (>260B UTF-8 crossing 256) round-trip");
+            assertEquals(longWhite, info0.getWhite(), "2CBH long White (>260B UTF-8 crossing 256) round-trip");
+
+            Game loaded0 = reopened.loadGame(info0);
+            assertEquals(longSite, loaded0.getHeader("Site"), "Loaded long Site");
+            assertEquals(longEvent, loaded0.getHeader("Event"), "Loaded long Event");
+            assertEquals(longWhite, loaded0.getHeader("White"), "Loaded long White");
+            assertEquals(longAnnotator, loaded0.getHeader("Annotator"),
+                    "Loaded long Annotator (>260B UTF-8 crossing 256)");
+
+            TwoCbhNamebase nb = reopened.getNamebase();
+            assertEquals(longWhite, nb.readPlayerUncached(0), "readPlayerUncached(0) >260B UTF-8");
+            assertEquals("", nb.readPlayerUncached(-1), "readPlayerUncached(-1) must return empty");
+            assertEquals("", nb.readPlayerUncached(2),
+                    "readPlayerUncached(id >= entryCounts[0]) must not read unused bucket bytes");
+            assertEquals("", nb.readPlayerUncached(999), "readPlayerUncached(999) must return empty");
+        } finally {
+            reopened.close();
+        }
+    }
+
     // Verify Scid5RecordEmitter validates >16 pieces/side, moving color, castling rook, and slot 0 KING.
     private static void verifyEmitterGuards(Path tempDir) throws IOException {
         verifyTwoCbhEmitterGuards(tempDir);
@@ -1244,6 +1470,9 @@ public final class TestCbhSupport {
 
             // Case C: Parallel search corrupt-record isolation & per-chunk Future recovery
             verifyCorruptTwoCbgSearch(tempDir);
+
+            // Case D: 2CBH >260B UTF-8 records crossing byte 256 & readPlayerUncached bounds
+            verifyTwoCbhLongRecords(tempDir);
 
             System.out.println("  syntheticTwoCbhAnd2LidEdgeCasesTest PASSED.");
         } catch (IOException e) {

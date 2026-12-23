@@ -40,7 +40,12 @@ final class CbhNamebase {
     private static final int DELETED_SENTINEL = -999;
     static final int NO_ENTITY_ID = 0xFFFFFF;
 
+    private static final int LEGACY_HEADER_SIZE = 28;
     private static final int DEFAULT_HEADER_SIZE = 32;
+    private static final int EXTENDED_HEADER_OFFSET = 24;
+    private static final int EXTENDED_HEADER_VALUE = 4;
+    private static final int RECORD_PREFIX_LEN = 9;
+    private static final int PENDING_BUFFER_INIT_CAP = 4096;
     private static final int PLAYER_REC_SIZE = 67;
     private static final int TOURNAMENT_REC_SIZE = 99;
     private static final int ANNOTATOR_REC_SIZE = 62;
@@ -54,6 +59,7 @@ final class CbhNamebase {
         int recSize;
         int count;
         ByteArrayOutputStream pendingBytes;
+        int pendingCount;
 
         void clear() {
             path = null;
@@ -63,6 +69,7 @@ final class CbhNamebase {
             recSize = 0;
             count = 0;
             pendingBytes = null;
+            pendingCount = 0;
         }
 
         void ensureInMemoryCapacity(int needed) {
@@ -137,6 +144,7 @@ final class CbhNamebase {
         slab.hdrSize = DEFAULT_HEADER_SIZE;
         slab.recSize = recSize;
         slab.count = 0;
+        slab.pendingCount = 0;
     }
 
     private static byte[] buildEmptyHeader(int hdrSize, int recSize) {
@@ -144,9 +152,9 @@ final class CbhNamebase {
         CbCommon.writeI32LE(hdr, 0, 0);
         CbCommon.writeI32LE(hdr, 4, -1);
         CbCommon.writeI32LE(hdr, 8, -1);
-        CbCommon.writeI32LE(hdr, 12, recSize - 9);
-        if (hdrSize >= 32) {
-            CbCommon.writeI32LE(hdr, 24, 4);
+        CbCommon.writeI32LE(hdr, 12, recSize - RECORD_PREFIX_LEN);
+        if (hdrSize >= DEFAULT_HEADER_SIZE) {
+            CbCommon.writeI32LE(hdr, EXTENDED_HEADER_OFFSET, EXTENDED_HEADER_VALUE);
         }
         return hdr;
     }
@@ -159,43 +167,82 @@ final class CbhNamebase {
             return;
         }
         long fileSize = Files.size(path);
-        if (fileSize < 28L) {
+        if (fileSize < LEGACY_HEADER_SIZE) {
             return;
         }
         byte[] bytes = Files.readAllBytes(path);
         int totalRecords = CbCommon.readI32LE(bytes, 0);
         int payloadLen = CbCommon.readI32LE(bytes, 12);
-        int recSize = 9 + payloadLen;
-        if (recSize <= 9 || totalRecords < 0 || (long) totalRecords * recSize > bytes.length) {
-            recSize = expectedRecSize;
-            long body32 = bytes.length - 32L;
-            long body28 = bytes.length - 28L;
-            if (body32 >= 0 && body32 % recSize == 0) {
-                slab.hdrSize = 32;
-                slab.recSize = recSize;
-                slab.count = (int) (body32 / recSize);
-                slab.data = bytes;
-                slab.byteLen = bytes.length;
-                return;
-            } else if (body28 >= 0 && body28 % recSize == 0) {
-                slab.hdrSize = 28;
-                slab.recSize = recSize;
-                slab.count = (int) (body28 / recSize);
-                slab.data = bytes;
-                slab.byteLen = bytes.length;
+        int recSize = RECORD_PREFIX_LEN + payloadLen;
+        if (payloadLen <= 0 || recSize <= RECORD_PREFIX_LEN || totalRecords < 0) {
+            int resolvedHdr = probeAlignedHeader(bytes, expectedRecSize);
+            if (resolvedHdr < 0) {
                 return;
             }
+            int count = (bytes.length - resolvedHdr) / expectedRecSize;
+            slab.hdrSize = resolvedHdr;
+            slab.recSize = expectedRecSize;
+            slab.count = count;
+            slab.data = bytes;
+            slab.byteLen = resolvedHdr + count * expectedRecSize;
             return;
         }
-        long hdrSizeLong = (long) bytes.length - ((long) totalRecords * recSize);
-        if (hdrSizeLong < 0 || hdrSizeLong > bytes.length) {
+
+        int hdrSize = resolveHeaderSize(bytes, totalRecords, recSize);
+        int maxPossible = Math.max(0, (bytes.length - hdrSize) / recSize);
+        if (totalRecords > 0 && maxPossible == 0 && recSize != expectedRecSize) {
+            int resolvedHdr = probeAlignedHeader(bytes, expectedRecSize);
+            if (resolvedHdr < 0) {
+                return;
+            }
+            int count = (bytes.length - resolvedHdr) / expectedRecSize;
+            slab.hdrSize = resolvedHdr;
+            slab.recSize = expectedRecSize;
+            slab.count = count;
+            slab.data = bytes;
+            slab.byteLen = resolvedHdr + count * expectedRecSize;
             return;
         }
+
+        int count = Math.min(totalRecords, maxPossible);
         slab.data = bytes;
-        slab.byteLen = bytes.length;
-        slab.hdrSize = (int) hdrSizeLong;
+        slab.hdrSize = hdrSize;
         slab.recSize = recSize;
-        slab.count = totalRecords;
+        slab.count = count;
+        slab.byteLen = hdrSize + count * recSize;
+    }
+
+    // Only 32-byte (modern) and 28-byte (legacy) headers are valid; when slack or
+    // truncation shifts exactHdr, probe 32 then 28 using header metadata and stride.
+    private static int resolveHeaderSize(byte[] bytes, int totalRecords, int recSize) {
+        long exactHdr = (long) bytes.length - ((long) totalRecords * recSize);
+        if (exactHdr == DEFAULT_HEADER_SIZE) {
+            return DEFAULT_HEADER_SIZE;
+        }
+        if (exactHdr == LEGACY_HEADER_SIZE) {
+            return LEGACY_HEADER_SIZE;
+        }
+        boolean canBe32 = bytes.length >= DEFAULT_HEADER_SIZE;
+        if (canBe32 && CbCommon.readI32LE(bytes, EXTENDED_HEADER_OFFSET) == EXTENDED_HEADER_VALUE) {
+            return DEFAULT_HEADER_SIZE;
+        }
+        int aligned = probeAlignedHeader(bytes, recSize);
+        if (aligned > 0) {
+            return aligned;
+        }
+        return LEGACY_HEADER_SIZE;
+    }
+
+    private static int probeAlignedHeader(byte[] bytes, int recSize) {
+        long body32 = bytes.length - (long) DEFAULT_HEADER_SIZE;
+        if (body32 >= 0L && body32 % recSize == 0L) {
+            return DEFAULT_HEADER_SIZE;
+        }
+        long body28 = bytes.length - (long) LEGACY_HEADER_SIZE;
+        if (body28 >= 0L && body28 % recSize == 0L) {
+            return LEGACY_HEADER_SIZE;
+        }
+        return -1;
     }
 
     synchronized void beginBatch() {
@@ -204,19 +251,35 @@ final class CbhNamebase {
 
     synchronized void flushBatch() throws IOException {
         batchMode = false;
-        flushSlab(players);
-        flushSlab(tournaments);
-        flushSlab(annotators);
-        flushSlab(sources);
+        IOException firstError = null;
+        EntitySlab[] slabs = new EntitySlab[]{players, tournaments, annotators, sources};
+        for (EntitySlab slab : slabs) {
+            try {
+                flushSlab(slab);
+            } catch (IOException e) {
+                if (firstError == null) {
+                    firstError = e;
+                }
+            }
+        }
+        if (firstError != null) {
+            throw firstError;
+        }
     }
 
     private static void flushSlab(EntitySlab slab) throws IOException {
         if (slab.pendingBytes == null || slab.pendingBytes.size() == 0) {
+            slab.pendingCount = 0;
             return;
         }
         byte[] pending = slab.pendingBytes.toByteArray();
+        int newCount = slab.count + slab.pendingCount;
+        long writeOff = slab.hdrSize + (long) slab.count * slab.recSize;
+        // Persist to disk BEFORE committing slab.count, slab.byteLen, and clearing pendingBytes.
+        persistAppendedBytes(slab, writeOff, pending, newCount);
+        commitBytesToMemory(slab, pending, newCount);
         slab.pendingBytes.reset();
-        persistAppendedBytes(slab, pending);
+        slab.pendingCount = 0;
     }
 
     private void ensureLookups() {
@@ -270,6 +333,9 @@ final class CbhNamebase {
 
         Integer existing = playerLookup.get(key);
         if (existing != null) {
+            if (!batchMode && existing >= players.count && players.pendingCount > 0) {
+                flushSlab(players);
+            }
             return existing;
         }
         int id = appendRecord(players, PLAYER_REC_SIZE, rec);
@@ -289,6 +355,9 @@ final class CbhNamebase {
 
         Integer existing = tournamentLookup.get(key);
         if (existing != null) {
+            if (!batchMode && existing >= tournaments.count && tournaments.pendingCount > 0) {
+                flushSlab(tournaments);
+            }
             return existing;
         }
         int id = appendRecord(tournaments, TOURNAMENT_REC_SIZE, rec);
@@ -311,6 +380,9 @@ final class CbhNamebase {
 
         Integer existing = annotatorLookup.get(key);
         if (existing != null) {
+            if (!batchMode && existing >= annotators.count && annotators.pendingCount > 0) {
+                flushSlab(annotators);
+            }
             return existing;
         }
         int id = appendRecord(annotators, ANNOTATOR_REC_SIZE, rec);
@@ -333,6 +405,9 @@ final class CbhNamebase {
 
         Integer existing = sourceLookup.get(key);
         if (existing != null) {
+            if (!batchMode && existing >= sources.count && sources.pendingCount > 0) {
+                flushSlab(sources);
+            }
             return existing;
         }
         int id = appendRecord(sources, SOURCE_REC_SIZE, rec);
@@ -347,7 +422,7 @@ final class CbhNamebase {
     }
 
     private int appendRecord(EntitySlab slab, int defaultRecSize, byte[] rec) throws IOException {
-        if (slab.data == null || slab.byteLen < 28) {
+        if (slab.data == null || slab.byteLen < LEGACY_HEADER_SIZE) {
             if (slab.path == null) {
                 throw new IOException("Entity slab path not initialized");
             }
@@ -358,35 +433,46 @@ final class CbhNamebase {
             System.arraycopy(rec, 0, resized, 0, Math.min(rec.length, slab.recSize));
             rec = resized;
         }
-        int id = slab.count;
-        int writeOff = slab.hdrSize + id * slab.recSize;
-        slab.ensureInMemoryCapacity(writeOff + slab.recSize);
-        System.arraycopy(rec, 0, slab.data, writeOff, slab.recSize);
-        slab.byteLen = writeOff + slab.recSize;
-        slab.count = id + 1;
-        CbCommon.writeI32LE(slab.data, 0, slab.count);
-
         if (batchMode) {
+            int id = slab.count + slab.pendingCount;
             if (slab.pendingBytes == null) {
-                slab.pendingBytes = new ByteArrayOutputStream(4096);
+                slab.pendingBytes = new ByteArrayOutputStream(PENDING_BUFFER_INIT_CAP);
             }
             slab.pendingBytes.writeBytes(rec);
-        } else {
-            persistAppendedBytes(slab, rec);
+            slab.pendingCount++;
+            return id;
         }
+        if (slab.pendingCount > 0) {
+            flushSlab(slab);
+        }
+        int id = slab.count;
+        int newCount = id + 1;
+        long writeOff = slab.hdrSize + (long) id * slab.recSize;
+        // Persist to disk BEFORE committing slab.count and slab.byteLen in memory.
+        persistAppendedBytes(slab, writeOff, rec, newCount);
+        commitBytesToMemory(slab, rec, newCount);
         return id;
     }
 
-    private static void persistAppendedBytes(EntitySlab slab, byte[] appendedBytes) throws IOException {
+    private static void commitBytesToMemory(EntitySlab slab, byte[] appended, int newCount) {
+        int writeOff = slab.hdrSize + slab.count * slab.recSize;
+        slab.ensureInMemoryCapacity(writeOff + appended.length);
+        System.arraycopy(appended, 0, slab.data, writeOff, appended.length);
+        slab.byteLen = writeOff + appended.length;
+        slab.count = newCount;
+        CbCommon.writeI32LE(slab.data, 0, newCount);
+    }
+
+    private static void persistAppendedBytes(
+            EntitySlab slab, long writeOff, byte[] appendedBytes, int newCount) throws IOException {
         if (slab.path == null) {
             return;
         }
         try (FileChannel ch = FileChannel.open(slab.path,
                 StandardOpenOption.CREATE, StandardOpenOption.READ, StandardOpenOption.WRITE)) {
-            long endPos = ch.size();
-            writeAllAt(ch, endPos, appendedBytes);
+            writeAllAt(ch, writeOff, appendedBytes);
             byte[] countBytes = new byte[4];
-            CbCommon.writeI32LE(countBytes, 0, slab.count);
+            CbCommon.writeI32LE(countBytes, 0, newCount);
             writeAllAt(ch, 0L, countBytes);
         }
     }
