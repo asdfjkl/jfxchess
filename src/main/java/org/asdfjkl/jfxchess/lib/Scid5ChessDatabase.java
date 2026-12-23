@@ -53,6 +53,7 @@ public class Scid5ChessDatabase implements ChessDatabase {
     private static final int PHASE2_CANCEL_STRIDE = 64;
     private static final int PHASE1_PROGRESS_PCT = 30;
     private static final int HEADER_MIN_CHUNK = 5000;
+    private static final int STORED_LINE_NONE = 0;
 
     private static final AtomicInteger WORKER_SEQ = new AtomicInteger(1);
     private static volatile ExecutorService sharedSearchPool;
@@ -1002,6 +1003,9 @@ public class Scid5ChessDatabase implements ChessDatabase {
         target.setFinalMatSig(enc.finalMatSig);
         target.setHomePawnCount(enc.homePawnCount);
         target.setHomePawnData(enc.homePawnData);
+
+        // Clear pre-indexed opening line code because replaced moves invalidate it.
+        target.setStoredLineCode(STORED_LINE_NONE);
 
         // Reset in-memory buffer if present
         target.setModified(false);
