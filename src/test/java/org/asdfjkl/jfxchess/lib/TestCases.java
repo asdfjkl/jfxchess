@@ -3356,10 +3356,233 @@ public class TestCases {
                 throw new RuntimeException("Expected Black Elo cleared to \"\", got \"" + eloInfo.getBlackElo() + "\"");
             }
 
+            // 7. Verify T27: malformed .sn5, truncated/corrupt .sg5, and StreamEncoder FEN/result handling
+            verifyScid5T27Regressions(printer);
+
             db.close();
             System.out.println("testing SCID5 round-trip encode and decode ... pass");
         } catch (IOException e) {
             throw new RuntimeException(e);
+        }
+    }
+
+    private void verifyScid5T27Regressions(PgnPrinter printer) throws IOException {
+        Path tempDir = Files.createTempDirectory("scid5_t27_");
+        try {
+            // 7a. Malformed/truncated .sn5 files must throw IOException cleanly.
+            byte[][] badSn5Cases = {
+                new byte[] { (byte) 0x80 }, // truncated 1-byte varint
+                new byte[] { (byte) 0x10, 'A', 'B', (byte) 0x81 }, // valid entry then truncated varint
+                new byte[] {
+                    (byte) 0x80, (byte) 0x80, (byte) 0x80, (byte) 0x80, (byte) 0x80,
+                    (byte) 0x80, (byte) 0x80, (byte) 0x80, (byte) 0x80, (byte) 0x80, 0x00
+                }, // overlong varint (shift >= 64)
+                new byte[] { (byte) 0x50, 'A', 'B', 'C' }, // len=10, only 3 bytes remain
+                new byte[] { (byte) 0x80, (byte) 0x80, (byte) 0x80, (byte) 0x80, 0x40 } // negative int len (Integer.MIN_VALUE)
+            };
+            Scid5Namebase nb = new Scid5Namebase();
+            for (int i = 0; i < badSn5Cases.length; i++) {
+                Path badSn5 = tempDir.resolve("bad_" + i + ".sn5");
+                Files.write(badSn5, badSn5Cases[i]);
+                boolean threwIo = false;
+                try {
+                    nb.read(badSn5);
+                } catch (IOException expected) {
+                    threwIo = true;
+                }
+                if (!threwIo) {
+                    throw new RuntimeException("Malformed .sn5 case " + i + " should have thrown IOException");
+                }
+            }
+
+            // 7b. Truncated and corrupt .sg5 blobs must decode and book-scan without AIOOBE.
+            String samplePgn = "[Event \"Truncate Test\"]\n"
+                    + "[White \"W\"]\n"
+                    + "[Black \"B\"]\n"
+                    + "[Annotator \"Tester\"]\n"
+                    + "[CustomTag \"CustomVal\"]\n"
+                    + "[Result \"1-0\"]\n\n"
+                    + "1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 4. Ba4 Nf6 5. O-O! { castled } "
+                    + "5... Be7 6. Qe2 d6 7. Qh5 (7. Qc4) 7... O-O 1-0\n";
+            PgnReader reader = new PgnReader();
+            Game sampleGame = reader.readGame(samplePgn);
+            Scid5EncodeResult sampleEnc = Scid5MoveEncoder.encode(sampleGame);
+
+            for (int cutLen = 0; cutLen < sampleEnc.dataSize; cutLen++) {
+                byte[] truncated = Arrays.copyOf(sampleEnc.data, cutLen);
+                Game decoded = Scid5MoveDecoder.decode(truncated, 0, cutLen, null);
+                if (decoded == null || decoded.getRootNode().getBoard() == null) {
+                    throw new RuntimeException("Truncated .sg5 decode returned null board at cutLen=" + cutLen);
+                }
+            }
+
+            // Corrupt .sg5 edge cases: truncated tag, bad/unterminated FEN, trailing NAG,
+            // truncated 2-byte queen diagonal move, stale pieceNum >= count, OOB target, missing castling rook.
+            byte[][] corruptSg5Blobs = {
+                new byte[] { (byte) 241 }, // common tag missing valLen
+                new byte[] { (byte) 241, 10, 'A', 'B' }, // common tag truncated value
+                new byte[] { 8, 'A', 'B' }, // custom tag truncated name
+                new byte[] { 2, 'A', 'B' }, // custom tag missing valLen
+                new byte[] { 0, 1, '8', '/', '8' }, // custom FEN missing NUL terminator
+                new byte[] { 0, 1, 'b', 'a', 'd', '-', 'f', 'e', 'n', 0, 0x0F }, // malformed custom FEN
+                new byte[] { 0, 0, 0x0B }, // NAG byte missing
+                new byte[] { 0, 0, 0x43 }, // queen diagonal 2-byte move truncated
+                new byte[] { 0, 0, (byte) 0xF1, 0x0F }, // pieceNum=15 move after capture / invalid
+                new byte[] { 0, 0, 0x0A, 0x0F }, // castling when f1/g1 occupied
+                new byte[] { 0, 1, '4', 'k', '3', '/', '8', '/', '8', '/', '8', '/', '8', '/', '8', '/', '8', '/', '4', 'K', '3', ' ', 'w', ' ', '-', ' ', '-', ' ', '0', ' ', '1', 0, (byte) 0x51, 0x0F }, // pieceNum >= count[WHITE]
+                new byte[] { 0, 1, '4', 'k', '3', '/', '8', '/', '8', '/', '8', '/', '8', '/', '8', '/', '8', '/', '4', 'K', '3', ' ', 'w', ' ', '-', ' ', '-', ' ', '0', ' ', '1', 0, 0x0A, 0x0F }, // O-O without rook (listPos[h1] == -1)
+                new byte[] { 0, 1, '4', 'k', '3', '/', '8', '/', '8', '/', '8', '/', '8', '/', '8', '/', '8', '/', '4', 'K', '3', ' ', 'w', ' ', '-', ' ', '-', ' ', '0', ' ', '1', 0, 0x01, 0x0F } // king step off board (sq 4 - 9 = -5)
+            };
+            for (int i = 0; i < corruptSg5Blobs.length; i++) {
+                Game decoded = Scid5MoveDecoder.decode(corruptSg5Blobs[i], 0, corruptSg5Blobs[i].length, null);
+                if (decoded == null || decoded.getRootNode().getBoard() == null) {
+                    throw new RuntimeException("Corrupt .sg5 case " + i + " returned null board");
+                }
+            }
+
+            // Exercise Scid5FastBookScanner directly on corrupt standard-start blobs
+            // (including pieceNum >= count after a capture and castling after h1 rook is gone).
+            String rookCapturePgn = "[Event \"Rook Gone\"]\n[White \"W\"]\n[Black \"B\"]\n[Result \"*\"]\n\n"
+                    + "1. h4 g5 2. hxg5 Bg7 3. Rh2 Bxb2 4. Nc3 Bxa1 *\n";
+            Scid5EncodeResult rookGoneEnc = encodePgnStreamToSg5(rookCapturePgn);
+            byte[] bookCorruptCastle = Arrays.copyOf(rookGoneEnc.data, rookGoneEnc.dataSize + 1);
+            bookCorruptCastle[rookGoneEnc.dataSize - 1] = 0x0A; // replace 0x0F with O-O while h1 rook moved/gone
+            bookCorruptCastle[rookGoneEnc.dataSize] = 0x0F;
+
+            byte[] bookCorruptStalePiece = Arrays.copyOf(rookGoneEnc.data, rookGoneEnc.dataSize + 1);
+            bookCorruptStalePiece[rookGoneEnc.dataSize - 1] = (byte) 0xF1; // pieceNum=15 >= count[WHITE]
+            bookCorruptStalePiece[rookGoneEnc.dataSize] = 0x0F;
+
+            byte[][] bookBlobs = {
+                bookCorruptCastle,
+                bookCorruptStalePiece,
+                new byte[] { 0, 0, 0x0B },
+                new byte[] { 0, 0, 0x43 },
+                new byte[] { 0, 0, 0x01, 0x0F },
+                new byte[] { (byte) 241, 20, 'X' }
+            };
+            Path bookSg5 = tempDir.resolve("corrupt_book.sg5");
+            Scid5FastBookScanner bookScanner = new Scid5FastBookScanner();
+            for (int i = 0; i < bookBlobs.length; i++) {
+                Files.write(bookSg5, bookBlobs[i]);
+                Scid5GameInfo bookInfo = new Scid5GameInfo(i);
+                bookInfo.setSg5Offset(0);
+                bookInfo.setSg5Length(bookBlobs[i].length);
+                bookInfo.setResult("*");
+                try (java.nio.channels.FileChannel ch = java.nio.channels.FileChannel.open(bookSg5, java.nio.file.StandardOpenOption.READ)) {
+                    Scid5BlockReader blockReader = new Scid5BlockReader(ch, Scid5BlockReader.ReadMode.DIRECT);
+                    bookScanner.scanGame(blockReader, bookInfo, 40, (z, mv, res, elo) -> {});
+                }
+            }
+
+            // Exercise ScidPosition.doMove() bounds guards directly.
+            ScidPosition guardPos = new ScidPosition();
+            guardPos.stdStart();
+            guardPos.doMove(-1, 16, ScidPosition.EMPTY, false, false);
+            guardPos.doMove(16, 64, ScidPosition.EMPTY, false, false);
+            guardPos.doMove(20, 28, ScidPosition.EMPTY, false, false); // empty from square
+            guardPos.doMove(4, 6, ScidPosition.EMPTY, true, false); // occupied f1/g1
+            guardPos.board[5] = ScidPosition.EMPTY;
+            guardPos.color[5] = -1;
+            guardPos.listPos[5] = -1;
+            guardPos.board[6] = ScidPosition.EMPTY;
+            guardPos.color[6] = -1;
+            guardPos.listPos[6] = -1;
+            guardPos.board[7] = ScidPosition.EMPTY;
+            guardPos.color[7] = -1;
+            guardPos.listPos[7] = -1;
+            guardPos.doMove(4, 6, ScidPosition.EMPTY, true, false); // missing h1 rook (listPos[7] == -1)
+            guardPos.board[0] = ScidPosition.EMPTY;
+            guardPos.color[0] = -1;
+            guardPos.listPos[0] = -1;
+            guardPos.doMove(4, 2, ScidPosition.EMPTY, false, true); // missing a1 rook (listPos[0] == -1)
+
+            // 7c. Scid5StreamEncoder: invalid [FEN] fallback & movetext result persistence.
+            String badFenPgn = "[Event \"Bad FEN Fallback\"]\n"
+                    + "[White \"W\"]\n"
+                    + "[Black \"B\"]\n"
+                    + "[SetUp \"1\"]\n"
+                    + "[FEN \"not-a-valid-fen\"]\n"
+                    + "[Result \"1-0\"]\n\n"
+                    + "1. e4 e5 2. Nf3 Nc6 1-0\n";
+            Scid5EncodeResult badFenEnc = encodePgnStreamToSg5(badFenPgn);
+            if ((badFenEnc.flags & Scid5GameInfo.FLAG_CUSTOM_START) != 0) {
+                throw new RuntimeException("Invalid FEN fallback must not set FLAG_CUSTOM_START");
+            }
+            Game badFenDecoded = Scid5MoveDecoder.decode(badFenEnc.data, 0, badFenEnc.dataSize, null);
+            if (!badFenDecoded.getRootNode().getBoard().isInitialPosition()) {
+                throw new RuntimeException("Invalid FEN fallback did not decode with initial starting position");
+            }
+            String badFenPrinted = printer.printGame(badFenDecoded);
+            if (!badFenPrinted.contains("1. e4 e5 2. Nf3 Nc6")) {
+                throw new RuntimeException("Invalid FEN fallback lost moves: " + badFenPrinted);
+            }
+
+            // Movetext result without [Result] tag and with [Result "*"] must persist via importPgn.
+            String resultPgn = "[Event \"No Result Tag\"]\n"
+                    + "[White \"W1\"]\n"
+                    + "[Black \"B1\"]\n\n"
+                    + "1. e4 e5 1-0\n\n"
+                    + "[Event \"Star Result Tag\"]\n"
+                    + "[White \"W2\"]\n"
+                    + "[Black \"B2\"]\n"
+                    + "[Result \"*\"]\n\n"
+                    + "1. d4 d5 0-1\n\n"
+                    + "[Event \"Draw Star Result\"]\n"
+                    + "[White \"W3\"]\n"
+                    + "[Black \"B3\"]\n"
+                    + "[Result \"*\"]\n\n"
+                    + "1. Nf3 Nf6 1/2-1/2\n\n"
+                    + "[Event \"Explicit Result Tag\"]\n"
+                    + "[White \"W4\"]\n"
+                    + "[Black \"B4\"]\n"
+                    + "[Result \"0-1\"]\n\n"
+                    + "1. c4 c5 1-0\n";
+            Path resultPgnPath = tempDir.resolve("movetext_result.pgn");
+            Path resultSi5Path = tempDir.resolve("movetext_result.si5");
+            Files.writeString(resultPgnPath, resultPgn, StandardCharsets.UTF_8);
+
+            Scid5ChessDatabase resDb = new Scid5ChessDatabase();
+            resDb.createNew(resultSi5Path.toString());
+            resDb.importPgn(resultPgnPath, null);
+            resDb.close();
+
+            Scid5ChessDatabase reopened = new Scid5ChessDatabase();
+            reopened.open(resultSi5Path.toString());
+            reopened.scanGames();
+            try {
+                ArrayList<GameInfo> imported = reopened.getIndex();
+                if (imported.size() != 4) {
+                    throw new RuntimeException("Expected 4 imported games, got " + imported.size());
+                }
+                String res0 = imported.get(0).getResult();
+                String res1 = imported.get(1).getResult();
+                String res2 = imported.get(2).getResult();
+                String res3 = imported.get(3).getResult();
+                if (!"1-0".equals(res0)) {
+                    throw new RuntimeException("Expected movetext 1-0 without [Result] tag to persist as 1-0, got " + res0);
+                }
+                if (!"0-1".equals(res1)) {
+                    throw new RuntimeException("Expected movetext 0-1 with [Result \"*\"] to persist as 0-1, got " + res1);
+                }
+                if (!"1/2-1/2".equals(res2)) {
+                    throw new RuntimeException("Expected movetext 1/2-1/2 with [Result \"*\"] to persist as 1/2-1/2, got " + res2);
+                }
+                if (!"0-1".equals(res3)) {
+                    throw new RuntimeException("Expected explicit [Result \"0-1\"] to remain 0-1, got " + res3);
+                }
+            } finally {
+                reopened.close();
+            }
+        } finally {
+            try (var stream = Files.walk(tempDir)) {
+                stream.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+                    try {
+                        Files.deleteIfExists(p);
+                    } catch (IOException ignored) {
+                    }
+                });
+            }
         }
     }
 

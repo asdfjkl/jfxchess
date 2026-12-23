@@ -175,8 +175,11 @@ final class Scid5FastBookScanner {
                           Scid5GameInfo info,
                           int maxPlies,
                           OpeningMoveVisitor visitor) {
-        int pos = skipExtraTags(sg5, offset, offset + dataSize);
+        if (sg5 == null || offset < 0 || dataSize <= 0 || offset > sg5.length - dataSize) {
+            return;
+        }
         int end = offset + dataSize;
+        int pos = skipExtraTags(sg5, offset, end);
         if (pos >= end) {
             return;
         }
@@ -210,12 +213,16 @@ final class Scid5FastBookScanner {
             int to;
             int promo = ScidPosition.EMPTY;
             CastleMove castle = CastleMove.NONE;
+            int mover = scidPos.toMove;
 
             if (pieceNum == 0) {
                 if (moveCode == CODE_NULL_MOVE) {
                     break;
                 }
                 if (moveCode == CODE_NAG) {
+                    if (pos >= end) {
+                        return;
+                    }
                     pos++;
                     continue;
                 }
@@ -227,29 +234,35 @@ final class Scid5FastBookScanner {
                     fallbackFromPly(sg5, offset, dataSize, info, ply, maxPlies, visitor);
                     return;
                 }
+                if (scidPos.count[mover] <= 0) {
+                    break;
+                }
                 if (moveCode <= CODE_KING_MAX) {
-                    from = scidPos.list[scidPos.toMove][0];
+                    from = scidPos.list[mover][0];
                     to = from + KING_DIFFS[moveCode];
                 } else if (moveCode == CODE_CASTLE_Q) {
-                    from = scidPos.list[scidPos.toMove][0];
-                    to = (scidPos.toMove == ScidPosition.WHITE) ? SQ_C1 : SQ_C8;
+                    from = scidPos.list[mover][0];
+                    to = (mover == ScidPosition.WHITE) ? SQ_C1 : SQ_C8;
                     castle = CastleMove.QUEENSIDE;
                 } else if (moveCode == CODE_CASTLE_K) {
-                    from = scidPos.list[scidPos.toMove][0];
-                    to = (scidPos.toMove == ScidPosition.WHITE) ? SQ_G1 : SQ_G8;
+                    from = scidPos.list[mover][0];
+                    to = (mover == ScidPosition.WHITE) ? SQ_G1 : SQ_G8;
                     castle = CastleMove.KINGSIDE;
                 } else {
                     continue;
                 }
             } else {
-                from = scidPos.list[scidPos.toMove][pieceNum];
-                if (from < 0 || from >= BOARD_SQUARES) {
+                if (pieceNum >= scidPos.count[mover]) {
+                    break;
+                }
+                from = scidPos.list[mover][pieceNum];
+                if (!isValidSq(from)) {
                     break;
                 }
                 int pieceType = scidPos.board[from];
                 switch (pieceType) {
                     case ScidPosition.PAWN -> {
-                        to = (scidPos.toMove == ScidPosition.WHITE)
+                        to = (mover == ScidPosition.WHITE)
                                 ? (from + PAWN_SQDIFF[moveCode])
                                 : (from - PAWN_SQDIFF[moveCode]);
                         promo = PAWN_PROMO[moveCode];
@@ -285,11 +298,14 @@ final class Scid5FastBookScanner {
                 }
             }
 
-            if (from < 0 || from >= BOARD_SQUARES || to < 0 || to >= BOARD_SQUARES) {
+            if (castle != CastleMove.NONE) {
+                if (!canCastle(mover, from, to, castle)) {
+                    break;
+                }
+            } else if (!canApplyMove(from, to, mover)) {
                 break;
             }
 
-            int mover = scidPos.toMove;
             int polyMove = encodePolyMove(from, to, promo, mover, castle);
             int moverElo = (mover == ScidPosition.WHITE) ? whiteElo : blackElo;
             visitor.onMove(baseHash ^ epHash, polyMove, resultCode, moverElo);
@@ -397,6 +413,77 @@ final class Scid5FastBookScanner {
                 | polyTo;
     }
 
+    private static boolean isValidSq(int sq) {
+        return sq >= 0 && sq < BOARD_SQUARES;
+    }
+
+    private boolean canApplyMove(int from, int to, int mover) {
+        if (!isValidSq(from) || !isValidSq(to) || from == to) {
+            return false;
+        }
+        int movingPiece = scidPos.board[from];
+        if (movingPiece == ScidPosition.EMPTY || scidPos.color[from] != mover) {
+            return false;
+        }
+        int movingIdx = scidPos.listPos[from];
+        if (movingIdx < 0 || movingIdx >= scidPos.count[mover]) {
+            return false;
+        }
+
+        int capturedSq = to;
+        if (movingPiece == ScidPosition.PAWN
+                && scidPos.board[to] == ScidPosition.EMPTY
+                && (from & FILE_MASK) != (to & FILE_MASK)) {
+            capturedSq = (mover == ScidPosition.WHITE)
+                    ? (to - EP_CAPTURE_OFFSET)
+                    : (to + EP_CAPTURE_OFFSET);
+            if (!isValidSq(capturedSq)) {
+                return false;
+            }
+        }
+
+        if (scidPos.board[capturedSq] != ScidPosition.EMPTY) {
+            int enemy = 1 - mover;
+            if (scidPos.color[capturedSq] != enemy) {
+                return false;
+            }
+            int capturedIdx = scidPos.listPos[capturedSq];
+            if (capturedIdx < 0 || capturedIdx >= scidPos.count[enemy]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean canCastle(int mover, int from, int to, CastleMove castle) {
+        if (!isValidSq(from) || !isValidSq(to)) {
+            return false;
+        }
+        if (scidPos.board[from] != ScidPosition.KING || scidPos.color[from] != mover) {
+            return false;
+        }
+        int rookFrom;
+        int rookTo;
+        if (castle == CastleMove.KINGSIDE) {
+            rookFrom = (mover == ScidPosition.WHITE) ? SQ_H1 : SQ_H8;
+            rookTo = (mover == ScidPosition.WHITE) ? SQ_F1 : SQ_F8;
+        } else {
+            rookFrom = (mover == ScidPosition.WHITE) ? SQ_A1 : SQ_A8;
+            rookTo = (mover == ScidPosition.WHITE) ? SQ_D1 : SQ_D8;
+        }
+        if (scidPos.board[rookFrom] != ScidPosition.ROOK || scidPos.color[rookFrom] != mover) {
+            return false;
+        }
+        int rookIdx = scidPos.listPos[rookFrom];
+        if (rookIdx < 0 || rookIdx >= scidPos.count[mover]) {
+            return false;
+        }
+        if (scidPos.board[to] != ScidPosition.EMPTY && to != from && to != rookFrom) {
+            return false;
+        }
+        return scidPos.board[rookTo] == ScidPosition.EMPTY || rookTo == from || rookTo == rookFrom;
+    }
+
     private static int skipExtraTags(byte[] sg5, int offset, int end) {
         int pos = offset;
         while (pos < end) {
@@ -409,13 +496,19 @@ final class Scid5FastBookScanner {
                     return end;
                 }
                 int valLen = sg5[pos++] & 0xFF;
-                pos += valLen;
-            } else {
-                pos += b;
-                if (pos >= end) {
+                if (valLen > end - pos) {
                     return end;
                 }
+                pos += valLen;
+            } else {
+                if (b >= end - pos) {
+                    return end;
+                }
+                pos += b;
                 int valLen = sg5[pos++] & 0xFF;
+                if (valLen > end - pos) {
+                    return end;
+                }
                 pos += valLen;
             }
         }
