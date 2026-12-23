@@ -33,14 +33,23 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 public class Controller_Engine implements PropertyChangeListener {
 
+    private static final String PROP_SESSION_ADDED = "sessionAdded";
+    private static final String PROP_SESSION_REMOVED = "sessionRemoved";
+    private static final String PROP_ENGINE_INFO_FROM_THREAD = "engineInfoFromThread";
+
     private final Model_JFXChess model;
     private final Set<EngineSession> registeredEngineSessions = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Map<GameSession, EngineSession> trackedSessionEngines = new IdentityHashMap<>();
+    private final Map<EngineSession, PropertyChangeListener> engineSessionListeners = new IdentityHashMap<>();
+    private Workspace observedWorkspace;
+    private final PropertyChangeListener workspaceListener = this::onWorkspaceChanged;
     private final String playInfo =
             "INFO <table border=\"0\" cellspacing=\"0\" cellpadding=\"4\" width=\"100%\">" +
                     "  <tr>" +
@@ -78,30 +87,57 @@ public class Controller_Engine implements PropertyChangeListener {
             return;
         }
         EngineSession engineSession = session.getEngineSession();
+        if (engineSession == null || registeredEngineSessions.contains(engineSession)) {
+            return;
+        }
+        PropertyChangeListener listener = evt -> {
+            if (PROP_ENGINE_INFO_FROM_THREAD.equals(evt.getPropertyName())) {
+                handleNewEngineInfo(session, (String) evt.getNewValue());
+            }
+        };
+        registeredEngineSessions.add(engineSession);
+        trackedSessionEngines.put(session, engineSession);
+        engineSessionListeners.put(engineSession, listener);
+        engineSession.addPropertyChangeListener(listener);
+    }
+
+    private void detachSessionEngineListener(GameSession session) {
+        if (session == null) {
+            return;
+        }
+        EngineSession engineSession = trackedSessionEngines.remove(session);
         if (engineSession == null) {
             return;
         }
-        if (!registeredEngineSessions.contains(engineSession)) {
-            registeredEngineSessions.add(engineSession);
-            engineSession.addPropertyChangeListener(evt -> {
-                if ("engineInfoFromThread".equals(evt.getPropertyName())) {
-                    handleNewEngineInfo(session, (String) evt.getNewValue());
-                }
-            });
+        registeredEngineSessions.remove(engineSession);
+        PropertyChangeListener listener = engineSessionListeners.remove(engineSession);
+        if (listener != null) {
+            engineSession.removePropertyChangeListener(listener);
         }
     }
 
     private void initWorkspaceListeners() {
         Workspace ws = model.getWorkspace();
-        if (ws != null) {
-            for (GameSession s : ws.getSessions()) {
-                ensureSessionEngineListener(s);
-            }
-            ws.addPropertyChangeListener(evt -> {
-                if ("sessionAdded".equals(evt.getPropertyName())) {
-                    ensureSessionEngineListener((GameSession) evt.getNewValue());
-                }
-            });
+        if (ws == null || ws == observedWorkspace) {
+            return;
+        }
+        if (observedWorkspace != null) {
+            observedWorkspace.removePropertyChangeListener(workspaceListener);
+        }
+        observedWorkspace = ws;
+        for (GameSession s : ws.getSessions()) {
+            ensureSessionEngineListener(s);
+        }
+        ws.addPropertyChangeListener(workspaceListener);
+    }
+
+    private void onWorkspaceChanged(PropertyChangeEvent evt) {
+        if (PROP_SESSION_ADDED.equals(evt.getPropertyName())) {
+            ensureSessionEngineListener((GameSession) evt.getNewValue());
+            return;
+        }
+        if (PROP_SESSION_REMOVED.equals(evt.getPropertyName())) {
+            detachSessionEngineListener((GameSession) evt.getOldValue());
         }
     }
 
@@ -110,7 +146,6 @@ public class Controller_Engine implements PropertyChangeListener {
     }
 
     private void listenToActiveEngineSession() {
-        initWorkspaceListeners();
         ensureSessionEngineListener(model.getGameSession());
     }
 

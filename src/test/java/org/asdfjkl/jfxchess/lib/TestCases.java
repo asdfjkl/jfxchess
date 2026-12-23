@@ -50,6 +50,7 @@ import org.asdfjkl.jfxchess.gui.TabMoveTarget;
 import org.asdfjkl.jfxchess.gui.View_Book;
 import org.asdfjkl.jfxchess.gui.View_Chessboard;
 import org.asdfjkl.jfxchess.gui.View_Database;
+import org.asdfjkl.jfxchess.gui.View_EngineOutput;
 import org.asdfjkl.jfxchess.gui.View_GameTab;
 import org.asdfjkl.jfxchess.gui.View_MainFrame;
 import org.asdfjkl.jfxchess.gui.WinDrawLossRenderer;
@@ -97,6 +98,8 @@ import java.awt.Window;
 import java.awt.event.ActionEvent;
 import java.awt.event.MouseEvent;
 import java.awt.image.BufferedImage;
+import java.beans.PropertyChangeListener;
+import java.beans.PropertyChangeSupport;
 import java.io.*;
 import java.net.URL;
 import java.nio.ByteBuffer;
@@ -3013,8 +3016,208 @@ public class TestCases {
 
         verifyTabHeaderOnPgnEdit();
         verifyTabContextMenu();
+        verifyTabListenerCleanup();
 
         System.out.println("TEST: browser tab behavior passed");
+    }
+
+    // Verify opening and closing 20 tabs leaves model, workspace, and engine listeners at baseline.
+    private void verifyTabListenerCleanup() {
+        final int tabCycles = 20;
+        final int splitPoint = 10;
+        final int boardSizePx = 200;
+
+        Model_JFXChess model = new Model_JFXChess();
+        Workspace ws = new Workspace();
+        model.setWorkspace(ws);
+
+        Game baseGame = new Game();
+        baseGame.getRootNode().setBoard(new Board(true));
+        GameSession baseSession = model.openGameInNewSession(baseGame);
+
+        View_MainFrame frame = null;
+        try {
+            if (!java.awt.GraphicsEnvironment.isHeadless()) {
+                View_MainFrame[] frameHolder = new View_MainFrame[1];
+                SwingUtilities.invokeAndWait(() -> frameHolder[0] = new View_MainFrame(model));
+                frame = frameHolder[0];
+                View_MainFrame currentFrame = frame;
+                Controller_Engine controllerEngine = currentFrame.getControllerEngine();
+
+                int baseModelListeners = getPcsListenerCount(model, "pcs");
+                int baseWsListeners = getPcsListenerCount(ws, "propertyChangeSupport");
+                int baseEngineSessions = getRegisteredEngineCount(controllerEngine);
+
+                // View_EngineOutput must be registered once (not twice) on its GameSession.
+                int engineOutputCount = countListenerType(
+                        baseSession, "propertyChangeSupport", View_EngineOutput.class);
+                if (engineOutputCount != 1) {
+                    throw new AssertionError("Expected 1 View_EngineOutput listener on session, got "
+                            + engineOutputCount);
+                }
+
+                List<GameSession> closedSessions = new ArrayList<>();
+                View_Chessboard[] trackedBoard = new View_Chessboard[1];
+
+                // First 10 tabs: open, render board image on first tab, switch away, close one-by-one.
+                for (int i = 0; i < splitPoint; i++) {
+                    final int idx = i;
+                    Game g = new Game();
+                    g.getRootNode().setBoard(new Board(true));
+                    GameSession[] holder = new GameSession[1];
+                    SwingUtilities.invokeAndWait(() -> {
+                        GameSession tab = model.openGameInNewSession(g);
+                        holder[0] = tab;
+                        if (idx == 0) {
+                            View_GameTab tabView = getTabViewForSession(currentFrame, tab);
+                            View_Chessboard board = findFirstComponent(tabView, View_Chessboard.class);
+                            board.setSize(boardSizePx, boardSizePx);
+                            board.refreshBackground();
+                            trackedBoard[0] = board;
+                        }
+                        ws.setActiveSession(baseSession);
+                        ws.closeSession(tab);
+                    });
+                    closedSessions.add(holder[0]);
+                }
+
+                // Next 10 tabs: open all, activate each, and close active tab directly.
+                List<GameSession> batch = new ArrayList<>();
+                for (int i = splitPoint; i < tabCycles; i++) {
+                    Game g = new Game();
+                    g.getRootNode().setBoard(new Board(true));
+                    SwingUtilities.invokeAndWait(() -> batch.add(model.openGameInNewSession(g)));
+                }
+                for (int i = batch.size() - 1; i >= 0; i--) {
+                    GameSession tab = batch.get(i);
+                    SwingUtilities.invokeAndWait(() -> {
+                        ws.setActiveSession(tab);
+                        ws.closeSession(tab);
+                    });
+                    closedSessions.add(tab);
+                }
+                SwingUtilities.invokeAndWait(() -> {});
+
+                if (trackedBoard[0] == null) {
+                    throw new AssertionError("Expected tracked View_Chessboard from first closed tab");
+                }
+                if (getFieldValue(trackedBoard[0], "bufferedBackground") != null) {
+                    throw new AssertionError("Closed tab View_Chessboard must release bufferedBackground");
+                }
+
+                int afterModelListeners = getPcsListenerCount(model, "pcs");
+                if (afterModelListeners != baseModelListeners) {
+                    throw new AssertionError("Model_JFXChess listener leak: baseline="
+                            + baseModelListeners + ", after=" + afterModelListeners);
+                }
+
+                int afterWsListeners = getPcsListenerCount(ws, "propertyChangeSupport");
+                if (afterWsListeners != baseWsListeners) {
+                    throw new AssertionError("Workspace listener leak: baseline="
+                            + baseWsListeners + ", after=" + afterWsListeners);
+                }
+
+                int afterEngineSessions = getRegisteredEngineCount(controllerEngine);
+                if (afterEngineSessions != baseEngineSessions) {
+                    throw new AssertionError("Controller_Engine registeredEngineSessions leak: baseline="
+                            + baseEngineSessions + ", after=" + afterEngineSessions);
+                }
+
+                for (GameSession closed : closedSessions) {
+                    int sessionListeners = getPcsListenerCount(closed, "propertyChangeSupport");
+                    if (sessionListeners != 0) {
+                        throw new AssertionError("Closed GameSession retained "
+                                + sessionListeners + " listeners");
+                    }
+                    int engineListeners = closed.getEngineSession().getPropertyChangeListeners().length;
+                    if (engineListeners != 0) {
+                        throw new AssertionError("Closed EngineSession retained "
+                                + engineListeners + " listeners");
+                    }
+                }
+            } else {
+                // Headless fallback: verify Controller_Engine + View_GameTab cleanup without JFrame.
+                Controller_UI controllerUi = new Controller_UI(model);
+                Controller_Engine controllerEngine = new Controller_Engine(model);
+                int baseModelListeners = getPcsListenerCount(model, "pcs");
+                int baseWsListeners = getPcsListenerCount(ws, "propertyChangeSupport");
+                int baseEngineSessions = getRegisteredEngineCount(controllerEngine);
+
+                for (int i = 0; i < tabCycles; i++) {
+                    Game g = new Game();
+                    g.getRootNode().setBoard(new Board(true));
+                    GameSession tab = model.openGameInNewSession(g);
+                    View_GameTab tabView = new View_GameTab(model, tab, controllerUi, controllerEngine);
+                    ws.setActiveSession(baseSession);
+                    ws.closeSession(tab);
+                    java.lang.reflect.Method disposeMethod = View_GameTab.class.getDeclaredMethod("dispose");
+                    disposeMethod.setAccessible(true);
+                    disposeMethod.invoke(tabView);
+                }
+
+                if (getPcsListenerCount(model, "pcs") != baseModelListeners) {
+                    throw new AssertionError("Model_JFXChess listener leak in headless tab cycle");
+                }
+                if (getPcsListenerCount(ws, "propertyChangeSupport") != baseWsListeners) {
+                    throw new AssertionError("Workspace listener leak in headless tab cycle");
+                }
+                if (getRegisteredEngineCount(controllerEngine) != baseEngineSessions) {
+                    throw new AssertionError("Controller_Engine registeredEngineSessions leak in headless cycle");
+                }
+            }
+        } catch (AssertionError e) {
+            throw e;
+        } catch (Exception e) {
+            throw new RuntimeException("verifyTabListenerCleanup failed", e);
+        } finally {
+            if (frame != null) {
+                View_MainFrame f = frame;
+                try {
+                    SwingUtilities.invokeAndWait(f::dispose);
+                } catch (Exception ignored) {
+                }
+            }
+            for (GameSession s : new ArrayList<>(ws.getSessions())) {
+                ws.closeSession(s);
+            }
+        }
+    }
+
+    private Object getFieldValue(Object target, String fieldName) throws Exception {
+        java.lang.reflect.Field field = target.getClass().getDeclaredField(fieldName);
+        field.setAccessible(true);
+        return field.get(target);
+    }
+
+    private int getPcsListenerCount(Object target, String pcsField) throws Exception {
+        PropertyChangeSupport pcs = (PropertyChangeSupport) getFieldValue(target, pcsField);
+        return pcs.getPropertyChangeListeners().length;
+    }
+
+    private int countListenerType(Object target, String pcsField, Class<?> type) throws Exception {
+        PropertyChangeSupport pcs = (PropertyChangeSupport) getFieldValue(target, pcsField);
+        int count = 0;
+        for (PropertyChangeListener listener : pcs.getPropertyChangeListeners()) {
+            if (type.isInstance(listener)) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private int getRegisteredEngineCount(Controller_Engine controllerEngine) throws Exception {
+        java.util.Set<?> registered = (java.util.Set<?>) getFieldValue(
+                controllerEngine, "registeredEngineSessions");
+        return registered.size();
+    }
+
+    private View_GameTab getTabViewForSession(View_MainFrame frame, GameSession session) {
+        try {
+            java.util.Map<?, ?> tabs = (java.util.Map<?, ?>) getFieldValue(frame, "gameTabViews");
+            return (View_GameTab) tabs.get(session);
+        } catch (Exception e) {
+            throw new RuntimeException("Unable to inspect gameTabViews", e);
+        }
     }
 
     // Verify tab context menu labels, separators, enable states, moves, and batch closes.

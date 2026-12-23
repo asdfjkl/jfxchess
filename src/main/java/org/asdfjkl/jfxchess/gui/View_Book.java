@@ -347,6 +347,16 @@ public class View_Book extends JPanel implements PropertyChangeListener {
         return true;
     }
 
+    // Detach model and session listeners when the owning tab closes.
+    void dispose() {
+        if (model != null) {
+            model.removeListener(this);
+        }
+        if (gameSession != null) {
+            gameSession.removePropertyChangeListener(this);
+        }
+    }
+
     @Override
     public void propertyChange(PropertyChangeEvent evt) {
         if (!isRelevantEvent(evt)) {

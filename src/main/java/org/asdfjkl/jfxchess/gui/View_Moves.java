@@ -312,6 +312,16 @@ public class View_Moves extends JEditorPane implements PropertyChangeListener {
         }
     }
 
+    // Detach model and session listeners when the owning tab closes.
+    void dispose() {
+        if (model != null) {
+            model.removeListener(this);
+        }
+        if (gameSession != null) {
+            gameSession.removePropertyChangeListener(this);
+        }
+    }
+
     @Override
     public void propertyChange(PropertyChangeEvent evt) {
 

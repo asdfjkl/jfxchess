@@ -699,6 +699,21 @@ public class View_Chessboard extends JPanel
         return model.mainFrameRef;
     }
 
+    // Detach model/session listeners and release the cached board image on tab close.
+    void dispose() {
+        if (model != null) {
+            model.removeListener(this);
+        }
+        if (gameSession != null) {
+            gameSession.removePropertyChangeListener(this);
+        }
+        if (bufferedBackground != null) {
+            bufferedBackground.flush();
+            bufferedBackground = null;
+        }
+        backgroundNeedsRefresh = true;
+    }
+
     @Override
     public void propertyChange(PropertyChangeEvent evt) {
         if ("boardFlipped".equals(evt.getPropertyName())) {
