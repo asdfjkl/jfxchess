@@ -136,11 +136,20 @@ public class DialogSelectPlayer extends JDialog {
         updateCountLabel();
         updateGenerateEnabled();
 
+        setDefaultCloseOperation(DISPOSE_ON_CLOSE);
         setSize(HighDPIHelper.scaleUI(DIALOG_WIDTH), HighDPIHelper.scaleUI(DIALOG_HEIGHT));
         setMinimumSize(new Dimension(HighDPIHelper.scaleUI(560), HighDPIHelper.scaleUI(380)));
         setLocationRelativeTo(owner);
 
         SwingUtilities.invokeLater(txtFilter::requestFocusInWindow);
+    }
+
+    @Override
+    public void dispose() {
+        if (filterTimer != null) {
+            filterTimer.stop();
+        }
+        super.dispose();
     }
 
     public boolean isConfirmed() {
@@ -201,7 +210,7 @@ public class DialogSelectPlayer extends JDialog {
         depthPanel.add(cmbDepth);
 
         JButton btnCancel = new JButton("Cancel");
-        btnCancel.addActionListener(e -> dispose());
+        btnCancel.addActionListener(e -> cancelDialog());
 
         JPanel btnPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
         btnPanel.setOpaque(false);
@@ -262,6 +271,8 @@ public class DialogSelectPlayer extends JDialog {
             }
         });
 
+        txtFilter.addActionListener(e -> confirmSelection());
+
         table.getSelectionModel().addListSelectionListener(e -> {
             if (!e.getValueIsAdjusting()) {
                 updateGenerateEnabled();
@@ -300,7 +311,7 @@ public class DialogSelectPlayer extends JDialog {
         btnGenerate.addActionListener(e -> confirmSelection());
 
         getRootPane().registerKeyboardAction(
-                e -> dispose(),
+                e -> cancelDialog(),
                 KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0),
                 JComponent.WHEN_IN_FOCUSED_WINDOW
         );
@@ -357,10 +368,21 @@ public class DialogSelectPlayer extends JDialog {
         table.getTableHeader().repaint();
     }
 
+    private void cancelDialog() {
+        filterTimer.stop();
+        dispose();
+    }
+
     private void confirmSelection() {
+        // Flush any pending debounced filter so fast type+Enter confirms the new match.
+        if (filterTimer.isRunning()) {
+            filterTimer.stop();
+            applyFilter();
+        }
         if (table.getSelectedRowCount() <= 0) {
             return;
         }
+        filterTimer.stop();
         confirmed = true;
         dispose();
     }

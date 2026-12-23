@@ -18,9 +18,13 @@
 
 package org.asdfjkl.jfxchess.lib;
 
+import com.formdev.flatlaf.FlatDarkLaf;
+import com.formdev.flatlaf.FlatLightLaf;
 import org.asdfjkl.jfxchess.gui.Controller_Pgn;
 import org.asdfjkl.jfxchess.gui.Controller_Report;
+import org.asdfjkl.jfxchess.gui.DialogSelectPlayer;
 import org.asdfjkl.jfxchess.gui.Frame_PlayerReport;
+import org.asdfjkl.jfxchess.gui.HighDPIHelper;
 import org.asdfjkl.jfxchess.gui.Model_JFXChess;
 import org.asdfjkl.jfxchess.gui.ReportDocxExporter;
 import org.asdfjkl.jfxchess.gui.ReportPdfExporter;
@@ -30,17 +34,33 @@ import org.openpdf.text.pdf.PdfReader;
 
 import javax.swing.JButton;
 import javax.swing.JDialog;
+import javax.swing.JFrame;
+import javax.swing.JLabel;
 import javax.swing.JMenuItem;
 import javax.swing.JOptionPane;
+import javax.swing.JPanel;
 import javax.swing.JPopupMenu;
+import javax.swing.JScrollPane;
+import javax.swing.JTable;
+import javax.swing.JTextField;
+import javax.swing.KeyStroke;
+import javax.swing.LookAndFeel;
+import javax.swing.Scrollable;
 import javax.swing.SwingUtilities;
 import javax.swing.Timer;
+import javax.swing.UIManager;
 import javax.swing.WindowConstants;
+import javax.swing.plaf.UIResource;
 import javax.xml.parsers.DocumentBuilderFactory;
+import java.awt.BorderLayout;
+import java.awt.Color;
 import java.awt.Component;
 import java.awt.Container;
 import java.awt.GraphicsEnvironment;
 import java.awt.Window;
+import java.awt.event.ActionEvent;
+import java.awt.event.ActionListener;
+import java.awt.event.KeyEvent;
 import java.awt.event.WindowEvent;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -82,6 +102,16 @@ public final class TestPlayerReport {
     private static final String CLOSE_DIALOG_MSG = "Save report before closing?";
     private static final String EXIT_DIALOG_TITLE = "Unsaved Player Reports";
 
+    private static final int REPORT_WIDE_W = 1400;
+    private static final int REPORT_MID_W = 760;
+    private static final int REPORT_NARROW_W = 420;
+    private static final int REPORT_TEST_H = 700;
+    private static final int REPORT_MAX_W = 960;
+    private static final int REPORT_MIN_W = 600;
+    private static final long DEBOUNCE_WAIT_MS = 220L;
+    private static final String UI_DISABLED_FG_KEY = "Label.disabledForeground";
+    private static final String UI_LABEL_FG_KEY = "Label.foreground";
+
     private enum PromptReply {
         YES,
         NO,
@@ -109,6 +139,8 @@ public final class TestPlayerReport {
         docxAndPdfExportTest();
         guiContextMenuAndViewTest();
         unsavedReportCloseGuardTest();
+        reportScrollAndThemeTest();
+        selectPlayerDebounceTest();
     }
 
     public static void statsAndMathTest() {
@@ -1329,6 +1361,346 @@ public final class TestPlayerReport {
             }
         }
         return null;
+    }
+
+    // Verify View_PlayerReport Scrollable centerHost clamping and muted label theme preservation.
+    public static void reportScrollAndThemeTest() {
+        System.out.println("Testing View_PlayerReport Scrollable centerHost & muted color LaF switch...");
+        if (GraphicsEnvironment.isHeadless()) {
+            System.out.println("  reportScrollAndThemeTest SKIPPED (headless environment).");
+            return;
+        }
+
+        Path tempDir = null;
+        try {
+            tempDir = Files.createTempDirectory("jfxchess_pr_scroll_");
+            Path pgnPath = tempDir.resolve("scroll_theme.pgn");
+            Files.writeString(pgnPath,
+                    "[Event \"Scroll Test\"]\n[Date \"2025.04.01\"]\n[White \"Scroll, Alice\"]\n"
+                            + "[Black \"Scroll, Bob\"]\n[Result \"1-0\"]\n"
+                            + "[WhiteElo \"2300\"]\n[BlackElo \"2200\"]\n\n1. e4 e5 2. Nf3 Nc6 1-0\n",
+                    StandardCharsets.UTF_8);
+
+            PlayerReport report;
+            PgnChessDatabase db = new PgnChessDatabase(pgnPath.toString());
+            try {
+                db.scanGames();
+                PlayerSummary target = db.playerFromGame(db.getIndex().get(0), PlayerSide.WHITE);
+                report = PlayerReportBuilder.build(db, List.of(target), 40, 2026, null);
+            } finally {
+                db.close();
+            }
+
+            runOnEdt(() -> {
+                LookAndFeel prevLaf = UIManager.getLookAndFeel();
+                JFrame frame = null;
+                try {
+                    UIManager.setLookAndFeel(new FlatLightLaf());
+                    View_PlayerReport view = new View_PlayerReport(report, new View_PlayerReport.ActionHandler() {
+                        @Override public void onExportDocx() {}
+                        @Override public void onExportPdf() {}
+                        @Override public void onSaveBook(PlayerSide side) {}
+                        @Override public void onSaveReport() {}
+                    });
+
+                    frame = new JFrame("Report Scroll Test");
+                    frame.setLayout(new BorderLayout());
+                    frame.add(view, BorderLayout.CENTER);
+                    frame.pack();
+
+                    JScrollPane scrollPane = (JScrollPane) fieldValue(view, "scrollPane");
+                    JPanel docPanel = (JPanel) fieldValue(view, "docPanel");
+                    Component centerHost = scrollPane.getViewport().getView();
+                    assertTrue(centerHost instanceof Scrollable,
+                            "centerHost must implement Scrollable");
+                    Scrollable scrollable = (Scrollable) centerHost;
+
+                    // 1. Wide viewport: tracks width, clamps docPanel to MAX_CONTENT_WIDTH, centers horizontally.
+                    frame.setSize(HighDPIHelper.scaleUI(REPORT_WIDE_W), HighDPIHelper.scaleUI(REPORT_TEST_H));
+                    frame.validate();
+                    assertTrue(scrollable.getScrollableTracksViewportWidth(),
+                            "Wide viewport must track viewport width");
+                    assertEquals(HighDPIHelper.scaleUI(REPORT_MAX_W), docPanel.getWidth(),
+                            "Wide viewport must clamp docPanel to MAX_CONTENT_WIDTH");
+                    assertTrue(docPanel.getX() > 0,
+                            "Wide viewport must center docPanel horizontally");
+                    assertTrue(!scrollPane.getHorizontalScrollBar().isVisible(),
+                            "Wide viewport must not show horizontal scrollbar");
+
+                    // 2. Medium viewport: tracks viewport width with no clipping and no horizontal scrollbar.
+                    frame.setSize(HighDPIHelper.scaleUI(REPORT_MID_W), HighDPIHelper.scaleUI(REPORT_TEST_H));
+                    frame.validate();
+                    assertTrue(scrollable.getScrollableTracksViewportWidth(),
+                            "Medium viewport must track viewport width");
+                    assertEquals(scrollPane.getViewport().getWidth(), docPanel.getWidth(),
+                            "Medium viewport must size docPanel to viewport width");
+                    assertTrue(!scrollPane.getHorizontalScrollBar().isVisible(),
+                            "Medium viewport must not show horizontal scrollbar");
+
+                    // 3. Narrow viewport (< MIN_CONTENT_WIDTH): stops shrinking and shows horizontal scrollbar.
+                    frame.setSize(HighDPIHelper.scaleUI(REPORT_NARROW_W), HighDPIHelper.scaleUI(REPORT_TEST_H));
+                    frame.validate();
+                    assertTrue(!scrollable.getScrollableTracksViewportWidth(),
+                            "Narrow viewport must not track viewport width");
+                    assertTrue(docPanel.getWidth() >= HighDPIHelper.scaleUI(REPORT_MIN_W),
+                            "Narrow viewport must keep docPanel at >= MIN_CONTENT_WIDTH");
+                    assertTrue(scrollPane.getHorizontalScrollBar().isVisible(),
+                            "Narrow viewport must show horizontal scrollbar instead of clipping");
+
+                    // 4. Muted labels stay non-UIResource and update cleanly across Light -> Dark -> Light.
+                    assertMutedColor(docPanel, "FlatLightLaf initial");
+
+                    UIManager.setLookAndFeel(new FlatDarkLaf());
+                    SwingUtilities.updateComponentTreeUI(frame);
+                    assertMutedColor(docPanel, "FlatDarkLaf after theme switch");
+
+                    UIManager.setLookAndFeel(new FlatLightLaf());
+                    SwingUtilities.updateComponentTreeUI(frame);
+                    assertMutedColor(docPanel, "FlatLightLaf after second theme switch");
+                } catch (Exception ex) {
+                    throw new AssertionError("reportScrollAndThemeTest failed", ex);
+                } finally {
+                    if (frame != null) {
+                        frame.dispose();
+                    }
+                    if (prevLaf != null) {
+                        try {
+                            UIManager.setLookAndFeel(prevLaf);
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+            });
+            System.out.println("  reportScrollAndThemeTest PASSED.");
+        } catch (Exception e) {
+            if (e instanceof RuntimeException re) {
+                throw re;
+            }
+            throw new RuntimeException(e);
+        } finally {
+            deleteDir(tempDir);
+        }
+    }
+
+    // Verify DialogSelectPlayer flushes pending filter debounce on confirm and stops timer on close.
+    public static void selectPlayerDebounceTest() {
+        System.out.println("Testing DialogSelectPlayer fast filter + confirm & timer stop on dispose...");
+        if (GraphicsEnvironment.isHeadless()) {
+            System.out.println("  selectPlayerDebounceTest SKIPPED (headless environment).");
+            return;
+        }
+
+        PlayerDirectory directory = new PlayerDirectory(1L, List.of(
+                new PlayerSummary(1, "Alpha, First", 20, 2400, 2380, 2025),
+                new PlayerSummary(2, "Beta, Second", 10, 2300, 2290, 2025),
+                new PlayerSummary(3, "Zeta, Target", 3, 2100, 2090, 2025)
+        ));
+
+        List<DialogSelectPlayer> created = new ArrayList<>();
+        try {
+            // 1. Fast filter + confirm with stale prior selection selects newly filtered player.
+            runOnEdt(() -> {
+                DialogSelectPlayer dlg = new DialogSelectPlayer(null, "test.pgn", directory);
+                created.add(dlg);
+                JTable table = (JTable) fieldValue(dlg, "table");
+                JTextField txtFilter = (JTextField) fieldValue(dlg, "txtFilter");
+                JButton btnGenerate = (JButton) fieldValue(dlg, "btnGenerate");
+                Timer filterTimer = (Timer) fieldValue(dlg, "filterTimer");
+
+                table.setRowSelectionInterval(0, 0);
+                assertEquals("Alpha, First", dlg.getSelectedPlayers().get(0).getName(),
+                        "Initial stale selection should be Alpha, First");
+
+                txtFilter.setText("Zeta");
+                assertTrue(filterTimer.isRunning(), "filterTimer must run during debounce window");
+
+                btnGenerate.doClick();
+                assertTrue(dlg.isConfirmed(), "Fast filter + confirm must confirm selection");
+                assertTrue(!filterTimer.isRunning(), "confirmSelection must stop filterTimer");
+                assertEquals(1, dlg.getSelectedPlayers().size(), "Exactly 1 filtered player selected");
+                assertEquals("Zeta, Target", dlg.getSelectedPlayers().get(0).getName(),
+                        "Fast filter + confirm must select newly filtered player, not stale row");
+            });
+
+            // 2. Fast filter from empty selection + Enter in filter field confirms newly filtered player.
+            runOnEdt(() -> {
+                DialogSelectPlayer dlg = new DialogSelectPlayer(null, "test.pgn", directory);
+                created.add(dlg);
+                JTextField txtFilter = (JTextField) fieldValue(dlg, "txtFilter");
+                Timer filterTimer = (Timer) fieldValue(dlg, "filterTimer");
+
+                txtFilter.setText("Beta");
+                assertTrue(filterTimer.isRunning(), "filterTimer must run after typing");
+
+                txtFilter.postActionEvent();
+                assertTrue(dlg.isConfirmed(), "Enter in filter field must flush and confirm");
+                assertTrue(!filterTimer.isRunning(), "Enter confirm must stop filterTimer");
+                assertEquals(1, dlg.getSelectedPlayers().size(), "Exactly 1 player selected via Enter");
+                assertEquals("Beta, Second", dlg.getSelectedPlayers().get(0).getName(),
+                        "Enter confirm must select Beta, Second");
+            });
+
+            // 3. Fast filter with zero matches must not confirm stale selection.
+            runOnEdt(() -> {
+                DialogSelectPlayer dlg = new DialogSelectPlayer(null, "test.pgn", directory);
+                created.add(dlg);
+                JTable table = (JTable) fieldValue(dlg, "table");
+                JTextField txtFilter = (JTextField) fieldValue(dlg, "txtFilter");
+                JButton btnGenerate = (JButton) fieldValue(dlg, "btnGenerate");
+                Timer filterTimer = (Timer) fieldValue(dlg, "filterTimer");
+
+                table.setRowSelectionInterval(0, 0);
+                txtFilter.setText("NoSuchPlayerXYZ");
+                assertTrue(filterTimer.isRunning(), "filterTimer must run for non-matching query");
+
+                btnGenerate.doClick();
+                assertTrue(!dlg.isConfirmed(), "Zero-match filter must not confirm stale selection");
+                assertTrue(!filterTimer.isRunning(), "Zero-match confirm must stop filterTimer");
+                assertTrue(dlg.getSelectedPlayers().isEmpty(), "Zero-match filter must clear selection");
+                dlg.dispose();
+            });
+
+            // 4. dispose() stops filterTimer so debounce never fires after dialog closes.
+            DialogSelectPlayer[] disposeDlgRef = new DialogSelectPlayer[1];
+            runOnEdt(() -> {
+                DialogSelectPlayer dlg = new DialogSelectPlayer(null, "test.pgn", directory);
+                created.add(dlg);
+                disposeDlgRef[0] = dlg;
+                dlg.pack();
+
+                JTextField txtFilter = (JTextField) fieldValue(dlg, "txtFilter");
+                Timer filterTimer = (Timer) fieldValue(dlg, "filterTimer");
+                txtFilter.setText("Zeta");
+                assertTrue(filterTimer.isRunning(), "filterTimer must be running before dispose");
+
+                dlg.dispose();
+                assertTrue(!filterTimer.isRunning(), "dispose() must stop filterTimer immediately");
+            });
+            Thread.sleep(DEBOUNCE_WAIT_MS);
+            flushEdt();
+            runOnEdt(() -> {
+                JTable table = (JTable) fieldValue(disposeDlgRef[0], "table");
+                Timer filterTimer = (Timer) fieldValue(disposeDlgRef[0], "filterTimer");
+                assertTrue(!filterTimer.isRunning(), "filterTimer must remain stopped after debounce window");
+                assertEquals(3, table.getRowCount(),
+                        "Stopped filterTimer must not fire applyFilter() after dispose");
+            });
+
+            // 5. Cancel button and Escape key both stop filterTimer and dispose cleanly.
+            runOnEdt(() -> {
+                DialogSelectPlayer dlg = new DialogSelectPlayer(null, "test.pgn", directory);
+                created.add(dlg);
+                dlg.pack();
+
+                JTextField txtFilter = (JTextField) fieldValue(dlg, "txtFilter");
+                Timer filterTimer = (Timer) fieldValue(dlg, "filterTimer");
+                JButton btnCancel = findButtonByText(dlg, "Cancel");
+                assertTrue(btnCancel != null, "Cancel button must exist");
+
+                txtFilter.setText("Zeta");
+                assertTrue(filterTimer.isRunning(), "filterTimer must run before Cancel");
+                btnCancel.doClick();
+                assertTrue(!filterTimer.isRunning(), "Cancel must stop filterTimer");
+                assertTrue(!dlg.isConfirmed(), "Cancel must leave confirmed=false");
+                assertTrue(!dlg.isDisplayable(), "Cancel must dispose dialog");
+            });
+
+            runOnEdt(() -> {
+                DialogSelectPlayer dlg = new DialogSelectPlayer(null, "test.pgn", directory);
+                created.add(dlg);
+                dlg.pack();
+
+                JTextField txtFilter = (JTextField) fieldValue(dlg, "txtFilter");
+                Timer filterTimer = (Timer) fieldValue(dlg, "filterTimer");
+                ActionListener escAction = dlg.getRootPane().getActionForKeyStroke(
+                        KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0));
+                assertTrue(escAction != null, "Escape action must be registered on root pane");
+
+                txtFilter.setText("Zeta");
+                assertTrue(filterTimer.isRunning(), "filterTimer must run before Escape");
+                escAction.actionPerformed(new ActionEvent(dlg.getRootPane(), ActionEvent.ACTION_PERFORMED, "esc"));
+                assertTrue(!filterTimer.isRunning(), "Escape must stop filterTimer");
+                assertTrue(!dlg.isConfirmed(), "Escape must leave confirmed=false");
+                assertTrue(!dlg.isDisplayable(), "Escape must dispose dialog");
+            });
+
+            System.out.println("  selectPlayerDebounceTest PASSED.");
+        } catch (Exception e) {
+            if (e instanceof RuntimeException re) {
+                throw re;
+            }
+            throw new RuntimeException(e);
+        } finally {
+            try {
+                runOnEdt(() -> {
+                    for (DialogSelectPlayer dlg : created) {
+                        if (dlg != null && dlg.isDisplayable()) {
+                            dlg.dispose();
+                        }
+                    }
+                });
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private static void assertMutedColor(Container root, String phase) {
+        JLabel mutedLbl = findLabelWithText(root, "Games");
+        assertTrue(mutedLbl != null, phase + ": muted KPI title 'Games' not found");
+
+        Color actual = mutedLbl.getForeground();
+        Color expected = UIManager.getColor(UI_DISABLED_FG_KEY);
+        Color normalFg = UIManager.getColor(UI_LABEL_FG_KEY);
+
+        assertTrue(expected != null, phase + ": LaF must define Label.disabledForeground");
+        assertTrue(!(actual instanceof UIResource),
+                phase + ": muted label foreground must not be a UIResource");
+        assertEquals(expected.getRGB(), actual.getRGB(),
+                phase + ": muted label foreground must match Label.disabledForeground");
+        if (normalFg != null && normalFg.getRGB() != expected.getRGB()) {
+            assertTrue(actual.getRGB() != normalFg.getRGB(),
+                    phase + ": muted label foreground must not be clobbered to Label.foreground");
+        }
+    }
+
+    private static JLabel findLabelWithText(Container root, String text) {
+        for (Component comp : root.getComponents()) {
+            if (comp instanceof JLabel lbl && text.equals(lbl.getText())) {
+                return lbl;
+            }
+            if (comp instanceof Container child) {
+                JLabel found = findLabelWithText(child, text);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static JButton findButtonByText(Container root, String text) {
+        for (Component comp : root.getComponents()) {
+            if (comp instanceof JButton btn && text.equals(btn.getText())) {
+                return btn;
+            }
+            if (comp instanceof Container child) {
+                JButton found = findButtonByText(child, text);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static Object fieldValue(Object target, String name) {
+        try {
+            Field f = target.getClass().getDeclaredField(name);
+            f.setAccessible(true);
+            return f.get(target);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError("Cannot read field " + name, e);
+        }
     }
 
     @SuppressWarnings("unchecked")

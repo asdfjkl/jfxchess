@@ -30,14 +30,17 @@ import javax.swing.JButton;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
+import javax.swing.JScrollBar;
 import javax.swing.JScrollPane;
 import javax.swing.JToggleButton;
+import javax.swing.JViewport;
 import javax.swing.Scrollable;
 import javax.swing.SwingConstants;
 import javax.swing.UIManager;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
+import java.awt.Container;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Font;
@@ -68,14 +71,17 @@ public class View_PlayerReport extends JPanel {
         void onSaveReport();
     }
 
+    private static final int MIN_CONTENT_WIDTH = 600;
     private static final int MAX_CONTENT_WIDTH = 960;
     private static final int SCROLL_UNIT_PX = 24;
+    private static final int SCROLL_BLOCK_OVERLAP_PX = 40;
     private static final int SECTION_GAP = 14;
     private static final int CARD_PAD = 12;
     private static final int CHART_HEIGHT = 240;
     private static final int DEFAULT_OPENING_LIMIT = 12;
     private static final int MAX_FIRST_MOVES = 5;
     private static final int FORM_SHORT_COUNT = 10;
+    private static final String UI_DISABLED_FG_KEY = "Label.disabledForeground";
 
     private static final Color BADGE_WIN = new Color(34, 139, 76);
     private static final Color BADGE_DRAW = new Color(112, 120, 130);
@@ -101,24 +107,16 @@ public class View_PlayerReport extends JPanel {
         this.report = Objects.requireNonNull(report, "report");
         this.actions = Objects.requireNonNull(actions, "actions");
 
-        this.docPanel = new ScrollableDocPanel();
+        this.docPanel = new JPanel();
         this.docPanel.setLayout(new BoxLayout(this.docPanel, BoxLayout.Y_AXIS));
 
-        JPanel centerHost = new JPanel(new GridBagLayout());
-        centerHost.setOpaque(false);
-        GridBagConstraints gbc = new GridBagConstraints();
-        gbc.gridx = 0;
-        gbc.gridy = 0;
-        gbc.weightx = 1.0;
-        gbc.weighty = 1.0;
-        gbc.anchor = GridBagConstraints.NORTH;
-        gbc.fill = GridBagConstraints.HORIZONTAL;
-        centerHost.add(docPanel, gbc);
+        ScrollableCenterHost centerHost = new ScrollableCenterHost(this.docPanel);
 
         this.scrollPane = new JScrollPane(centerHost);
         this.scrollPane.setBorder(BorderFactory.createEmptyBorder());
         this.scrollPane.getVerticalScrollBar().setUnitIncrement(HighDPIHelper.scaleUI(SCROLL_UNIT_PX));
-        this.scrollPane.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+        this.scrollPane.getHorizontalScrollBar().setUnitIncrement(HighDPIHelper.scaleUI(SCROLL_UNIT_PX));
+        this.scrollPane.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED);
 
         this.bottomBar = buildBottomBar();
 
@@ -751,7 +749,7 @@ public class View_PlayerReport extends JPanel {
 
     private JLabel createMutedLabel(String text) {
         JLabel lbl = new JLabel(text);
-        Color muted = UIManager.getColor("Label.disabledForeground");
+        Color muted = resolveMutedColor();
         if (muted != null) {
             lbl.setForeground(muted);
         }
@@ -804,6 +802,12 @@ public class View_PlayerReport extends JPanel {
         return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
     }
 
+    // Wrap UIResource foreground as plain Color so child updateUI() on LaF switch preserves it.
+    private static Color resolveMutedColor() {
+        Color c = UIManager.getColor(UI_DISABLED_FG_KEY);
+        return (c != null) ? new Color(c.getRGB(), true) : null;
+    }
+
     private static Color resolveBorderColor() {
         Color c = UIManager.getColor("Component.borderColor");
         if (c == null) {
@@ -843,26 +847,54 @@ public class View_PlayerReport extends JPanel {
         return (s == null || s.isBlank()) ? "--" : s;
     }
 
-    // Tracks viewport width while clamping maximum readable width to MAX_CONTENT_WIDTH.
-    private static final class ScrollableDocPanel extends JPanel implements Scrollable {
+    // Scrollable viewport host tracking width above MIN_CONTENT_WIDTH and clamping docPanel to MAX_CONTENT_WIDTH.
+    private static final class ScrollableCenterHost extends JPanel implements Scrollable {
 
-        @Override
-        public Dimension getPreferredSize() {
-            Dimension d = super.getPreferredSize();
-            int maxW = HighDPIHelper.scaleUI(MAX_CONTENT_WIDTH);
-            return new Dimension(Math.min(d.width, maxW), d.height);
+        private final JPanel docPanel;
+
+        ScrollableCenterHost(JPanel docPanel) {
+            super(null);
+            this.docPanel = docPanel;
+            setOpaque(false);
+            add(docPanel);
         }
 
         @Override
-        public Dimension getMaximumSize() {
-            Dimension d = super.getMaximumSize();
+        public void doLayout() {
             int maxW = HighDPIHelper.scaleUI(MAX_CONTENT_WIDTH);
-            return new Dimension(maxW, d.height);
+            int hostW = getWidth();
+            int docW = (hostW > 0) ? Math.min(hostW, maxW) : maxW;
+            int x = Math.max(0, (hostW - docW) / 2);
+            int docH = docPanel.getPreferredSize().height;
+            docPanel.setBounds(x, 0, docW, docH);
+        }
+
+        @Override
+        public Dimension getPreferredSize() {
+            int minW = HighDPIHelper.scaleUI(MIN_CONTENT_WIDTH);
+            int maxW = HighDPIHelper.scaleUI(MAX_CONTENT_WIDTH);
+            Dimension docPref = docPanel.getPreferredSize();
+            int vpW = resolveViewportWidth();
+            int prefW = (vpW > 0)
+                    ? Math.max(minW, Math.min(vpW, maxW))
+                    : Math.max(minW, Math.min(docPref.width, maxW));
+            return new Dimension(prefW, docPref.height);
+        }
+
+        @Override
+        public Dimension getMinimumSize() {
+            int minW = HighDPIHelper.scaleUI(MIN_CONTENT_WIDTH);
+            Dimension docMin = docPanel.getMinimumSize();
+            return new Dimension(minW, docMin.height);
         }
 
         @Override
         public Dimension getPreferredScrollableViewportSize() {
-            return getPreferredSize();
+            int minW = HighDPIHelper.scaleUI(MIN_CONTENT_WIDTH);
+            int maxW = HighDPIHelper.scaleUI(MAX_CONTENT_WIDTH);
+            Dimension docPref = docPanel.getPreferredSize();
+            int w = Math.max(minW, Math.min(docPref.width, maxW));
+            return new Dimension(w, docPref.height);
         }
 
         @Override
@@ -872,17 +904,65 @@ public class View_PlayerReport extends JPanel {
 
         @Override
         public int getScrollableBlockIncrement(Rectangle visibleRect, int orientation, int direction) {
-            return Math.max(HighDPIHelper.scaleUI(SCROLL_UNIT_PX), visibleRect.height - 40);
+            int span = (orientation == SwingConstants.HORIZONTAL)
+                    ? visibleRect.width
+                    : visibleRect.height;
+            return Math.max(HighDPIHelper.scaleUI(SCROLL_UNIT_PX),
+                    span - HighDPIHelper.scaleUI(SCROLL_BLOCK_OVERLAP_PX));
         }
 
         @Override
         public boolean getScrollableTracksViewportWidth() {
-            return true;
+            int vpW = resolveViewportWidth();
+            if (vpW <= 0) {
+                return true;
+            }
+            return vpW >= HighDPIHelper.scaleUI(MIN_CONTENT_WIDTH);
         }
 
         @Override
         public boolean getScrollableTracksViewportHeight() {
             return false;
+        }
+
+        private int resolveViewportWidth() {
+            Container parent = getParent();
+            if (!(parent instanceof JViewport viewport)) {
+                return getWidth();
+            }
+
+            if (viewport.getParent() instanceof JScrollPane sp) {
+                int avail = resolveScrollPaneWidth(sp);
+                if (avail > 0) {
+                    return avail;
+                }
+            }
+
+            int vpW = viewport.getExtentSize().width;
+            return (vpW > 0) ? vpW : viewport.getWidth();
+        }
+
+        private int resolveScrollPaneWidth(JScrollPane sp) {
+            Insets spInsets = sp.getInsets();
+            int avail = sp.getWidth() - spInsets.left - spInsets.right;
+            if (sp.getViewportBorder() != null) {
+                Insets vb = sp.getViewportBorder().getBorderInsets(sp);
+                avail -= (vb.left + vb.right);
+            }
+
+            JScrollBar vsb = sp.getVerticalScrollBar();
+            if (vsb == null) {
+                return avail;
+            }
+            if (vsb.isVisible()) {
+                int vsbW = (vsb.getWidth() > 0) ? vsb.getWidth() : vsb.getPreferredSize().width;
+                return avail - vsbW;
+            }
+
+            boolean needVsb = sp.getVerticalScrollBarPolicy() == JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED
+                    && sp.getHeight() > 0
+                    && docPanel.getPreferredSize().height > sp.getHeight() - spInsets.top - spInsets.bottom;
+            return needVsb ? (avail - vsb.getPreferredSize().width) : avail;
         }
     }
 
