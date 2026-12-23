@@ -31,6 +31,10 @@ import org.asdfjkl.jfxchess.gui.ReportPdfExporter;
 import org.asdfjkl.jfxchess.gui.View_Database;
 import org.asdfjkl.jfxchess.gui.View_PlayerReport;
 import org.openpdf.text.pdf.PdfReader;
+import org.openpdf.text.pdf.parser.PdfTextExtractor;
+import org.w3c.dom.Document;
+import org.w3c.dom.Element;
+import org.w3c.dom.NodeList;
 
 import javax.swing.JButton;
 import javax.swing.JDialog;
@@ -69,6 +73,7 @@ import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -112,6 +117,15 @@ public final class TestPlayerReport {
     private static final String UI_DISABLED_FG_KEY = "Label.disabledForeground";
     private static final String UI_LABEL_FG_KEY = "Label.foreground";
 
+    private static final String OOXML_WORD_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    private static final String OOXML_DCTERMS_NS = "http://purl.org/dc/terms/";
+    private static final String PDF_EMPTY_OPENINGS_TEXT = "No opening data recorded.";
+    private static final String CJK_CHINESE_SAMPLE = "\u4E01\u7ACB\u4EBA";
+    private static final String CJK_JAPANESE_SAMPLE = "\u7FBD\u751F\u5584\u6CBB";
+    private static final String KOREAN_SAMPLE = "\uC2E0\uC9C4\uC11C";
+    private static final String ARABIC_SAMPLE = "\u0623\u0645\u064A\u0646";
+    private static final String VALID_SURROGATE_PAIR = "\uD83D\uDE00";
+
     private enum PromptReply {
         YES,
         NO,
@@ -123,6 +137,11 @@ public final class TestPlayerReport {
         SUCCEED,
         FAIL,
         SUCCEED_ONCE
+    }
+
+    private enum CreatedPropMode {
+        OMITTED,
+        PRESENT
     }
 
     private TestPlayerReport() {
@@ -137,6 +156,7 @@ public final class TestPlayerReport {
         jsonCodecHardeningTest();
         simpleJsonApiTest();
         docxAndPdfExportTest();
+        exportEdgeCasesTest();
         guiContextMenuAndViewTest();
         unsavedReportCloseGuardTest();
         reportScrollAndThemeTest();
@@ -778,6 +798,221 @@ public final class TestPlayerReport {
         } finally {
             deleteDir(tempDir);
         }
+    }
+
+    public static void exportEdgeCasesTest() {
+        System.out.println("Testing PDF empty openings / FontSelector fallback & DOCX XML hardening...");
+        Path tempDir = null;
+        try {
+            tempDir = Files.createTempDirectory("jfxchess_pr_export_edge_");
+
+            // 1. PDF with 0 Black games + CJK/Japanese/Korean/Arabic names (two exports test FontSelector cache)
+            PlayerReport whiteOnly = buildSyntheticReport(
+                    "2026-12-23T12:00:00Z",
+                    "Ding " + CJK_CHINESE_SAMPLE + " / " + KOREAN_SAMPLE + " / " + ARABIC_SAMPLE,
+                    List.of(new PlayerReport.OpeningStat(
+                            "C65", "Ruy Lopez", "Ruy Lopez: Berlin Defense",
+                            "1. e4 e5 2. Nf3 Nc6 3. Bb5 Nf6",
+                            1, 1, 0, 0, 2700, 1, 3500, PlayerReport.PerfBound.UPPER_PLUS_800)),
+                    List.of(),
+                    List.of(new PlayerReport.OpponentStat("Habu " + CJK_JAPANESE_SAMPLE, 1, 1, 0, 0)));
+
+            Path pdfPath1 = tempDir.resolve("white_only_1.pdf");
+            Path pdfPath2 = tempDir.resolve("white_only_2.pdf");
+            ReportPdfExporter.export(whiteOnly, pdfPath1);
+            ReportPdfExporter.export(whiteOnly, pdfPath2);
+
+            String pdfText1 = readAndValidatePdfText(pdfPath1);
+            String pdfText2 = readAndValidatePdfText(pdfPath2);
+            assertTrue(pdfText1.contains("Opening Repertoire as Black"),
+                    "PDF must include Black openings heading");
+            assertTrue(pdfText1.contains(PDF_EMPTY_OPENINGS_TEXT),
+                    "PDF must render muted fallback paragraph when Black has 0 games");
+            assertTrue(pdfText2.contains(PDF_EMPTY_OPENINGS_TEXT),
+                    "Cached FontSelector must produce valid second PDF");
+
+            verifyInstalledFallbackGlyphs(pdfText1);
+
+            // 2. DOCX with "\n"-only cells, 0xFFFE/0xFFFF, unpaired surrogates, control chars, blank generatedAt
+            String dirtyName = "Bad\uFFFF\uFFFE\uD800X\uDC00\u0000\u000B\u000C\u001FGood"
+                    + VALID_SURROGATE_PAIR + "\uD83D";
+            PlayerReport dirtyBlankDate = buildSyntheticReport(
+                    "   ",
+                    dirtyName,
+                    List.of(new PlayerReport.OpeningStat(
+                            "C65", "Ruy Lopez", "\n", "",
+                            1, 1, 0, 0, 2400, 1, 3200, PlayerReport.PerfBound.UPPER_PLUS_800)),
+                    List.of(),
+                    List.of(new PlayerReport.OpponentStat("\n", 1, 1, 0, 0)));
+
+            Path docxBlankPath = tempDir.resolve("edge_blank_date.docx");
+            ReportDocxExporter.export(dirtyBlankDate, docxBlankPath);
+            verifyHardenedDocx(docxBlankPath, CreatedPropMode.OMITTED);
+
+            // Empty string generatedAt must also omit dcterms:created
+            PlayerReport dirtyEmptyDate = buildSyntheticReport(
+                    "",
+                    dirtyName,
+                    List.of(new PlayerReport.OpeningStat(
+                            "C65", "Ruy Lopez", "\n", "",
+                            1, 1, 0, 0, 2400, 1, 3200, PlayerReport.PerfBound.UPPER_PLUS_800)),
+                    List.of(),
+                    List.of(new PlayerReport.OpponentStat("\n", 1, 1, 0, 0)));
+            Path docxEmptyPath = tempDir.resolve("edge_empty_date.docx");
+            ReportDocxExporter.export(dirtyEmptyDate, docxEmptyPath);
+            verifyHardenedDocx(docxEmptyPath, CreatedPropMode.OMITTED);
+
+            // Non-blank generatedAt must still emit dcterms:created
+            Path docxWithDatePath = tempDir.resolve("edge_with_date.docx");
+            ReportDocxExporter.export(whiteOnly, docxWithDatePath);
+            Map<String, byte[]> datedZip = readZipEntries(docxWithDatePath);
+            Document coreWithDate = parseXml(datedZip.get("docProps/core.xml"));
+            assertEquals(1, coreWithDate.getElementsByTagNameNS(OOXML_DCTERMS_NS, "created").getLength(),
+                    "Non-blank generatedAt must retain dcterms:created");
+
+            System.out.println("  exportEdgeCasesTest PASSED.");
+        } catch (Exception e) {
+            if (e instanceof RuntimeException re) {
+                throw re;
+            }
+            throw new RuntimeException(e);
+        } finally {
+            deleteDir(tempDir);
+        }
+    }
+
+    private static PlayerReport buildSyntheticReport(String generatedAt,
+                                                     String playerName,
+                                                     List<PlayerReport.OpeningStat> whiteOpenings,
+                                                     List<PlayerReport.OpeningStat> blackOpenings,
+                                                     List<PlayerReport.OpponentStat> opponents) {
+        PlayerReport.ColorStats whiteStats = new PlayerReport.ColorStats(
+                1, 1, 1, 0, 0, 2400, 1, 3200, PlayerReport.PerfBound.UPPER_PLUS_800);
+        PlayerReport.ColorStats blackStats = new PlayerReport.ColorStats(
+                0, 0, 0, 0, 0, 0, 0, 0, PlayerReport.PerfBound.NONE);
+        EmbeddedOpeningBook emptyBook = new EmbeddedOpeningBook(40, List.of());
+        EmbeddedOpeningBook emptyBlackBook = new EmbeddedOpeningBook(40, List.of());
+
+        return new PlayerReport(
+                generatedAt,
+                "edge.pgn",
+                "PGN",
+                40,
+                playerName,
+                List.of(playerName),
+                "GM",
+                "INT",
+                "100001",
+                PlayerReport.ActivityStatus.ACTIVE,
+                2026,
+                1, 1, 0, 1, 0, 0,
+                2750, 2026, 2750, 2026, 2750, 2026,
+                "2026.01.01", "2026.01.01",
+                2400, 1, 3200, PlayerReport.PerfBound.UPPER_PLUS_800,
+                whiteStats, blackStats,
+                List.of(),
+                List.of(),
+                List.of(),
+                List.of(new PlayerReport.MoveShare("e4", 1)),
+                List.of(),
+                List.of(),
+                whiteOpenings,
+                whiteOpenings,
+                blackOpenings,
+                blackOpenings,
+                new PlayerReport.StyleStats(25.0, 1, 0.0, 100.0, 0.0),
+                opponents,
+                emptyBook,
+                emptyBlackBook);
+    }
+
+    private static String readAndValidatePdfText(Path pdfPath) throws IOException {
+        byte[] pdfBytes = Files.readAllBytes(pdfPath);
+        assertTrue(pdfBytes.length > 1000, "PDF file must be non-empty");
+        assertEquals("%PDF-", new String(pdfBytes, 0, 5, StandardCharsets.US_ASCII), "PDF magic header");
+
+        PdfReader reader = new PdfReader(pdfBytes);
+        try {
+            assertTrue(reader.getNumberOfPages() >= 1, "PDF must have >= 1 page");
+            PdfTextExtractor extractor = new PdfTextExtractor(reader);
+            StringBuilder text = new StringBuilder();
+            for (int page = 1; page <= reader.getNumberOfPages(); page++) {
+                text.append(extractor.getTextFromPage(page)).append('\n');
+            }
+            return text.toString();
+        } finally {
+            reader.close();
+        }
+    }
+
+    private static void verifyInstalledFallbackGlyphs(String pdfText) {
+        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        if (!os.contains("win")) {
+            return;
+        }
+        String winDir = System.getenv("WINDIR");
+        Path fontsDir = Paths.get((winDir == null || winDir.isBlank()) ? "C:\\Windows" : winDir, "Fonts");
+        if (Files.isReadable(fontsDir.resolve("YuGothR.ttc")) || Files.isReadable(fontsDir.resolve("msyh.ttc"))) {
+            assertTrue(pdfText.contains(CJK_CHINESE_SAMPLE), "PDF must render Chinese glyphs via OS fallback");
+            assertTrue(pdfText.contains(CJK_JAPANESE_SAMPLE), "PDF must render Japanese glyphs via OS fallback");
+        }
+        if (Files.isReadable(fontsDir.resolve("malgun.ttf"))) {
+            assertTrue(pdfText.contains(KOREAN_SAMPLE), "PDF must render Korean glyphs via OS fallback");
+        }
+        if (Files.isReadable(fontsDir.resolve("segoeui.ttf")) || Files.isReadable(fontsDir.resolve("arial.ttf"))) {
+            assertTrue(pdfText.contains(ARABIC_SAMPLE), "PDF must render Arabic glyphs via OS fallback");
+        }
+    }
+
+    private static void verifyHardenedDocx(Path docxPath, CreatedPropMode createdMode) throws Exception {
+        Map<String, byte[]> entries = readZipEntries(docxPath);
+        assertTrue(!entries.isEmpty(), "DOCX zip must not be empty");
+
+        for (Map.Entry<String, byte[]> entry : entries.entrySet()) {
+            String name = entry.getKey();
+            if (name.endsWith(".xml") || name.endsWith(".rels")) {
+                parseXml(entry.getValue());
+            }
+        }
+
+        Document coreDoc = parseXml(entries.get("docProps/core.xml"));
+        int createdCount = coreDoc.getElementsByTagNameNS(OOXML_DCTERMS_NS, "created").getLength();
+        int expectedCreated = (createdMode == CreatedPropMode.PRESENT) ? 1 : 0;
+        assertEquals(expectedCreated, createdCount,
+                "dcterms:created presence must match generatedAt");
+
+        Document wordDoc = parseXml(entries.get("word/document.xml"));
+        NodeList cells = wordDoc.getElementsByTagNameNS(OOXML_WORD_NS, "tc");
+        assertTrue(cells.getLength() > 0, "DOCX must contain table cells");
+        for (int i = 0; i < cells.getLength(); i++) {
+            Element tc = (Element) cells.item(i);
+            NodeList paragraphs = tc.getElementsByTagNameNS(OOXML_WORD_NS, "p");
+            assertTrue(paragraphs.getLength() >= 1,
+                    "Every <w:tc> must contain >= 1 <w:p> (failed at cell index " + i + ")");
+        }
+
+        String docXml = new String(entries.get("word/document.xml"), StandardCharsets.UTF_8);
+        assertTrue(docXml.contains("BadXGood" + VALID_SURROGATE_PAIR),
+                "Valid text and valid surrogate pair must survive XML escaping");
+        assertTrue(docXml.indexOf('\uFFFF') < 0 && docXml.indexOf('\uFFFE') < 0,
+                "DOCX XML must not contain 0xFFFE or 0xFFFF");
+    }
+
+    private static Map<String, byte[]> readZipEntries(Path zipPath) throws IOException {
+        Map<String, byte[]> entries = new HashMap<>();
+        try (ZipInputStream zis = new ZipInputStream(Files.newInputStream(zipPath))) {
+            ZipEntry ze;
+            while ((ze = zis.getNextEntry()) != null) {
+                entries.put(ze.getName(), zis.readAllBytes());
+            }
+        }
+        return entries;
+    }
+
+    private static Document parseXml(byte[] xmlBytes) throws Exception {
+        DocumentBuilderFactory dbf = DocumentBuilderFactory.newInstance();
+        dbf.setNamespaceAware(true);
+        return dbf.newDocumentBuilder().parse(new ByteArrayInputStream(xmlBytes));
     }
 
     public static void guiContextMenuAndViewTest() {
