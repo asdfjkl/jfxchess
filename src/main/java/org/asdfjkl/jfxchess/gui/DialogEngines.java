@@ -27,6 +27,8 @@ import java.util.concurrent.TimeUnit;
 
 public class DialogEngines extends JDialog {
 
+    private static final int INTERNAL_ENGINE_INDEX = 0;
+
     private final DefaultListModel<Engine> engineListModel;
     private JList<Engine> engineList;
     private JButton btnRemove;
@@ -133,10 +135,16 @@ public class DialogEngines extends JDialog {
 
         ((JComponent) getContentPane()).setBorder(BorderFactory.createEmptyBorder(0,10,0,10));
 
-        // at the last - at this point, buttons have been created, and the event
-        // induced by list selection will trigger the buttons to be disabled
-        // for the internal engine
-        engineList.setSelectedIndex(idxActiveEngine);
+        // Clamp active index into valid bounds and sync buttons for initial selection.
+        int size = engineListModel.size();
+        if (size == 0) {
+            updateSelectionState();
+            return;
+        }
+
+        int clampedIdx = Math.max(INTERNAL_ENGINE_INDEX, Math.min(idxActiveEngine, size - 1));
+        engineList.setSelectedIndex(clampedIdx);
+        updateSelectionState();
     }
 
     public ArrayList<Engine> getEngines() {
@@ -148,24 +156,44 @@ public class DialogEngines extends JDialog {
     }
 
     private void editParameters() {
-        Engine selectedEngine = engineList.getSelectedValue();
-        DialogEngineOptions dlg = new DialogEngineOptions(this, selectedEngine.options);
+        Engine selected = engineList.getSelectedValue();
+        if (selected == null) {
+            return;
+        }
+
+        DialogEngineOptions dlg = new DialogEngineOptions(this, selected.options);
         dlg.setVisible(true);
-        if(dlg.isConfirmed()) {
-            selectedEngine.options = dlg.getOptions();
+        if (dlg.isConfirmed()) {
+            selected.options = dlg.getOptions();
         }
     }
 
     private void resetParameters() {
-        Engine selectedEngine = engineList.getSelectedValue();
-        for(EngineOption enOpt : selectedEngine.options) {
+        Engine selected = engineList.getSelectedValue();
+        if (selected == null) {
+            return;
+        }
+
+        for (EngineOption enOpt : selected.options) {
             enOpt.resetToDefault();
         }
     }
 
     private void removeEngine() {
-        Engine selectedEngine = engineList.getSelectedValue();
-        engineListModel.removeElement(selectedEngine);
+        int idx = engineList.getSelectedIndex();
+        Engine selected = engineList.getSelectedValue();
+        if (selected == null || idx < 0) {
+            return;
+        }
+
+        engineListModel.remove(idx);
+        int size = engineListModel.size();
+        if (size > 0) {
+            engineList.setSelectedIndex(Math.min(idx, size - 1));
+        } else {
+            engineList.clearSelection();
+        }
+        updateSelectionState();
     }
 
     private void addEngine() {
@@ -308,22 +336,29 @@ public class DialogEngines extends JDialog {
     }
 
     private void listValueChanged(ListSelectionEvent e) {
-        if (e.getValueIsAdjusting() == false) {
-            if(!engineList.isSelectionEmpty()) {
-                selectedEngine = engineList.getSelectedValue();
-                if(engineList.getSelectedIndex() == 0) {
-                    // never allow to remove internal engine
-                    // or to mess parameters of internal engine
-                    btnRemove.setEnabled(false);
-                    btnEdit.setEnabled(false);
-                    btnReset.setEnabled(false);
-                } else {
-                    btnRemove.setEnabled(true);
-                    btnEdit.setEnabled(true);
-                    btnReset.setEnabled(true);
-                }
-            }
+        if (e.getValueIsAdjusting()) {
+            return;
         }
+
+        updateSelectionState();
+    }
+
+    // Keep selectedEngine and Remove/Edit/Reset enabled states synced with list selection.
+    private void updateSelectionState() {
+        if (engineList.isSelectionEmpty()) {
+            selectedEngine = null;
+            btnRemove.setEnabled(false);
+            btnEdit.setEnabled(false);
+            btnReset.setEnabled(false);
+            return;
+        }
+
+        selectedEngine = engineList.getSelectedValue();
+        // Never allow removing or editing parameters of the internal engine at index 0.
+        boolean editable = (engineList.getSelectedIndex() != INTERNAL_ENGINE_INDEX);
+        btnRemove.setEnabled(editable);
+        btnEdit.setEnabled(editable);
+        btnReset.setEnabled(editable);
     }
 
     public boolean isConfirmed() {

@@ -34,17 +34,22 @@ import org.asdfjkl.jfxchess.lib.Scid5ChessDatabase;
 
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
+import javax.swing.JList;
 import javax.swing.JMenu;
 import javax.swing.JMenuItem;
 import javax.swing.JPopupMenu;
+import javax.swing.JSpinner;
 import javax.swing.LookAndFeel;
 import javax.swing.SwingUtilities;
+import javax.swing.Timer;
 import javax.swing.UIManager;
 import javax.swing.event.HyperlinkEvent;
 import java.awt.Component;
 import java.awt.Container;
 import java.awt.Font;
 import java.awt.GraphicsEnvironment;
+import java.awt.Window;
+import java.awt.event.ActionListener;
 import java.awt.event.InputEvent;
 import java.awt.event.MouseEvent;
 import java.awt.geom.Rectangle2D;
@@ -246,6 +251,10 @@ public final class TestGuiAndEngineRegressions {
                 "Non-numeric spin token falls back to spinDefault");
         assertEquals(4, corruptRestored.options.get(1).spinValue,
                 "Trailing empty spin token falls back to spinDefault");
+
+        // 6c. Regression H04 (T51): Engine UUID identity, catalog Threads/MultiPV sync, DialogEngines guards
+        verifyEngineIdentityAndSync();
+        verifyDialogEnginesGuards();
 
         // 7. BotEngines: 10 bots, all options non-default (commit 771b751), portraits exist & decode
         ArrayList<BotEngine> bots = BotEngines.createEngines("dummy_sf5");
@@ -1000,6 +1009,292 @@ public final class TestGuiAndEngineRegressions {
                 session.close();
             }
         });
+    }
+
+    private static void verifyEngineIdentityAndSync() {
+        // 1. Engine UUID identity across makeCopy() and ArrayList.indexOf()
+        ArrayList<Engine> catalog = new ArrayList<>();
+        Engine first = createTestEngine("EngineA", "/bin/a");
+        Engine second = createTestEngine("EngineB", "/bin/b");
+        Engine thirdSameName = createTestEngine("EngineB", "/bin/b");
+        catalog.add(first);
+        catalog.add(second);
+        catalog.add(thirdSameName);
+
+        assertTrue(!second.equals(thirdSameName),
+                "Distinct Engine instances with same name/path must have distinct identities");
+        assertTrue(!first.equals(null) && !first.equals("EngineA"),
+                "Engine.equals must return false for null and non-Engine objects");
+
+        for (int idx = 0; idx < catalog.size(); idx++) {
+            Engine original = catalog.get(idx);
+            Engine copied = original.makeCopy();
+            assertTrue(copied != original, "makeCopy must return a new instance");
+            assertTrue(original.equals(copied) && copied.equals(original),
+                    "Engine.equals must match makeCopy()");
+            assertEquals(original.hashCode(), copied.hashCode(),
+                    "Engine.hashCode must match makeCopy()");
+            assertEquals(idx, catalog.indexOf(copied),
+                    "catalog.indexOf(eng.makeCopy()) must return original index");
+
+            copied.setThreads(4);
+            copied.setMultiPV(3);
+            assertEquals(idx, catalog.indexOf(copied),
+                    "Mutating copy options must preserve Engine identity");
+            assertEquals(1, original.getNrThreads(),
+                    "Mutating copy must not directly mutate catalog entry");
+            assertEquals(1, original.getMultiPV(),
+                    "Mutating copy must not directly mutate catalog entry");
+        }
+
+        // 2. Controller_Engine MultiPV and Threads sync back to model.engines & selectedAnalysisEngine
+        Model_JFXChess model = new Model_JFXChess();
+        model.maxCpus = 8;
+        Workspace ws = new Workspace();
+        model.setWorkspace(ws);
+        Controller_Engine ctrl = new Controller_Engine(model);
+
+        // Clear paths so restartEngine returns immediately without launching a subprocess.
+        Engine internal = model.engines.get(0);
+        internal.setPath("");
+        Engine ext = createTestEngine("ExtAnalysis", "");
+        model.engines.add(ext);
+
+        Game game = new Game();
+        game.getRootNode().setBoard(new Board(true));
+        GameSession session = ws.createSession(game);
+        model.setGameSession(session);
+
+        try {
+            // Internal engine: MultiPV persists on catalog entry across analysis stop/restart
+            ctrl.activateAnalysisMode(session);
+            assertEquals(0, model.engines.indexOf(session.getActiveEngine()),
+                    "Active session copy must match internal engine in model.engines");
+
+            ctrl.incMultiPV(session).actionPerformed(null);
+            assertEquals(2, session.getActiveEngine().getMultiPV(), "Session MultiPV incremented to 2");
+            assertEquals(2, internal.getMultiPV(), "Catalog internal engine MultiPV synced to 2");
+            assertEquals(2, model.selectedAnalysisEngine.getMultiPV(),
+                    "selectedAnalysisEngine MultiPV synced to 2");
+            assertEquals(2, internal.makeCopy().getMultiPV(),
+                    "Catalog makeCopy preserves synced MultiPV");
+
+            ctrl.activateEnterMovesMode(session);
+            ctrl.activateAnalysisMode(session);
+            assertEquals(2, session.getActiveEngine().getMultiPV(),
+                    "Restarting analysis must retain MultiPV on internal engine");
+
+            ctrl.decMultiPV(session).actionPerformed(null);
+            assertEquals(1, internal.getMultiPV(), "Catalog internal engine MultiPV decremented to 1");
+            assertEquals(1, model.selectedAnalysisEngine.getMultiPV(),
+                    "selectedAnalysisEngine MultiPV decremented to 1");
+
+            // Internal engine: Threads change persists on catalog entry across analysis stop/restart
+            if (!GraphicsEnvironment.isHeadless()) {
+                ctrl.activateAnalysisMode(session);
+                triggerThreadsChange(ctrl, session, 4);
+                assertEquals(4, session.getActiveEngine().getNrThreads(),
+                        "Session internal engine Threads updated to 4");
+                assertEquals(4, internal.getNrThreads(),
+                        "Catalog internal engine Threads synced to 4");
+                assertEquals(4, model.selectedAnalysisEngine.getNrThreads(),
+                        "selectedAnalysisEngine Threads synced to 4");
+                assertEquals(4, internal.makeCopy().getNrThreads(),
+                        "Catalog makeCopy preserves synced Threads");
+
+                ctrl.activateAnalysisMode(session);
+                assertEquals(4, session.getActiveEngine().getNrThreads(),
+                        "Restarting analysis must retain Threads on internal engine");
+            }
+
+            // External engine: MultiPV and Threads persist on catalog entry across makeCopy()
+            model.selectedAnalysisEngine = ext;
+            model.activeEngine = ext.makeCopy();
+            session.setActiveEngine(model.activeEngine);
+            session.setMode(Model_JFXChess.MODE_ANALYSIS);
+            assertEquals(1, model.engines.indexOf(session.getActiveEngine()),
+                    "Active session copy must match external engine index 1");
+
+            ctrl.incMultiPV(session).actionPerformed(null);
+            ctrl.incMultiPV(session).actionPerformed(null);
+            assertEquals(3, ext.getMultiPV(), "Catalog external engine MultiPV synced to 3");
+            assertEquals(3, ext.makeCopy().getMultiPV(), "External makeCopy preserves MultiPV");
+
+            ctrl.decMultiPV(session).actionPerformed(null);
+            assertEquals(2, ext.getMultiPV(), "Catalog external engine MultiPV decremented to 2");
+
+            if (!GraphicsEnvironment.isHeadless()) {
+                triggerThreadsChange(ctrl, session, 3);
+                assertEquals(3, session.getActiveEngine().getNrThreads(),
+                        "Session external engine Threads updated to 3");
+                assertEquals(3, ext.getNrThreads(), "Catalog external engine Threads synced to 3");
+                assertEquals(3, model.selectedAnalysisEngine.getNrThreads(),
+                        "selectedAnalysisEngine external Threads synced to 3");
+                assertEquals(3, ext.makeCopy().getNrThreads(),
+                        "External engine makeCopy preserves synced Threads");
+
+                ctrl.activateAnalysisMode(session);
+                assertEquals(3, session.getActiveEngine().getNrThreads(),
+                        "Restarting analysis must retain Threads on external engine");
+            }
+        } finally {
+            session.close();
+        }
+    }
+
+    private static void triggerThreadsChange(Controller_Engine ctrl, GameSession session, int targetThreads) {
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                Timer closer = new Timer(25, null);
+                closer.addActionListener(evt -> {
+                    for (Window w : Window.getWindows()) {
+                        if (w instanceof DialogThreads dlg && w.isShowing()) {
+                            JSpinner spinner = findComponent(dlg, JSpinner.class);
+                            JButton okBtn = findButton(dlg, "OK");
+                            if (spinner != null && okBtn != null) {
+                                spinner.setValue(targetThreads);
+                                closer.stop();
+                                okBtn.doClick();
+                                return;
+                            }
+                        }
+                    }
+                });
+                closer.start();
+                try {
+                    ctrl.changeNrThreads(session).actionPerformed(null);
+                } finally {
+                    closer.stop();
+                }
+            });
+        } catch (Exception e) {
+            throw new AssertionError("triggerThreadsChange failed", e);
+        }
+    }
+
+    private static void verifyDialogEnginesGuards() {
+        if (GraphicsEnvironment.isHeadless()) {
+            return;
+        }
+
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                ArrayList<Engine> list = new ArrayList<>();
+                Engine sf = createTestEngine(CONSTANTS.INTERNAL_ENGINE_NAME, "");
+                sf.setInternal(true);
+                Engine ext1 = createTestEngine("ExtOne", "/bin/ext1");
+                Engine ext2 = createTestEngine("ExtTwo", "/bin/ext2");
+                list.add(sf);
+                list.add(ext1);
+                list.add(ext2);
+
+                // Negative index clamps to 0 (internal engine, buttons disabled)
+                DialogEngines dlgLow = new DialogEngines(null, list, -1);
+                try {
+                    JList<?> uiList = findComponent(dlgLow, JList.class);
+                    JButton btnRemove = findButton(dlgLow, "Remove");
+                    JButton btnEdit = findButton(dlgLow, "Edit Parameters");
+                    JButton btnReset = findButton(dlgLow, "Reset Parameters");
+                    assertTrue(uiList != null && btnRemove != null && btnEdit != null && btnReset != null,
+                            "DialogEngines controls must exist");
+                    assertEquals(0, uiList.getSelectedIndex(), "Negative idxActiveEngine clamps to 0");
+                    assertEquals(sf, dlgLow.getSelectedEngine(), "Clamped index 0 selects internal engine");
+                    assertTrue(!btnRemove.isEnabled() && !btnEdit.isEnabled() && !btnReset.isEnabled(),
+                            "Buttons disabled for internal engine at index 0");
+                } finally {
+                    dlgLow.dispose();
+                }
+
+                // Out-of-bounds high index clamps to size - 1, remove selects Math.min(idx, size - 1)
+                DialogEngines dlgHigh = new DialogEngines(null, list, 99);
+                try {
+                    JList<?> uiList = findComponent(dlgHigh, JList.class);
+                    JButton btnRemove = findButton(dlgHigh, "Remove");
+                    JButton btnEdit = findButton(dlgHigh, "Edit Parameters");
+                    JButton btnReset = findButton(dlgHigh, "Reset Parameters");
+                    assertEquals(2, uiList.getSelectedIndex(), "High idxActiveEngine clamps to size - 1");
+                    assertEquals(ext2, dlgHigh.getSelectedEngine(), "Clamped high index selects ExtTwo");
+                    assertTrue(btnRemove.isEnabled() && btnEdit.isEnabled() && btnReset.isEnabled(),
+                            "Buttons enabled for external engine");
+
+                    // Remove last item (idx 2) -> selects idx 1 (ExtOne), buttons stay enabled
+                    btnRemove.doClick();
+                    assertEquals(2, dlgHigh.getEngines().size(), "Engine count drops to 2");
+                    assertEquals(1, uiList.getSelectedIndex(), "Removal selects Math.min(2, 1) == 1");
+                    assertEquals(ext1, dlgHigh.getSelectedEngine(), "Selected engine updated to ExtOne");
+                    assertTrue(btnRemove.isEnabled() && btnEdit.isEnabled() && btnReset.isEnabled(),
+                            "Buttons remain enabled for ExtOne");
+
+                    // Clear selection -> disables Remove/Edit/Reset and guards null selection on action calls
+                    uiList.clearSelection();
+                    assertTrue(!btnRemove.isEnabled() && !btnEdit.isEnabled() && !btnReset.isEnabled(),
+                            "Empty selection disables Remove/Edit/Reset");
+                    assertEquals(sf, dlgHigh.getSelectedEngine(),
+                            "Empty selection clears stale selectedEngine and falls back to internal");
+                    for (JButton btn : new JButton[]{ btnEdit, btnReset, btnRemove }) {
+                        for (ActionListener listener : btn.getActionListeners()) {
+                            listener.actionPerformed(null);
+                        }
+                    }
+
+                    // Re-select ExtOne and remove -> selects idx 0 (SF), buttons disabled
+                    uiList.setSelectedIndex(1);
+                    btnRemove.doClick();
+                    assertEquals(1, dlgHigh.getEngines().size(), "Engine count drops to 1");
+                    assertEquals(0, uiList.getSelectedIndex(), "Removal selects Math.min(1, 0) == 0");
+                    assertEquals(sf, dlgHigh.getSelectedEngine(), "Selected engine updated to internal");
+                    assertTrue(!btnRemove.isEnabled() && !btnEdit.isEnabled() && !btnReset.isEnabled(),
+                            "Buttons disabled after falling back to internal engine");
+                } finally {
+                    dlgHigh.dispose();
+                }
+
+                // Empty engine list does not throw and keeps buttons disabled
+                DialogEngines dlgEmpty = new DialogEngines(null, new ArrayList<>(), 0);
+                try {
+                    JButton btnRemove = findButton(dlgEmpty, "Remove");
+                    JButton btnEdit = findButton(dlgEmpty, "Edit Parameters");
+                    JButton btnReset = findButton(dlgEmpty, "Reset Parameters");
+                    assertTrue(!btnRemove.isEnabled() && !btnEdit.isEnabled() && !btnReset.isEnabled(),
+                            "Empty DialogEngines keeps buttons disabled");
+                } finally {
+                    dlgEmpty.dispose();
+                }
+            });
+        } catch (Exception e) {
+            throw new AssertionError("verifyDialogEnginesGuards failed", e);
+        }
+    }
+
+    private static Engine createTestEngine(String name, String path) {
+        Engine engine = new Engine();
+        engine.setName(name);
+        engine.setPath(path);
+
+        EngineOption threads = new EngineOption();
+        threads.parseUciOptionString("option name Threads type spin default 1 min 1 max 16");
+        engine.addEngineOption(threads);
+
+        EngineOption multiPv = new EngineOption();
+        multiPv.parseUciOptionString("option name MultiPV type spin default 1 min 1 max 4");
+        engine.addEngineOption(multiPv);
+
+        return engine;
+    }
+
+    private static <T extends Component> T findComponent(Container root, Class<T> type) {
+        for (Component c : root.getComponents()) {
+            if (type.isInstance(c)) {
+                return type.cast(c);
+            }
+            if (c instanceof Container child) {
+                T found = findComponent(child, type);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
     }
 
     private static void assertGameOverResult(Model_JFXChess model,
