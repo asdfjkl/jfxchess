@@ -453,6 +453,14 @@ public class Scid5ChessDatabase implements ChessDatabase {
         return null;
     }
 
+    private static void validateSg5Size(int dataSize) throws IOException {
+        if (dataSize < 0 || dataSize > Scid5Index.MAX_SG5_GAME_SIZE) {
+            throw new IOException("SCID5 game size (" + dataSize
+                    + " bytes) exceeds 17-bit limit of "
+                    + Scid5Index.MAX_SG5_GAME_SIZE + " bytes");
+        }
+    }
+
     @Override
     public GameInfo appendGame(Game game) throws IOException {
         Objects.requireNonNull(game, "game");
@@ -464,6 +472,8 @@ public class Scid5ChessDatabase implements ChessDatabase {
         if (!open) {
             throw new IOException("SCID5 database is not open");
         }
+        Objects.requireNonNull(enc, "enc");
+        validateSg5Size(enc.dataSize);
         if (headers == null) {
             headers = Collections.emptyMap();
         }
@@ -681,6 +691,7 @@ public class Scid5ChessDatabase implements ChessDatabase {
                                 : null;
                         if (srcInfo != null && !srcInfo.isModified()) {
                             int dataSize = srcInfo.getSg5Length();
+                            validateSg5Size(dataSize);
                             byte[] blob = new byte[dataSize];
                             srcRaf.seek(srcInfo.getSg5Offset());
                             srcRaf.readFully(blob);
@@ -810,6 +821,9 @@ public class Scid5ChessDatabase implements ChessDatabase {
                                         OutputStream sg5Out,
                                         OutputStream si5Out,
                                         List<GameInfo> importedEntries) throws IOException {
+        Objects.requireNonNull(enc, "enc");
+        validateSg5Size(enc.dataSize);
+
         Map<String, String> safeHeaders;
         if (headers != null) {
             safeHeaders = headers;
@@ -924,7 +938,13 @@ public class Scid5ChessDatabase implements ChessDatabase {
             throw new IllegalArgumentException("Game not found in database: " + currentGameInfo.getId());
         }
 
-        // 1. Resolve names in namebase
+        // 1. Encode new game and enforce 17-bit .sg5 size limit before touching files
+        Scid5EncodeResult enc = Scid5MoveEncoder.encode(newGame);
+        byte[] blob = enc.data;
+        int dataSize = enc.dataSize;
+        validateSg5Size(dataSize);
+
+        // 2. Resolve names in namebase
         String white = Objects.toString(newGame.getHeader("White"), "");
         String black = Objects.toString(newGame.getHeader("Black"), "");
         String event = Objects.toString(newGame.getHeader("Event"), "");
@@ -942,11 +962,6 @@ public class Scid5ChessDatabase implements ChessDatabase {
         int eventId = namebase.findOrAdd(sn5Path, event, Scid5Namebase.NAME_EVENT);
         int siteId = namebase.findOrAdd(sn5Path, site, Scid5Namebase.NAME_SITE);
         int roundId = namebase.findOrAdd(sn5Path, round, Scid5Namebase.NAME_ROUND);
-
-        // 2. Encode new game
-        Scid5EncodeResult enc = Scid5MoveEncoder.encode(newGame);
-        byte[] blob = enc.data;
-        int dataSize = enc.dataSize;
 
         // 3. Write blob to .sg5: in-place if dataSize <= target.getSg5Length(), else append
         long actualOffset = target.getSg5Offset();
