@@ -3310,6 +3310,52 @@ public class TestCases {
                         + Scid5GameInfo.decodeEco(499 * 131 + 132));
             }
 
+            // 6. Verify partial/boundary date round-trips and Elo 0 string reset
+            String[][] dateCases = {
+                { "2026.05.??", "2026.05.??" },
+                { "2026.??.15", "2026.??.15" },
+                { "????.05.15", "????.05.15" },
+                { "2026.??.??", "2026.??.??" },
+                { "????.??.??", "????.??.??" },
+                { " 2026 . 05 . ?? ", "2026.05.??" },
+                { "2026-05-??", "2026.05.??" },
+                { "2047.12.31", "2047.12.31" },
+                { "2048.13.32", "????.??.??" },
+                { "2026.13.05", "2026.??.05" },
+                { "2026.05.32", "2026.05.??" },
+                { "-1.05.10", "????.05.10" }
+            };
+            for (String[] dateCase : dateCases) {
+                int packed = Scid5GameInfo.encodeDate(dateCase[0]);
+                String decoded = Scid5GameInfo.decodeDate(packed);
+                if (!dateCase[1].equals(decoded)) {
+                    throw new RuntimeException("Date round-trip mismatch for \"" + dateCase[0]
+                            + "\": expected \"" + dateCase[1] + "\", got \"" + decoded + "\"");
+                }
+            }
+            if (Scid5GameInfo.encodeDate(null) != 0 || Scid5GameInfo.encodeDate("") != 0
+                    || Scid5GameInfo.encodeDate("2048.13.32") != 0) {
+                throw new RuntimeException("Expected blank/out-of-range dates to encode as 0");
+            }
+
+            Scid5GameInfo eloInfo = new Scid5GameInfo();
+            eloInfo.setWhiteEloVal(2700);
+            if (!"2700".equals(eloInfo.getWhiteElo())) {
+                throw new RuntimeException("Expected White Elo \"2700\", got \"" + eloInfo.getWhiteElo() + "\"");
+            }
+            eloInfo.setWhiteEloVal(0);
+            if (!"".equals(eloInfo.getWhiteElo()) || eloInfo.getWhiteEloVal() != 0) {
+                throw new RuntimeException("Expected White Elo cleared to \"\", got \"" + eloInfo.getWhiteElo() + "\"");
+            }
+            eloInfo.setBlackEloVal(2650);
+            if (!"2650".equals(eloInfo.getBlackElo())) {
+                throw new RuntimeException("Expected Black Elo \"2650\", got \"" + eloInfo.getBlackElo() + "\"");
+            }
+            eloInfo.setBlackEloVal(0);
+            if (!"".equals(eloInfo.getBlackElo()) || eloInfo.getBlackEloVal() != 0) {
+                throw new RuntimeException("Expected Black Elo cleared to \"\", got \"" + eloInfo.getBlackElo() + "\"");
+            }
+
             db.close();
             System.out.println("testing SCID5 round-trip encode and decode ... pass");
         } catch (IOException e) {
