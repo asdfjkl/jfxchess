@@ -2674,6 +2674,8 @@ public class TestCases {
                 Files.deleteIfExists(scidTempDir);
             } catch (Exception ignored) { }
 
+            verifyDbReopenAndSwitch();
+
             System.out.println("TEST: Database lifecycle, detachment and persistence passed");
         } catch (Exception exception) {
             throw new AssertionError("Database lifecycle and persistence test failed", exception);
@@ -2693,6 +2695,176 @@ public class TestCases {
                 } catch (Exception ignored) { }
             }
         }
+    }
+
+    private void verifyDbReopenAndSwitch() throws IOException {
+        final int expectedGames = 2;
+
+        Path tempDir = Files.createTempDirectory("jfxchess-reopen-switch-");
+        Workspace workspace = new Workspace();
+        Model_JFXChess model = new Model_JFXChess();
+        model.setWorkspace(workspace);
+
+        try {
+            Path pgnPath = tempDir.resolve("reopen_0.pgn");
+            Path si5Path = tempDir.resolve("reopen_1.si5");
+            Path cbhPath = tempDir.resolve("reopen_2.cbh");
+            Path twoCbhPath = tempDir.resolve("reopen_3.2cbh");
+            List<Path> dbPaths = List.of(pgnPath, si5Path, cbhPath, twoCbhPath);
+            for (Path dbPath : dbPaths) {
+                seedLifecycleDb(dbPath);
+            }
+
+            // 1. Open -> Close -> Reopen same DB across PGN, SI5, CBH, and 2CBH.
+            for (Path dbPath : dbPaths) {
+                verifyReopenFormat(workspace, model, dbPath, expectedGames);
+            }
+
+            // 2. Direct close leaves dead cached DB; getOrCreateDatabase must evict and reopen.
+            ChessDatabase rawDb = workspace.getOrCreateDatabase(cbhPath);
+            rawDb.scanGames();
+            rawDb.close();
+            if (rawDb.isOpen()) {
+                throw new AssertionError("Direct close must mark DB closed: " + cbhPath);
+            }
+
+            ChessDatabase evictedFresh = workspace.getOrCreateDatabase(cbhPath);
+            evictedFresh.scanGames();
+            if (evictedFresh == rawDb || !evictedFresh.isOpen()) {
+                throw new AssertionError("Closed cached DB must be evicted and reopened fresh");
+            }
+            if (evictedFresh.getIndex().size() != expectedGames) {
+                throw new AssertionError("Expected " + expectedGames + " games after eviction");
+            }
+            workspace.closeAndRemoveDatabase(cbhPath);
+
+            // 3. Switch DB A -> DB B via setActiveDatabase must detach DB A sessions and close DB A.
+            ChessDatabase dbA = workspace.getOrCreateDatabase(cbhPath);
+            dbA.scanGames();
+            model.setActiveDatabase(dbA);
+
+            GameSession sessA = workspace.createSession(dbA.loadGame(0));
+            sessA.setPgnSourceReference(new PgnSourceReference(
+                    dbA.getPath(), dbA.getIndex().get(0).getId(), dbA.getRevision()));
+
+            ChessDatabase dbB = workspace.getOrCreateDatabase(twoCbhPath);
+            dbB.scanGames();
+            GameSession sessB = workspace.createSession(dbB.loadGame(0));
+            sessB.setPgnSourceReference(new PgnSourceReference(
+                    dbB.getPath(), dbB.getIndex().get(0).getId(), dbB.getRevision()));
+
+            model.setActiveDatabase(dbB);
+
+            if (dbA.isOpen()) {
+                throw new AssertionError("Previous DB A must be closed when switching to DB B");
+            }
+            if (workspace.getDatabases().contains(dbA)) {
+                throw new AssertionError("Previous DB A must be removed from Workspace cache");
+            }
+            if (sessA.getPgnSourceReference() != null) {
+                throw new AssertionError("Sessions referencing DB A must be detached on switch");
+            }
+            if (sessB.getPgnSourceReference() == null) {
+                throw new AssertionError("Sessions referencing DB B must stay attached");
+            }
+            if (!dbB.isOpen() || model.getActiveDatabase() != dbB) {
+                throw new AssertionError("DB B must remain open and active after switch");
+            }
+
+            // Switching back to a fresh DB A must close DB B and reopen DB A cleanly.
+            ChessDatabase dbAReopened = workspace.getOrCreateDatabase(cbhPath);
+            dbAReopened.scanGames();
+            model.setActiveDatabase(dbAReopened);
+
+            if (dbB.isOpen()) {
+                throw new AssertionError("DB B must be closed when switching back to DB A");
+            }
+            if (!dbAReopened.isOpen() || dbAReopened.getIndex().size() != expectedGames) {
+                throw new AssertionError("Reopened DB A must be open with " + expectedGames + " games");
+            }
+
+            // 4. Replacing old DB with a fresh cached DB at the same path must not close the new DB.
+            workspace.closeAndRemoveDatabase(cbhPath);
+            ChessDatabase samePathFresh = workspace.getOrCreateDatabase(cbhPath);
+            samePathFresh.scanGames();
+            model.setActiveDatabase(samePathFresh);
+
+            if (!samePathFresh.isOpen() || samePathFresh.getIndex().size() != expectedGames) {
+                throw new AssertionError("Fresh DB at same path must stay open after replacement");
+            }
+            if (!workspace.getDatabases().contains(samePathFresh)) {
+                throw new AssertionError("Fresh DB at same path must remain in Workspace cache");
+            }
+
+            model.closeActiveDatabase();
+        } finally {
+            for (ChessDatabase openDb : workspace.getDatabases()) {
+                closeQuietly(openDb);
+            }
+            closeQuietly(model.getActiveDatabase());
+            for (GameSession s : new ArrayList<>(workspace.getSessions())) {
+                s.close();
+            }
+            deleteDirQuietly(tempDir);
+        }
+    }
+
+    private static void seedLifecycleDb(Path dbPath) throws IOException {
+        PgnReader reader = new PgnReader();
+        Game g1 = reader.readGame(
+                "[White \"Fischer\"]\n[Black \"Spassky\"]\n[Result \"1-0\"]\n\n1. e4 e5 1-0\n");
+        Game g2 = reader.readGame(
+                "[White \"Kasparov\"]\n[Black \"Karpov\"]\n[Result \"1/2-1/2\"]\n\n1. d4 d5 1/2-1/2\n");
+
+        ChessDatabase db = ChessDatabase.createDatabase(dbPath.toString());
+        try {
+            db.appendGame(g1);
+            db.appendGame(g2);
+        } finally {
+            db.close();
+        }
+    }
+
+    private static void verifyReopenFormat(Workspace workspace,
+                                           Model_JFXChess model,
+                                           Path dbPath,
+                                           int expectedGames) throws IOException {
+        ChessDatabase first = workspace.getOrCreateDatabase(dbPath);
+        first.scanGames();
+        model.setActiveDatabase(first);
+
+        if (!first.isOpen() || first.getIndex().size() != expectedGames) {
+            throw new AssertionError("Initial open failed for " + dbPath.getFileName());
+        }
+
+        model.closeActiveDatabase();
+
+        if (first.isOpen() || model.getActiveDatabase() != null) {
+            throw new AssertionError("Close failed for " + dbPath.getFileName());
+        }
+        if (workspace.getDatabases().contains(first)) {
+            throw new AssertionError("Closed DB must be removed from Workspace cache: " + dbPath.getFileName());
+        }
+
+        ChessDatabase reopened = workspace.getOrCreateDatabase(dbPath);
+        reopened.scanGames();
+        model.setActiveDatabase(reopened);
+
+        if (reopened == first) {
+            throw new AssertionError("Reopen returned dead cached instance for " + dbPath.getFileName());
+        }
+        if (!reopened.isOpen() || !model.isDatabaseOpen()) {
+            throw new AssertionError("Reopened DB must have isOpen()==true for " + dbPath.getFileName());
+        }
+        if (reopened.getIndex().size() != expectedGames) {
+            throw new AssertionError("Expected " + expectedGames + " games after reopen for "
+                    + dbPath.getFileName() + ", got " + reopened.getIndex().size());
+        }
+        if (!"Fischer".equals(reopened.loadGame(0).getHeader("White"))) {
+            throw new AssertionError("First game header mismatch after reopen for " + dbPath.getFileName());
+        }
+
+        model.closeActiveDatabase();
     }
 
     public void workspaceSessionIsolationTest() {
@@ -7822,8 +7994,11 @@ public class TestCases {
                     if (!exportItem.isEnabled()) {
                         throw new AssertionError("Export Games... must be enabled for read-only database");
                     }
-                    model.setActiveDatabase(db);
                 });
+                // Replacing db with roStub closed db; reopen before export checks.
+                db.open(pgnPath.toString());
+                db.scanGames();
+                SwingUtilities.invokeAndWait(() -> model.setActiveDatabase(db));
             }
 
             // 4. Verify ChessExportGamesWorker across formats (subset & full) keeping source DB open.
@@ -8494,7 +8669,9 @@ public class TestCases {
                 }
             });
 
-            // Re-enable LiveView, then switch to PGN DB -> auto-unchecks and disables.
+            // Re-enable LiveView, then switch to open PGN DB -> auto-unchecks and disables.
+            pgnDb.open(pgnPath.toString());
+            pgnDb.scanGames();
             ChessDatabase finalPgn = pgnDb;
             SwingUtilities.invokeAndWait(() -> {
                 JCheckBox chk = findCheckBoxByText(dbView, "LiveView");
