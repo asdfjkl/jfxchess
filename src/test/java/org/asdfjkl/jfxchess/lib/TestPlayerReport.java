@@ -43,6 +43,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -58,6 +59,8 @@ public final class TestPlayerReport {
         ecoAndBooksTest();
         allFourFormatsConsistencyTest();
         jsonRoundTripAndDbDeletionTest();
+        jsonCodecHardeningTest();
+        simpleJsonApiTest();
         docxAndPdfExportTest();
         guiContextMenuAndViewTest();
     }
@@ -398,6 +401,224 @@ public final class TestPlayerReport {
             throw new RuntimeException(e);
         } finally {
             deleteDir(tempDir);
+        }
+    }
+
+    public static void jsonCodecHardeningTest() {
+        System.out.println("Testing JSON codec hardening (escapes, control chars, Zobrist, null UCI, NaN/Inf)...");
+        Path tempDir = null;
+        try {
+            tempDir = Files.createTempDirectory("jfxchess_pr_hardening_");
+            Path pgnPath = tempDir.resolve("base.pgn");
+            Files.writeString(pgnPath,
+                    "[Event \"T\"]\n[Date \"2025.01.01\"]\n[White \"Alpha, Test\"]\n[Black \"Beta, Test\"]\n"
+                            + "[Result \"1-0\"]\n[WhiteElo \"2200\"]\n[BlackElo \"2100\"]\n\n1. e4 e5 1-0\n",
+                    StandardCharsets.UTF_8);
+
+            PlayerReport base;
+            PgnChessDatabase db = new PgnChessDatabase(pgnPath.toString());
+            try {
+                db.scanGames();
+                PlayerSummary target = db.playerFromGame(db.getIndex().get(0), PlayerSide.WHITE);
+                base = PlayerReportBuilder.build(db, List.of(target), 40, 2026, null);
+            } finally {
+                db.close();
+            }
+
+            String validJson = PlayerReportJsonCodec.toJson(base);
+
+            // 1. Signed unicode escape (+041) and non-hex (ZZZZ) must throw IOException (not NFE)
+            assertJsonFailsIo(validJson.replace("\"Alpha, Test\"", "\"Alpha\\u+041\""), "signed unicode escape");
+            assertJsonFailsIo(validJson.replace("\"Alpha, Test\"", "\"Alpha\\uZZZZ\""), "bad unicode escape");
+
+            // 2. Unescaped control character (< 0x20) inside JSON string must throw IOException
+            assertJsonFailsIo(validJson.replace("\"Alpha, Test\"", "\"Alpha\nTest\""), "unescaped newline");
+
+            // 3. Bad Zobrist hex in embedded book must throw IOException (never unchecked NFE)
+            EmbeddedOpeningBook.Entry firstEntry = base.getWhiteBook().getEntries().get(0);
+            String realHex = EmbeddedOpeningBook.toZobristHex(firstEntry.getZobrist());
+            assertJsonFailsIo(validJson.replace("\"" + realHex + "\"", "\"not_valid_hex!\""), "bad Zobrist hex");
+            assertJsonFailsIo(validJson.replace("\"" + realHex + "\"", "null"), "null Zobrist hex");
+
+            // 4. Null UCI in embedded book tuple must fall back to "" (decoded from polyMove), never "null"
+            String realUci = firstEntry.getUci();
+            String nullUciJson = validJson.replace("\"" + realHex + "\",\"" + realUci + "\"",
+                    "\"" + realHex + "\",null");
+            PlayerReport reloadedNullUci = PlayerReportJsonCodec.fromJson(nullUciJson);
+            String parsedUci = reloadedNullUci.getWhiteBook().getEntries().get(0).getUci();
+            assertTrue(!"null".equals(parsedUci), "Null UCI must not become literal \"null\"");
+            assertEquals(realUci, parsedUci, "Null UCI should fall back to decoded polyMove UCI");
+
+            // 5. NaN / +Infinity / -Infinity doubles must serialize safely as valid JSON (0.0)
+            PlayerReport nonFinite = new PlayerReport(
+                    base.getGeneratedAt(),
+                    base.getSourceDbName(),
+                    base.getSourceDbFormat(),
+                    base.getBookMaxPlies(),
+                    base.getPlayerName(),
+                    base.getAliases(),
+                    base.getTitle(),
+                    base.getCountry(),
+                    base.getFideId(),
+                    base.getActivityStatus(),
+                    base.getLastGameYear(),
+                    base.getTotalGames(),
+                    base.getDecidedGames(),
+                    base.getUnfinishedGames(),
+                    base.getWins(),
+                    base.getDraws(),
+                    base.getLosses(),
+                    base.getFirstElo(),
+                    base.getFirstEloYear(),
+                    base.getLatestElo(),
+                    base.getLatestEloYear(),
+                    base.getPeakElo(),
+                    base.getPeakEloYear(),
+                    base.getFirstGameDate(),
+                    base.getLastGameDate(),
+                    base.getAvgOppElo(),
+                    base.getRatedOppGames(),
+                    base.getPerfRating(),
+                    base.getPerfBound(),
+                    base.getWhiteStats(),
+                    base.getBlackStats(),
+                    base.getRatingBuckets(),
+                    base.getEloHistory(),
+                    base.getRecentGames(),
+                    base.getWhiteFirstMoves(),
+                    base.getBlackVsE4(),
+                    base.getBlackVsD4(),
+                    base.getOpenings(PlayerSide.WHITE, PlayerReport.OpeningGrouping.FAMILY),
+                    base.getOpenings(PlayerSide.WHITE, PlayerReport.OpeningGrouping.VARIATION),
+                    base.getOpenings(PlayerSide.BLACK, PlayerReport.OpeningGrouping.FAMILY),
+                    base.getOpenings(PlayerSide.BLACK, PlayerReport.OpeningGrouping.VARIATION),
+                    new PlayerReport.StyleStats(
+                            Double.NaN, 5, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY, 55.5),
+                    base.getTopOpponents(),
+                    base.getWhiteBook(),
+                    base.getBlackBook()
+            );
+            String safeJson = PlayerReportJsonCodec.toJson(nonFinite);
+            assertTrue(!safeJson.contains("NaN"), "JSON must not contain NaN");
+            assertTrue(!safeJson.contains("Infinity"), "JSON must not contain Infinity");
+            PlayerReport reloadedFinite = PlayerReportJsonCodec.fromJson(safeJson);
+            assertEquals(0.0, reloadedFinite.getStyleStats().getAvgMoves(), "NaN falls back to 0.0");
+            assertEquals(0.0, reloadedFinite.getStyleStats().getDrawPct(), "+Inf falls back to 0.0");
+            assertEquals(0.0, reloadedFinite.getStyleStats().getWhiteDecisivePct(), "-Inf falls back to 0.0");
+            assertEquals(55.5, reloadedFinite.getStyleStats().getBlackDecisivePct(), "Finite double preserved");
+
+            System.out.println("  jsonCodecHardeningTest PASSED.");
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        } finally {
+            deleteDir(tempDir);
+        }
+    }
+
+    private static void assertJsonFailsIo(String json, String label) {
+        try {
+            PlayerReportJsonCodec.fromJson(json);
+            throw new AssertionError("Expected IOException for " + label);
+        } catch (IOException expected) {
+            // Expected checked IOException
+        }
+    }
+
+    public static void simpleJsonApiTest() {
+        System.out.println("Testing SimpleJson parser, escape, formatDouble, writeAtomic, and opt* helpers...");
+        Path tempDir = null;
+        try {
+            // 1. Parser strictness: escapes, control chars, non-finite/malformed numbers, root type
+            assertSimpleJsonFails("\"\\u+041\"", "signed + unicode escape");
+            assertSimpleJsonFails("\"\\u-001\"", "signed - unicode escape");
+            assertSimpleJsonFails("\"\\uZZZZ\"", "non-hex unicode escape");
+            assertSimpleJsonFails("\"\\u123\"", "truncated unicode escape");
+            assertSimpleJsonFails("\"line1\nline2\"", "unescaped LF");
+            assertSimpleJsonFails("\"col1\tcol2\"", "unescaped TAB");
+            assertSimpleJsonFails("\"zero\u0000byte\"", "unescaped NUL");
+            assertSimpleJsonFails("1e309", "positive infinity overflow");
+            assertSimpleJsonFails("-1e309", "negative infinity overflow");
+            assertSimpleJsonFails("NaN", "bare NaN");
+            assertSimpleJsonFails("Infinity", "bare Infinity");
+            assertSimpleJsonFails("01", "leading zero");
+            assertSimpleJsonFails("1.", "trailing decimal point");
+            assertSimpleJsonFails("1e", "empty exponent");
+            assertSimpleJsonFails("{\"a\":1} trailing", "trailing tokens");
+
+            try {
+                SimpleJson.parseObject("[1, 2]");
+                throw new AssertionError("parseObject must reject JSON array root");
+            } catch (IOException expected) {
+                // Expected
+            }
+
+            // 2. Valid unicode escapes & escape() round-trip
+            assertEquals("A\u00D8", SimpleJson.parseValue("\"\\u0041\\u00d8\""), "Valid 4-hex unicode escapes");
+            String tricky = "quote\"slash\\ctrl\b\f\n\r\t\u0000\u001f\u0160ari\u0107";
+            String escaped = SimpleJson.escape(tricky);
+            assertEquals(tricky, SimpleJson.parseValue("\"" + escaped + "\""), "escape() RFC 8259 round-trip");
+            assertEquals("", SimpleJson.escape(null), "escape(null) returns empty");
+
+            // 3. formatDouble finite guard + Locale.ROOT independence
+            Locale prevLocale = Locale.getDefault();
+            try {
+                Locale.setDefault(Locale.GERMANY);
+                assertEquals("0.0", SimpleJson.formatDouble(Double.NaN), "NaN -> 0.0");
+                assertEquals("0.0", SimpleJson.formatDouble(Double.POSITIVE_INFINITY), "+Inf -> 0.0");
+                assertEquals("0.0", SimpleJson.formatDouble(Double.NEGATIVE_INFINITY), "-Inf -> 0.0");
+                assertEquals("0.0", SimpleJson.formatDouble(-0.0), "-0.0 -> 0.0");
+                assertEquals("0.65", SimpleJson.formatDouble(0.65), "Locale.ROOT decimal point");
+            } finally {
+                Locale.setDefault(prevLocale);
+            }
+
+            // 4. Null/type-safe opt* helpers
+            Map<String, Object> obj = SimpleJson.parseObject(
+                    "{\"s\":\"ok\",\"i\":42,\"d\":0.75,\"b\":true,\"n\":null,"
+                            + "\"sub\":{\"k\":\"v\"},\"arr\":[1,\"x\"]}");
+            assertEquals("ok", SimpleJson.optString(obj, "s", "def"), "optString valid");
+            assertEquals("def", SimpleJson.optString(obj, "n", "def"), "optString null");
+            assertEquals("def", SimpleJson.optString(obj, "i", "def"), "optString wrong type");
+            assertEquals("def", SimpleJson.optString(null, "s", "def"), "optString null map");
+            assertEquals(42, SimpleJson.optInt(obj, "i", -1), "optInt valid");
+            assertEquals(-1, SimpleJson.optInt(obj, "s", -1), "optInt wrong type");
+            assertEquals(0.75, SimpleJson.optDouble(obj, "d", -1.0), "optDouble valid");
+            assertEquals(-1.0, SimpleJson.optDouble(obj, "s", -1.0), "optDouble wrong type");
+            assertEquals(true, SimpleJson.optBool(obj, "b", false), "optBool valid");
+            assertEquals(false, SimpleJson.optBool(obj, "s", false), "optBool wrong type");
+            assertEquals("v", SimpleJson.optString(SimpleJson.optObject(obj, "sub"), "k", ""), "optObject valid");
+            assertEquals(0, SimpleJson.optObject(obj, "s").size(), "optObject wrong type");
+            assertEquals(2, SimpleJson.optList(obj, "arr").size(), "optList valid");
+            assertEquals(0, SimpleJson.optList(obj, "s").size(), "optList wrong type");
+
+            // 5. writeAtomic creates parent dirs, writes UTF-8, overwrites cleanly without temp debris
+            tempDir = Files.createTempDirectory("jfxchess_simplejson_");
+            Path nested = tempDir.resolve("nested/dir/config.json");
+            SimpleJson.writeAtomic(nested, "{\"v\":1}");
+            assertEquals("{\"v\":1}", Files.readString(nested, StandardCharsets.UTF_8), "writeAtomic initial write");
+            SimpleJson.writeAtomic(nested, "{\"v\":2,\"u\":\"\u00D8\"}");
+            assertEquals("{\"v\":2,\"u\":\"\u00D8\"}", Files.readString(nested, StandardCharsets.UTF_8),
+                    "writeAtomic overwrite");
+            long fileCount;
+            try (var stream = Files.list(nested.getParent())) {
+                fileCount = stream.count();
+            }
+            assertEquals(1L, fileCount, "writeAtomic must leave no temp files behind");
+
+            System.out.println("  simpleJsonApiTest PASSED.");
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        } finally {
+            deleteDir(tempDir);
+        }
+    }
+
+    private static void assertSimpleJsonFails(String json, String label) {
+        try {
+            SimpleJson.parseValue(json);
+            throw new AssertionError("Expected IOException from SimpleJson for " + label);
+        } catch (IOException expected) {
+            // Expected checked IOException
         }
     }
 

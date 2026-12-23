@@ -20,12 +20,9 @@ package org.asdfjkl.jfxchess.lib;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -53,31 +50,7 @@ public final class PlayerReportJsonCodec {
     public static void writeFile(PlayerReport report, Path path) throws IOException {
         Objects.requireNonNull(report, "report");
         Objects.requireNonNull(path, "path");
-
-        Path normalized = path.toAbsolutePath().normalize();
-        Path parent = normalized.getParent();
-        if (parent != null) {
-            Files.createDirectories(parent);
-        }
-
-        String json = toJson(report);
-        Path tmp = Files.createTempFile(parent, ".jfxchess-report-", ".tmp");
-        boolean moved = false;
-        try {
-            Files.writeString(tmp, json, StandardCharsets.UTF_8);
-            try {
-                Files.move(tmp, normalized,
-                        StandardCopyOption.REPLACE_EXISTING,
-                        StandardCopyOption.ATOMIC_MOVE);
-            } catch (AtomicMoveNotSupportedException ex) {
-                Files.move(tmp, normalized, StandardCopyOption.REPLACE_EXISTING);
-            }
-            moved = true;
-        } finally {
-            if (!moved) {
-                Files.deleteIfExists(tmp);
-            }
-        }
+        SimpleJson.writeAtomic(path, toJson(report));
     }
 
     public static PlayerReport readFile(Path path) throws IOException {
@@ -179,8 +152,7 @@ public final class PlayerReportJsonCodec {
 
     public static PlayerReport fromJson(String json) throws IOException {
         Objects.requireNonNull(json, "json");
-        Object parsed = new Parser(json).parseRoot();
-        Map<String, Object> root = asObject(parsed, "root");
+        Map<String, Object> root = SimpleJson.parseObject(json);
 
         String format = getString(root, "format", "");
         if (!PlayerReport.JSON_FORMAT_ID.equals(format)) {
@@ -474,7 +446,7 @@ public final class PlayerReportJsonCodec {
 
     private static void appendDoubleField(StringBuilder sb, String indent, String k, double v, boolean comma) {
         sb.append(indent).append('"').append(k).append("\": ")
-                .append(String.format(Locale.ROOT, "%.2f", v));
+                .append(SimpleJson.formatDouble(v));
         if (comma) {
             sb.append(',');
         }
@@ -497,27 +469,7 @@ public final class PlayerReportJsonCodec {
     }
 
     private static void appendQuoted(StringBuilder sb, String s) {
-        sb.append('"');
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            switch (c) {
-                case '"' -> sb.append("\\\"");
-                case '\\' -> sb.append("\\\\");
-                case '\b' -> sb.append("\\b");
-                case '\f' -> sb.append("\\f");
-                case '\n' -> sb.append("\\n");
-                case '\r' -> sb.append("\\r");
-                case '\t' -> sb.append("\\t");
-                default -> {
-                    if (c < 0x20) {
-                        sb.append(String.format(Locale.ROOT, "\\u%04x", (int) c));
-                    } else {
-                        sb.append(c);
-                    }
-                }
-            }
-        }
-        sb.append('"');
+        SimpleJson.appendQuoted(sb, s);
     }
 
     private static PlayerReport.ColorStats readColorStats(Map<String, Object> m) {
@@ -656,8 +608,18 @@ public final class PlayerReportJsonCodec {
             if (tuple.size() < BOOK_TUPLE_SIZE) {
                 throw new IOException("Invalid embedded book tuple length: " + tuple.size());
             }
-            long zobrist = EmbeddedOpeningBook.parseZobristHex(String.valueOf(tuple.get(0)));
-            String uci = String.valueOf(tuple.get(1));
+            Object rawZobrist = tuple.get(0);
+            if (!(rawZobrist instanceof String zobristHex)) {
+                throw new IOException("Invalid embedded book Zobrist hex: " + rawZobrist);
+            }
+            long zobrist;
+            try {
+                zobrist = EmbeddedOpeningBook.parseZobristHex(zobristHex);
+            } catch (NumberFormatException ex) {
+                throw new IOException("Invalid embedded book Zobrist hex: " + zobristHex, ex);
+            }
+            Object rawUci = tuple.get(1);
+            String uci = (rawUci instanceof String s) ? s : "";
             int polyMove = toInt(tuple.get(2), 0);
             int count = toInt(tuple.get(3), 0);
             int wWins = toInt(tuple.get(4), 0);
@@ -700,31 +662,26 @@ public final class PlayerReportJsonCodec {
     }
 
     private static String getString(Map<String, Object> m, String key, String fallback) {
-        Object v = m.get(key);
-        return (v != null) ? String.valueOf(v) : fallback;
+        return SimpleJson.optString(m, key, fallback);
     }
 
     private static int getInt(Map<String, Object> m, String key, int fallback) {
-        return toInt(m.get(key), fallback);
+        return SimpleJson.optInt(m, key, fallback);
     }
 
     private static double getDouble(Map<String, Object> m, String key, double fallback) {
-        Object v = m.get(key);
-        if (v instanceof Number n) {
-            return n.doubleValue();
-        }
-        return fallback;
+        return SimpleJson.optDouble(m, key, fallback);
     }
 
     private static int toInt(Object v, int fallback) {
-        if (v instanceof Number n) {
+        if (v instanceof Number n && Double.isFinite(n.doubleValue())) {
             return n.intValue();
         }
         return fallback;
     }
 
     private static long toLong(Object v, long fallback) {
-        if (v instanceof Number n) {
+        if (v instanceof Number n && Double.isFinite(n.doubleValue())) {
             return n.longValue();
         }
         return fallback;
@@ -735,219 +692,6 @@ public final class PlayerReportJsonCodec {
             return Enum.valueOf(type, val);
         } catch (IllegalArgumentException ex) {
             return fallback;
-        }
-    }
-
-    // Minimal strict RFC 8259 recursive-descent JSON parser.
-    private static final class Parser {
-
-        private final String src;
-        private final int len;
-        private int pos;
-
-        Parser(String src) {
-            this.src = src;
-            this.len = src.length();
-        }
-
-        Object parseRoot() throws IOException {
-            skipWs();
-            Object val = parseValue();
-            skipWs();
-            if (pos < len) {
-                throw new IOException("Unexpected trailing JSON content at offset " + pos);
-            }
-            return val;
-        }
-
-        private Object parseValue() throws IOException {
-            skipWs();
-            if (pos >= len) {
-                throw new IOException("Unexpected end of JSON input");
-            }
-            char c = src.charAt(pos);
-            if (c == '{') {
-                return parseObject();
-            }
-            if (c == '[') {
-                return parseArray();
-            }
-            if (c == '"') {
-                return parseString();
-            }
-            if (c == 't') {
-                expectLiteral("true");
-                return Boolean.TRUE;
-            }
-            if (c == 'f') {
-                expectLiteral("false");
-                return Boolean.FALSE;
-            }
-            if (c == 'n') {
-                expectLiteral("null");
-                return null;
-            }
-            if (c == '-' || (c >= '0' && c <= '9')) {
-                return parseNumber();
-            }
-            throw new IOException("Unexpected JSON token '" + c + "' at offset " + pos);
-        }
-
-        private Map<String, Object> parseObject() throws IOException {
-            pos++; // '{'
-            Map<String, Object> map = new LinkedHashMap<>();
-            skipWs();
-            if (pos < len && src.charAt(pos) == '}') {
-                pos++;
-                return map;
-            }
-            while (true) {
-                skipWs();
-                if (pos >= len || src.charAt(pos) != '"') {
-                    throw new IOException("Expected string key at offset " + pos);
-                }
-                String key = parseString();
-                skipWs();
-                if (pos >= len || src.charAt(pos) != ':') {
-                    throw new IOException("Expected ':' at offset " + pos);
-                }
-                pos++;
-                Object val = parseValue();
-                map.put(key, val);
-                skipWs();
-                if (pos >= len) {
-                    throw new IOException("Unterminated JSON object");
-                }
-                char sep = src.charAt(pos++);
-                if (sep == '}') {
-                    return map;
-                }
-                if (sep != ',') {
-                    throw new IOException("Expected ',' or '}' at offset " + (pos - 1));
-                }
-            }
-        }
-
-        private List<Object> parseArray() throws IOException {
-            pos++; // '['
-            ArrayList<Object> list = new ArrayList<>();
-            skipWs();
-            if (pos < len && src.charAt(pos) == ']') {
-                pos++;
-                return list;
-            }
-            while (true) {
-                list.add(parseValue());
-                skipWs();
-                if (pos >= len) {
-                    throw new IOException("Unterminated JSON array");
-                }
-                char sep = src.charAt(pos++);
-                if (sep == ']') {
-                    return list;
-                }
-                if (sep != ',') {
-                    throw new IOException("Expected ',' or ']' at offset " + (pos - 1));
-                }
-            }
-        }
-
-        private String parseString() throws IOException {
-            pos++; // opening '"'
-            StringBuilder sb = new StringBuilder();
-            while (pos < len) {
-                char c = src.charAt(pos++);
-                if (c == '"') {
-                    return sb.toString();
-                }
-                if (c != '\\') {
-                    sb.append(c);
-                    continue;
-                }
-                if (pos >= len) {
-                    throw new IOException("Unterminated escape sequence");
-                }
-                char esc = src.charAt(pos++);
-                switch (esc) {
-                    case '"' -> sb.append('"');
-                    case '\\' -> sb.append('\\');
-                    case '/' -> sb.append('/');
-                    case 'b' -> sb.append('\b');
-                    case 'f' -> sb.append('\f');
-                    case 'n' -> sb.append('\n');
-                    case 'r' -> sb.append('\r');
-                    case 't' -> sb.append('\t');
-                    case 'u' -> {
-                        if (pos + 4 > len) {
-                            throw new IOException("Incomplete unicode escape");
-                        }
-                        String hex = src.substring(pos, pos + 4);
-                        pos += 4;
-                        sb.append((char) Integer.parseInt(hex, 16));
-                    }
-                    default -> throw new IOException("Invalid JSON escape \\" + esc);
-                }
-            }
-            throw new IOException("Unterminated JSON string");
-        }
-
-        private Number parseNumber() throws IOException {
-            int start = pos;
-            boolean isFloat = false;
-            if (src.charAt(pos) == '-') {
-                pos++;
-            }
-            while (pos < len && isDigit(src.charAt(pos))) {
-                pos++;
-            }
-            if (pos < len && src.charAt(pos) == '.') {
-                isFloat = true;
-                pos++;
-                while (pos < len && isDigit(src.charAt(pos))) {
-                    pos++;
-                }
-            }
-            if (pos < len && (src.charAt(pos) == 'e' || src.charAt(pos) == 'E')) {
-                isFloat = true;
-                pos++;
-                if (pos < len && (src.charAt(pos) == '+' || src.charAt(pos) == '-')) {
-                    pos++;
-                }
-                while (pos < len && isDigit(src.charAt(pos))) {
-                    pos++;
-                }
-            }
-            String token = src.substring(start, pos);
-            try {
-                if (isFloat) {
-                    return Double.parseDouble(token);
-                }
-                return Long.parseLong(token);
-            } catch (NumberFormatException ex) {
-                throw new IOException("Invalid JSON number '" + token + "' at offset " + start, ex);
-            }
-        }
-
-        private void expectLiteral(String expected) throws IOException {
-            if (!src.startsWith(expected, pos)) {
-                throw new IOException("Expected '" + expected + "' at offset " + pos);
-            }
-            pos += expected.length();
-        }
-
-        private void skipWs() {
-            while (pos < len) {
-                char c = src.charAt(pos);
-                if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
-                    pos++;
-                } else {
-                    break;
-                }
-            }
-        }
-
-        private static boolean isDigit(char c) {
-            return c >= '0' && c <= '9';
         }
     }
 }
