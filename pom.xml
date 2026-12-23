@@ -44,7 +44,7 @@
                 <version>3.2.5</version>
                 <configuration>
                     <systemPropertyVariables>
-                        <java.util.prefs.PreferencesFactory>org.asdfjkl.jfxchess.lib.InMemoryPreferencesFactory</java.util.prefs.PreferencesFactory>
+                        <jfxchess.config.dir>${project.build.directory}/test-config</jfxchess.config.dir>
                     </systemPropertyVariables>
                     <includes>
                         <include>**/BuildRegressionSuiteTest.java</include>

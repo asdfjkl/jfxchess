@@ -47,8 +47,8 @@ Source: "C:\MyFiles\workspace\jfxchess\build\build_win\output\jfxchess\*"; DestD
 ;Source: "C:\Users\user\MyFiles\workspace\build dir\jdk-11.0.8+10-jre\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; NOTE: Don't use "Flags: ignoreversion" on any shared system files
 
-[Registry]
-Root: HKCU; Subkey: "Software\JavaSoft\Prefs\org.asdfjkl.jfxchess.gui./Game/Model"; Flags: uninsdeletekey
+[UninstallDelete]
+Type: filesandordirs; Name: "{userappdata}\JFXChess"
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\jfxchess.ico";

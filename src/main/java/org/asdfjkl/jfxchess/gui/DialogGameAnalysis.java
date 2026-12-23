@@ -25,6 +25,14 @@ import java.awt.*;
 
 public class DialogGameAnalysis extends JDialog {
 
+    private static final int MIN_SECS_PER_MOVE = 1;
+    private static final int MAX_SECS_PER_MOVE = 999;
+    private static final int STEP_SECS_PER_MOVE = 1;
+    private static final double MIN_THRESHOLD = 0.0;
+    private static final double MAX_THRESHOLD = 10.0;
+    private static final double STEP_THRESHOLD = 0.1;
+    private static final double DEFAULT_THRESHOLD = 0.5;
+
     private final JSpinner secPerMoveSpinner;
     private final JSpinner thresholdSpinner;
 
@@ -34,8 +42,13 @@ public class DialogGameAnalysis extends JDialog {
 
     private boolean confirmed = false;
 
-    public DialogGameAnalysis(Frame parent) {
+    public DialogGameAnalysis(Frame parent, int initialSecsPerMove, double initialThreshold) {
         super(parent, "Game Analysis", true);
+
+        int secsPerMove = Math.max(MIN_SECS_PER_MOVE, Math.min(MAX_SECS_PER_MOVE, initialSecsPerMove));
+        double threshold = Double.isFinite(initialThreshold)
+                ? Math.max(MIN_THRESHOLD, Math.min(MAX_THRESHOLD, initialThreshold))
+                : DEFAULT_THRESHOLD;
 
         JPanel main = new JPanel(new GridBagLayout());
         GridBagConstraints gbc = new GridBagConstraints();
@@ -48,7 +61,8 @@ public class DialogGameAnalysis extends JDialog {
         gbc.weightx = 0;
         main.add(new JLabel("Sec(s) per Move"), gbc);
 
-        secPerMoveSpinner = new JSpinner(new SpinnerNumberModel(3, 1, 999, 1));
+        secPerMoveSpinner = new JSpinner(
+                new SpinnerNumberModel(secsPerMove, MIN_SECS_PER_MOVE, MAX_SECS_PER_MOVE, STEP_SECS_PER_MOVE));
         gbc.gridx = 1;
         gbc.weightx = 1;
         main.add(secPerMoveSpinner, gbc);
@@ -59,7 +73,8 @@ public class DialogGameAnalysis extends JDialog {
         gbc.weightx = 0;
         main.add(new JLabel("Threshold (in pawns)"), gbc);
 
-        thresholdSpinner = new JSpinner(new SpinnerNumberModel(0.6, 0.0, 10.0, 0.1));
+        thresholdSpinner = new JSpinner(
+                new SpinnerNumberModel(threshold, MIN_THRESHOLD, MAX_THRESHOLD, STEP_THRESHOLD));
         gbc.gridx = 1;
         gbc.weightx = 1;
         main.add(thresholdSpinner, gbc);

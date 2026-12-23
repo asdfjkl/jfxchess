@@ -1,5 +1,5 @@
 /* JFXChess - A Chess Graphical User Interface
- * Copyright (C) 2026 Dominik Klein
+ * Copyright (C) 2020-2026 Dominik Klein
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -19,15 +19,10 @@
 package org.asdfjkl.jfxchess.gui;
 
 import java.io.File;
-import java.util.prefs.Preferences;
 
 public class ApplicationModel {
 
-    public static final String PREFERENCES_NODE = "/org/asdfjkl/jfxchess";
-
     private final Workspace workspace = new Workspace();
-    private final Preferences preferences =
-            Preferences.userRoot().node(PREFERENCES_NODE);
 
     private String lookAndFeel = "com.formdev.flatlaf.FlatIntelliJLaf";
     private BoardStyle defaultBoardStyle = new BoardStyle();
@@ -36,10 +31,6 @@ public class ApplicationModel {
 
     public Workspace getWorkspace() {
         return workspace;
-    }
-
-    public Preferences getPreferences() {
-        return preferences;
     }
 
     public String getLookAndFeel() {

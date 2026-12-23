@@ -27,7 +27,7 @@ JAR_NAME="jfxchess-jar-with-dependencies.jar"
 LAUNCHER_NAME="jfxchess.sh"
 DESKTOP_FILENAME="jfxchess-jfxchess.desktop"
 DEFAULT_INSTALL_DIR="${HOME}/jfxchess"
-PREFS_DIR="${HOME}/.java/.userPrefs/org/asdfjkl/jfxchess"
+PREFS_DIR="${XDG_CONFIG_HOME:-${HOME}/.config}/jfxchess"
 OS_RELEASE_FILE="${JFXCHESS_OS_RELEASE:-/etc/os-release}"
 
 SCRIPT_NAME="$(basename "$0")"
@@ -617,9 +617,6 @@ do_uninstall() {
     local prefs_msg="User preferences kept."
     if [[ "${remove_prefs}" -eq 1 && -d "${PREFS_DIR}" ]]; then
         rm -rf -- "${PREFS_DIR}"
-        # Clean up empty parent nodes up to ~/.java/.userPrefs without failing if non-empty
-        rmdir "${HOME}/.java/.userPrefs/org/asdfjkl" 2>/dev/null || true
-        rmdir "${HOME}/.java/.userPrefs/org" 2>/dev/null || true
         prefs_msg="User preferences removed (${PREFS_DIR})."
     elif [[ ! -d "${PREFS_DIR}" ]]; then
         prefs_msg="No user preferences directory found."
