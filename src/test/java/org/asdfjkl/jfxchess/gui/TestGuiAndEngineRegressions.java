@@ -55,6 +55,7 @@ import java.awt.event.InputEvent;
 import java.awt.event.MouseEvent;
 import java.awt.geom.Rectangle2D;
 import java.io.BufferedReader;
+import java.io.BufferedWriter;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.net.URL;
@@ -62,6 +63,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -98,11 +100,17 @@ public final class TestGuiAndEngineRegressions {
     private static final long POLL_INTERVAL_MS = 20L;
     private static final int STDERR_FLOOD_LINES = 1_024;
     private static final int STDERR_LINE_LEN = 256;
+    private static final long MOCK_UCI_DELAY_MS = 40L;
+    private static final long MOCK_READY_DELAY_MS = 150L;
+    private static final String MOCK_READYOK_PREFIX = "READYOK_";
+    private static final String FOOLS_MATE_FEN =
+            "rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3";
 
     private enum DummyMode {
         NO_UCIOK_QUIT("no-uciok-quit"),
         NO_UCIOK_HANG("no-uciok-hang"),
-        STDERR_FLOOD("stderr-flood");
+        STDERR_FLOOD("stderr-flood"),
+        MOCK_UCI_BARRIER("mock-uci-barrier");
 
         final String arg;
 
@@ -120,6 +128,11 @@ public final class TestGuiAndEngineRegressions {
     }
 
     public static void main(String[] args) {
+        if (args.length >= 3 && ARG_DUMMY_ENGINE.equals(args[0])
+                && DummyMode.MOCK_UCI_BARRIER.arg.equals(args[1])) {
+            runMockUciBarrier(args[2]);
+            return;
+        }
         if (args.length >= 2 && ARG_DUMMY_ENGINE.equals(args[0])) {
             runDummyEngine(args[1]);
             return;
@@ -385,6 +398,82 @@ public final class TestGuiAndEngineRegressions {
         assertTrue(info.seesMate.get(0), "Mate detected");
         assertTrue(info.toHtml().contains("(#-2)"), "Black mate-in-2 flips to (#-2): " + info.toHtml());
 
+        // Regression T55 (a): setFen() must clear stale MultiPV lines, scores, mate, depth, currentMove, and bestmove
+        EngineInfo staleInfo = new EngineInfo();
+        staleInfo.nrPvLines = 2;
+        staleInfo.setFen("position startpos moves e2e4 e7e5");
+        staleInfo.update("info depth 18 seldepth 24 currmove g1f3 multipv 1 score cp 45 nps 1500000 pv g1f3 b8c6");
+        staleInfo.update("info depth 18 seldepth 24 multipv 2 score mate 3 pv f1c4 g8f6");
+        staleInfo.bestmove = "BESTMOVE|g1f3|45|g1f3 b8c6|false|0|" + staleInfo.zobrist;
+
+        staleInfo.setFen("position startpos moves d2d4");
+        assertEquals("", staleInfo.pvUci.get(0), "setFen() must clear PV1 pvUci");
+        assertEquals("", staleInfo.pvUci.get(1), "setFen() must clear PV2 pvUci");
+        assertEquals("", staleInfo.pvSan.get(0), "setFen() must clear PV1 pvSan");
+        assertEquals("", staleInfo.pvSan.get(1), "setFen() must clear PV2 pvSan");
+        assertTrue(staleInfo.pvList.isEmpty(), "setFen() must clear pvList");
+        assertEquals(0, staleInfo.score.get(0), "setFen() must clear PV1 score");
+        assertEquals(0, staleInfo.score.get(1), "setFen() must clear PV2 score");
+        assertEquals(0, staleInfo.mate.get(0), "setFen() must clear PV1 mate");
+        assertEquals(0, staleInfo.mate.get(1), "setFen() must clear PV2 mate");
+        assertTrue(!staleInfo.seesMate.get(0) && !staleInfo.seesMate.get(1),
+                "setFen() must clear seesMate flags");
+        assertEquals(0, staleInfo.depth, "setFen() must reset depth to 0");
+        assertEquals(0, staleInfo.selDepth, "setFen() must reset selDepth to 0");
+        assertEquals("", staleInfo.currentMove, "setFen() must clear currentMove");
+        assertEquals("", staleInfo.bestmove, "setFen() must clear bestmove");
+        String clearedHtml = staleInfo.toHtml();
+        assertTrue(!clearedHtml.contains("Nf3") && !clearedHtml.contains("Bc4")
+                        && !clearedHtml.contains("g1f3") && !clearedHtml.contains("depth 18")
+                        && !clearedHtml.contains("#"),
+                "HTML after setFen() must not retain stale search output: " + clearedHtml);
+
+        // Regression T55 (b): nps->kn/s, long tbHits, hashfull with halfmoves=0, PV1 kept in pvList, info string & illegal PV
+        EngineInfo metricInfo = new EngineInfo();
+        metricInfo.nrPvLines = 2;
+        metricInfo.setFen("position startpos");
+        assertEquals(0, metricInfo.halfmoves, "Startpos halfmoveClock must be 0");
+        metricInfo.update("info depth 16 seldepth 22 multipv 1 score cp 35 nps 1500000 hashfull 250 tbhits 5000000000 pv e2e4 e7e5 g1f3");
+        metricInfo.update("info depth 16 seldepth 22 multipv 2 score cp 20 nps 1500000 hashfull 250 pv d2d4 d7d5");
+        metricInfo.update("info depth 16 multipv 99 score cp 999 pv a2a4");
+        metricInfo.update("info depth 16 multipv 0 score cp 999 pv a2a4");
+        metricInfo.update("info string NNUE depth 99 score cp 999 nps 99999999 hashfull 999 pv h2h4");
+
+        assertEquals(1_500_000L, metricInfo.nps, "nps must parse as long");
+        assertEquals(5_000_000_000L, metricInfo.tbHits, "tbHits must parse as long beyond int max");
+        assertEquals(16, metricInfo.depth, "info string must not overwrite depth");
+        assertEquals(250, metricInfo.hashFull, "info string must not overwrite hashFull");
+        assertEquals(35, metricInfo.score.get(0), "info string must not overwrite score");
+        assertEquals(List.of("e2e4", "e7e5", "g1f3"), metricInfo.pvList,
+                "MultiPV #2 must not overwrite pvList from PV #1");
+        assertTrue(metricInfo.pvSan.get(0).contains("1. e4 e5 2. Nf3"),
+                "PV1 SAN preserved: " + metricInfo.pvSan.get(0));
+        assertTrue(metricInfo.pvSan.get(1).contains("1. d4 d5"),
+                "PV2 SAN rendered independently of pvList: " + metricInfo.pvSan.get(1));
+
+        String metricHtml = metricInfo.toHtml();
+        assertTrue(metricHtml.contains("<td>1500 kn/s</td>"),
+                "nps 1500000 must render as 1500 kn/s: " + metricHtml);
+        assertTrue(!metricHtml.contains("1500000 kn/s"),
+                "Raw nps must not be rendered as kn/s: " + metricHtml);
+        assertTrue(metricHtml.contains("<td>250</td>"),
+                "hashfull 250 must render even when halfmoves==0: " + metricHtml);
+        assertTrue(metricHtml.contains("<td>5000000000 tbhits</td>"),
+                "Long tbhits must render in HTML: " + metricHtml);
+
+        // Illegal move in PV breaks updateSan() cleanly without throwing
+        EngineInfo illegalPvInfo = new EngineInfo();
+        illegalPvInfo.setFen("position startpos");
+        illegalPvInfo.update("info depth 10 multipv 1 score cp 15 pv e2e4 e2e5 g1f3");
+        assertTrue(illegalPvInfo.pvSan.get(0).contains("1. e4")
+                        && !illegalPvInfo.pvSan.get(0).contains("Nf3"),
+                "updateSan() must break on illegal move e2e5: " + illegalPvInfo.pvSan.get(0));
+
+        illegalPvInfo.setFen("position startpos");
+        illegalPvInfo.update("info depth 10 multipv 1 score cp 15 pv e7e5 g1f3");
+        assertEquals("", illegalPvInfo.pvSan.get(0),
+                "PV starting with illegal move must produce empty SAN");
+
         // View_Eval score extraction
         Model_JFXChess model = new Model_JFXChess();
         View_Eval evalView = new View_Eval(model, 6.0f);
@@ -486,9 +575,186 @@ public final class TestGuiAndEngineRegressions {
         assertEquals(Model_JFXChess.MODE_ENTER_MOVES, repSess.getMode(), "3-fold switches to ENTER_MOVES");
         assertEquals(CONSTANTS.RES_DRAW, repGame.getResult(), "3-fold sets RES_DRAW");
 
+        // 4. Regression T55 (c): bestmove (none), 0000, blank, short, and malformed payloads must not throw
+        verifyBestmoveNoneGuards(model, ws, ctrl);
+
+        // 5. Regression T55 (d): mock UCI process verifies readyok barrier for setoption/position and stop discard
+        verifyUciBarrierAndDiscard();
+
         for (GameSession s : new ArrayList<>(ws.getSessions())) {
             s.close();
         }
+    }
+
+    // Verify Controller_Engine.handleBestMove() ignores (none), 0000, blank, and malformed bestmove payloads.
+    private static void verifyBestmoveNoneGuards(Model_JFXChess model, Workspace ws, Controller_Engine ctrl) {
+        Game g = new Game();
+        g.getRootNode().setBoard(new Board(FOOLS_MATE_FEN));
+        GameSession sess = ws.createSession(g);
+        model.setGameSession(sess);
+        sess.setMode(Model_JFXChess.MODE_PLAY_WHITE);
+        long zobrist = sess.getGame().getCurrentNode().getBoard().getZobrist();
+
+        String[] ignoredPayloads = {
+            "BESTMOVE|(none)|" + zobrist,
+            "BESTMOVE|(none)|0||true|0|" + zobrist,
+            "BESTMOVE|0000|" + zobrist,
+            "BESTMOVE|   |" + zobrist,
+            "BESTMOVE||" + zobrist,
+            "BESTMOVE|invalidmove|" + zobrist,
+            "BESTMOVE",
+            "BESTMOVE|(none)"
+        };
+
+        for (String payload : ignoredPayloads) {
+            sess.setBlockGui(true);
+            ctrl.handleBestMove(sess, payload);
+            assertTrue(!sess.getGame().getRootNode().hasChild(),
+                    "Ignored bestmove payload must not apply a move: " + payload);
+            if (payload.endsWith("|" + zobrist)) {
+                assertTrue(!sess.isBlockGui(),
+                        "Matching zobrist bestmove must unlock GUI even when move is ignored: " + payload);
+            }
+        }
+    }
+
+    // Verify EngineThread UCI readyok barrier for setoption/position, stop discard, PV#1 bestmove, and bestmove (none).
+    private static void verifyUciBarrierAndDiscard() {
+        Path tempDir = null;
+        Workspace ws = new Workspace();
+        try {
+            tempDir = Files.createTempDirectory("jfxchess_uci_barrier_");
+            Path logFile = tempDir.resolve("uci_commands.log");
+            Path script = createMockUciScript(tempDir, logFile);
+
+            Model_JFXChess model = new Model_JFXChess();
+            model.setWorkspace(ws);
+            model.extBook = new PolyglotExt();
+            Controller_Engine ctrl = new Controller_Engine(model);
+
+            Game g = new Game();
+            g.getRootNode().setBoard(new Board(true));
+            GameSession sess = ws.createSession(g);
+            model.setGameSession(sess);
+            sess.setMode(Model_JFXChess.MODE_ANALYSIS);
+
+            List<String> events = Collections.synchronizedList(new ArrayList<>());
+            sess.getEngineSession().addPropertyChangeListener(evt -> {
+                Object val = evt.getNewValue();
+                if (val instanceof String text && !text.isEmpty()) {
+                    events.add(text);
+                }
+            });
+
+            // 1. Start mock engine; setoption must wait for readyok #1.
+            ctrl.sendCommand(sess, "start " + script.toAbsolutePath());
+            ctrl.sendCommand(sess, "uci");
+            ctrl.sendCommand(sess, "isready");
+            ctrl.sendCommand(sess, "setoption name MultiPV value 2");
+            ctrl.sendCommand(sess, "position startpos");
+            ctrl.sendCommand(sess, "go infinite");
+
+            assertTrue(waitUntil(() -> hasEventMatching(events, "1. e4 e5", "1500 kn/s"), CHILD_BOOT_TIMEOUT_MS),
+                    "Initial search INFO with PV1 and 1500 kn/s was not received");
+
+            // 2. Switch position via Controller_Engine.sendNewPosition(): stop + isready barrier + discard trailing bestmove.
+            ctrl.sendNewPosition(sess, "position startpos moves e2e4");
+            ctrl.uciGoInfinite(sess);
+
+            assertTrue(waitUntil(() -> hasEventPrefix(events, "BESTMOVE|c7c5|"), CHILD_BOOT_TIMEOUT_MS),
+                    "Expected BESTMOVE|c7c5| for second position");
+
+            // 3. Checkmate position: bestmove (none) & malformed bestmove must not kill EngineThread.
+            Board mateBoard = new Board(FOOLS_MATE_FEN);
+            sess.setMode(Model_JFXChess.MODE_ENTER_MOVES);
+            sess.getGame().getRootNode().setBoard(mateBoard);
+            sess.getGame().goToRoot();
+            sess.setMode(Model_JFXChess.MODE_PLAY_WHITE);
+            sess.setBlockGui(true);
+            ctrl.sendNewPosition(sess, "position fen " + FOOLS_MATE_FEN);
+            ctrl.uciGoMoveTime(sess, 50);
+
+            assertTrue(waitUntil(() -> hasEventPrefix(events, "BESTMOVE|(none)|") && !sess.isBlockGui(),
+                            CHILD_BOOT_TIMEOUT_MS),
+                    "bestmove (none) must unlock GUI without killing EngineThread");
+            assertTrue(sess.getEngineSession().isEngineRunning(),
+                    "EngineThread/process must remain alive after bestmove (none)");
+
+            // 4. Clean shutdown and command-order assertions.
+            ctrl.stopEngine(sess);
+            assertTrue(waitUntil(() -> !sess.getEngineSession().isEngineRunning(), TERMINATE_TIMEOUT_MS),
+                    "Mock UCI engine did not stop cleanly on quit");
+
+            List<String> logLines = Files.readAllLines(logFile, StandardCharsets.UTF_8);
+            int idxReady1 = logLines.indexOf(MOCK_READYOK_PREFIX + "1");
+            int idxSetOpt = logLines.indexOf("setoption name MultiPV value 2");
+            assertTrue(idxReady1 >= 0 && idxSetOpt > idxReady1,
+                    "setoption must wait for readyok #1; log=" + logLines);
+
+            int idxStop = logLines.indexOf("stop");
+            int idxReady2 = logLines.indexOf(MOCK_READYOK_PREFIX + "2");
+            int idxPos2 = logLines.indexOf("position startpos moves e2e4");
+            assertTrue(idxStop >= 0 && idxReady2 > idxStop && idxPos2 > idxReady2,
+                    "position must wait for isready/readyok #2 after stop; log=" + logLines);
+
+            // Verify discarded post-stop info/bestmove and info string never leaked, and PV#1 won for BESTMOVE.
+            Board afterE4 = new Board(true);
+            afterE4.apply(new Move("e2e4"));
+            long expectedZobrist = afterE4.getZobrist();
+
+            String secondBestmove = null;
+            synchronized (events) {
+                for (String ev : events) {
+                    assertTrue(!ev.startsWith("BESTMOVE|a2a3"),
+                            "Premature bestmove with zobrist==0 must not be emitted: " + ev);
+                    assertTrue(!ev.startsWith("BESTMOVE|e2e4"),
+                            "Trailing bestmove e2e4 after stop must be discarded: " + ev);
+                    assertTrue(!ev.startsWith("BESTMOVE|d2d4"),
+                            "Trailing bestmove d2d4 before readyok must be discarded: " + ev);
+                    if (ev.startsWith("INFO ")) {
+                        assertTrue(!ev.contains("a4") && !ev.contains("h4"),
+                                "Post-stop stale info and info string must be discarded: " + ev);
+                    }
+                    if (ev.startsWith("BESTMOVE|c7c5|")) {
+                        secondBestmove = ev;
+                    }
+                }
+            }
+            assertTrue(secondBestmove != null, "Second position BESTMOVE missing");
+            String[] bmParts = secondBestmove.split("\\|");
+            assertEquals("c7c5 g1f3", bmParts[3], "BESTMOVE must carry PV #1, not MultiPV #2");
+            assertEquals(String.valueOf(expectedZobrist), bmParts[bmParts.length - 1],
+                    "BESTMOVE zobrist must match position after 1. e4");
+        } catch (AssertionError ae) {
+            throw ae;
+        } catch (Exception e) {
+            throw new AssertionError("verifyUciBarrierAndDiscard failed", e);
+        } finally {
+            ws.closeAllSessions();
+            deleteDirQuietly(tempDir);
+        }
+    }
+
+    private static boolean hasEventMatching(List<String> events, String tokenA, String tokenB) {
+        synchronized (events) {
+            for (String ev : events) {
+                if (ev.contains(tokenA) && ev.contains(tokenB)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasEventPrefix(List<String> events, String prefix) {
+        synchronized (events) {
+            for (String ev : events) {
+                if (ev.startsWith(prefix)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     public static void engineLifecycleTest() {
@@ -834,6 +1100,128 @@ public final class TestGuiAndEngineRegressions {
             }
         } catch (IOException ignored) {
         }
+    }
+
+    // Subprocess mock UCI engine logging command arrival order around readyok barriers and stop discards.
+    private static void runMockUciBarrier(String logFilePath) {
+        long deadline = System.currentTimeMillis() + DUMMY_SAFETY_MS;
+        int readyCount = 0;
+        String lastPosition = "";
+
+        try (BufferedReader in = new BufferedReader(
+                new InputStreamReader(System.in, StandardCharsets.UTF_8));
+             BufferedWriter log = Files.newBufferedWriter(Path.of(logFilePath), StandardCharsets.UTF_8)) {
+            String line;
+            while (System.currentTimeMillis() < deadline && (line = in.readLine()) != null) {
+                String cmd = line.trim();
+                if (cmd.isEmpty()) {
+                    continue;
+                }
+                appendLogLine(log, cmd);
+
+                if ("uci".equals(cmd)) {
+                    sleepQuietly(MOCK_UCI_DELAY_MS);
+                    System.out.println("id name MockUciBarrier");
+                    System.out.println("uciok");
+                    // Premature bestmove before any position command (zobrist == 0) must be ignored.
+                    System.out.println("bestmove a2a3");
+                    System.out.flush();
+                } else if ("isready".equals(cmd)) {
+                    readyCount++;
+                    sleepQuietly(MOCK_READY_DELAY_MS);
+                    if (readyCount == 2) {
+                        System.out.println("bestmove d2d4");
+                        System.out.flush();
+                        sleepQuietly(MOCK_UCI_DELAY_MS);
+                    }
+                    appendLogLine(log, MOCK_READYOK_PREFIX + readyCount);
+                    System.out.println("readyok");
+                    System.out.flush();
+                } else if ("stop".equals(cmd)) {
+                    System.out.println("info depth 13 multipv 1 score cp 88 pv a2a4 a7a5");
+                    System.out.println("bestmove e2e4 ponder e7e5");
+                    System.out.flush();
+                } else if (cmd.startsWith("position ")) {
+                    lastPosition = cmd;
+                } else if (cmd.startsWith("go ")) {
+                    emitMockSearchOutput(lastPosition);
+                } else if ("quit".equals(cmd)) {
+                    return;
+                }
+            }
+        } catch (IOException ignored) {
+        }
+    }
+
+    private static void emitMockSearchOutput(String lastPosition) {
+        if ("position startpos".equals(lastPosition)) {
+            System.out.println("info string fake depth 99 score cp 999 nps 9999999 pv h2h4");
+            System.out.println("info depth 12 multipv 1 score cp 45 nps 1500000 hashfull 250 pv e2e4 e7e5");
+            System.out.println("info depth 12 multipv 2 score cp 20 nps 1500000 hashfull 250 pv d2d4 d7d5");
+            System.out.flush();
+            return;
+        }
+        if ("position startpos moves e2e4".equals(lastPosition)) {
+            System.out.println("info depth 14 multipv 1 score cp 30 nps 2000000 pv c7c5 g1f3");
+            System.out.println("info depth 14 multipv 2 score cp 15 nps 2000000 pv e7e5 g1f3");
+            System.out.println("bestmove c7c5");
+            System.out.flush();
+            return;
+        }
+        if (lastPosition.startsWith("position fen ")) {
+            System.out.println("bestmove");
+            System.out.println("info depth 0 score mate 0");
+            System.out.println("bestmove (none)");
+            System.out.flush();
+        }
+    }
+
+    private static void appendLogLine(BufferedWriter log, String line) throws IOException {
+        log.write(line);
+        log.newLine();
+        log.flush();
+    }
+
+    private static void sleepQuietly(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static Path createMockUciScript(Path dir, Path logFile) throws IOException {
+        boolean isWindows = System.getProperty(OS_NAME_PROPERTY, "")
+                .toLowerCase(Locale.ROOT)
+                .contains("win");
+        String javaExe = resolveJavaExecutable();
+        String cp = System.getProperty("java.class.path");
+        String logArg = logFile.toAbsolutePath().toString();
+
+        if (isWindows) {
+            Path script = dir.resolve("dummy_" + DummyMode.MOCK_UCI_BARRIER.arg + ".cmd");
+            String escapedExe = javaExe.replace("%", "%%");
+            String escapedCp = cp.replace("%", "%%");
+            String escapedLog = logArg.replace("%", "%%");
+            String content = "@echo off\r\n"
+                    + "\"" + escapedExe + "\" -cp \"" + escapedCp + "\" "
+                    + TestGuiAndEngineRegressions.class.getName() + " "
+                    + ARG_DUMMY_ENGINE + " " + DummyMode.MOCK_UCI_BARRIER.arg + " \"" + escapedLog + "\"\r\n";
+            Files.writeString(script, content, StandardCharsets.UTF_8);
+            return script;
+        }
+
+        Path script = dir.resolve("dummy_" + DummyMode.MOCK_UCI_BARRIER.arg + ".sh");
+        String escapedExe = javaExe.replace("'", "'\\''");
+        String escapedCp = cp.replace("'", "'\\''");
+        String escapedLog = logArg.replace("'", "'\\''");
+        String content = "#!/bin/sh\n"
+                + "exec '" + escapedExe + "' -cp '" + escapedCp + "' "
+                + TestGuiAndEngineRegressions.class.getName() + " "
+                + ARG_DUMMY_ENGINE + " " + DummyMode.MOCK_UCI_BARRIER.arg + " '" + escapedLog + "'\n";
+        Files.writeString(script, content, StandardCharsets.UTF_8);
+        script.toFile().setExecutable(true);
+        return script;
     }
 
     private static Path createDummyScript(Path dir, DummyMode mode) throws IOException {

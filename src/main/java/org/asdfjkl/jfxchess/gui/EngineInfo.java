@@ -25,11 +25,28 @@ import java.text.DecimalFormat;
 import java.text.DecimalFormatSymbols;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public class EngineInfo {
+
+    private static final String POS_FEN_PREFIX = "position fen ";
+    private static final String POS_STARTPOS_PREFIX = "position startpos";
+    private static final String INFO_STRING_PREFIX = "info string";
+    private static final int MULTIPV_VAL_OFFSET = 8;
+    private static final int NPS_VAL_OFFSET = 4;
+    private static final int HASHFULL_VAL_OFFSET = 9;
+    private static final int TBHITS_VAL_OFFSET = 7;
+    private static final int SELDEPTH_VAL_OFFSET = 9;
+    private static final int DEPTH_VAL_OFFSET = 6;
+    private static final int SCORECP_VAL_OFFSET = 9;
+    private static final int MATE_VAL_OFFSET = 11;
+    private static final int CURRMOVE_VAL_OFFSET = 9;
+    private static final int PV_PREFIX_LEN = 2;
+    private static final int IDNAME_VAL_OFFSET = 8;
+    private static final long NPS_TO_KNPS_DIVISOR = 1000L;
 
     final Pattern SCORECP        = Pattern.compile("score\\scp\\s-{0,1}(\\d)+");
     final Pattern NPS            = Pattern.compile("nps\\s(\\d)+");
@@ -53,9 +70,9 @@ public class EngineInfo {
     int fullMoveNumber = 1;
     int halfmoves = 0;
     String currentMove = "";
-    int nps = 0;
+    long nps = 0L;
     int hashFull = -1;
-    int tbHits = -1;
+    long tbHits = -1L;
     int selDepth = -1;
     int depth = -1;
     boolean flipEval = false;
@@ -104,9 +121,9 @@ public class EngineInfo {
         fullMoveNumber = 1;
         halfmoves = 0;
         currentMove = "";
-        nps = 0;
+        nps = 0L;
         hashFull = -1;
-        tbHits = -1;
+        tbHits = -1L;
         selDepth = -1;
         depth = -1;
         flipEval = false;
@@ -121,6 +138,7 @@ public class EngineInfo {
         turn = CONSTANTS.WHITE;
 
         fen = "";
+        zobrist = 0L;
         bestmove = "";
 
         for(int i=0;i<Model_JFXChess.MAX_PV;i++ ) {
@@ -132,122 +150,179 @@ public class EngineInfo {
         }
     }
 
+    // Clear stale per-position search state when switching to a new position.
+    private void resetSearchState() {
+        depth = 0;
+        selDepth = 0;
+        currentMove = "";
+        bestmove = "";
+        pvList.clear();
+        for (int i = 0; i < Model_JFXChess.MAX_PV; i++) {
+            pvUci.set(i, "");
+            pvSan.set(i, "");
+            score.set(i, 0);
+            mate.set(i, 0);
+            seesMate.set(i, false);
+        }
+    }
+
+    private void applyBoardState(Board board) {
+        this.turn = board.turn;
+        this.fen = board.fen();
+        this.halfmoves = board.halfmoveClock;
+        this.fullMoveNumber = board.fullmoveNumber;
+        this.zobrist = board.getZobrist();
+        resetSearchState();
+    }
+
     public void setFen(String uciSetPosition) {
-        if(uciSetPosition.startsWith("position fen")) {
+        if (uciSetPosition == null) {
+            return;
+        }
+        if (uciSetPosition.startsWith(POS_FEN_PREFIX)) {
             String[] s_fen_moves = uciSetPosition.split("moves");
-            if(s_fen_moves.length > 0) {
-                String strFen = s_fen_moves[0].substring(13).trim();
-                Board board = new Board();
+            if (s_fen_moves.length > 0 && s_fen_moves[0].length() >= POS_FEN_PREFIX.length()) {
+                String strFen = s_fen_moves[0].substring(POS_FEN_PREFIX.length()).trim();
+                Board board;
                 try {
                     board = new Board(strFen);
-                } catch(IllegalArgumentException e) {
+                } catch (IllegalArgumentException e) {
                     return;
                 }
                 if (s_fen_moves.length > 1) {
                     String[] uciMoves = s_fen_moves[1].split(" ");
-                    for(String uciMove : uciMoves) {
+                    for (String uciMove : uciMoves) {
                         String uci = uciMove.trim();
                         try {
                             Move m = new Move(uci);
                             board.apply(m);
-                        } catch(IllegalArgumentException e) {
+                        } catch (IllegalArgumentException e) {
                             continue;
                         }
                     }
                 }
-                this.turn = board.turn;
-                this.fen = board.fen();
-                this.halfmoves = board.halfmoveClock;
-                this.fullMoveNumber = board.fullmoveNumber;
-                this.zobrist = board.getZobrist();
+                applyBoardState(board);
             }
+            return;
         }
-        if(uciSetPosition.startsWith("position startpos")) {
+        if (uciSetPosition.startsWith(POS_STARTPOS_PREFIX)) {
             Board board = new Board(true);
-            if(uciSetPosition.contains("moves")) {
+            if (uciSetPosition.contains("moves")) {
                 String[] spl = uciSetPosition.split("moves");
                 if (spl.length > 1) {
                     String[] uciMoves = spl[1].split(" ");
-                    for(String uciMove : uciMoves) {
+                    for (String uciMove : uciMoves) {
                         String uci = uciMove.trim();
                         try {
                             Move m = new Move(uci);
                             board.apply(m);
-                        } catch(IllegalArgumentException e) {
+                        } catch (IllegalArgumentException e) {
                             continue;
                         }
-
                     }
                 }
             }
-            this.turn = board.turn;
-            this.fen = board.fen();
-            this.halfmoves = board.halfmoveClock;
-            this.fullMoveNumber = board.fullmoveNumber;
-            this.zobrist = board.getZobrist();
+            applyBoardState(board);
         }
     }
 
     private int getInt(Pattern p, String line, int numberIndex, int previousVal) {
         Matcher m = p.matcher(line);
-        if(m.find()) {
+        if (m.find()) {
             String s = m.group();
-            return Integer.parseInt(s.substring(numberIndex));
+            try {
+                return Integer.parseInt(s.substring(numberIndex));
+            } catch (NumberFormatException ignored) {
+                return previousVal;
+            }
+        }
+        return previousVal;
+    }
+
+    private long getLong(Pattern p, String line, int numberIndex, long previousVal) {
+        Matcher m = p.matcher(line);
+        if (m.find()) {
+            String s = m.group();
+            try {
+                return Long.parseLong(s.substring(numberIndex));
+            } catch (NumberFormatException ignored) {
+                return previousVal;
+            }
         }
         return previousVal;
     }
 
     public void update(String engineFeedback) {
+        if (engineFeedback == null || engineFeedback.isEmpty()) {
+            return;
+        }
 
-        int multiPv = 0;
         String[] lines = engineFeedback.split("\n");
 
-        for(int i=0;i<lines.length;i++) {
+        for (int i = 0; i < lines.length; i++) {
 
             String line = lines[i];
-
-            Matcher matchPVIdx = MULTIPV.matcher(line);
-            if(matchPVIdx.find()) {
-                String sMultiPV = matchPVIdx.group();
-                multiPv = Integer.parseInt(sMultiPV.substring(8)) - 1;
+            String trimmed = line.trim();
+            if (trimmed.isEmpty() || trimmed.startsWith(INFO_STRING_PREFIX)) {
+                continue;
             }
 
-            nps = getInt(NPS, line, 4, nps);
-            hashFull = getInt(HASHFULL, line, 9, hashFull);
-            tbHits = getInt(TBHITS, line, 7, tbHits);
-            selDepth = getInt(SELDEPTH, line, 9, selDepth);
-            depth = getInt(DEPTH, line, 6, depth);
+            int multiPv = 0;
+            Matcher matchPVIdx = MULTIPV.matcher(line);
+            if (matchPVIdx.find()) {
+                String sMultiPV = matchPVIdx.group();
+                try {
+                    multiPv = Integer.parseInt(sMultiPV.substring(MULTIPV_VAL_OFFSET)) - 1;
+                } catch (NumberFormatException ignored) {
+                    continue;
+                }
+                if (multiPv < 0 || multiPv >= Model_JFXChess.MAX_PV) {
+                    continue;
+                }
+            }
+
+            nps = getLong(NPS, line, NPS_VAL_OFFSET, nps);
+            hashFull = getInt(HASHFULL, line, HASHFULL_VAL_OFFSET, hashFull);
+            tbHits = getLong(TBHITS, line, TBHITS_VAL_OFFSET, tbHits);
+            selDepth = getInt(SELDEPTH, line, SELDEPTH_VAL_OFFSET, selDepth);
+            depth = getInt(DEPTH, line, DEPTH_VAL_OFFSET, depth);
 
             // update score value. need to be careful about
             // - vs +, since engine reports always positive values
             Matcher matchScoreCP = SCORECP.matcher(line);
             if (matchScoreCP.find()) {
                 String sScore = matchScoreCP.group();
-                Integer dScore = Integer.parseInt(sScore.substring(9));
-                if(this.turn == CONSTANTS.BLACK) {
-                    score.set(multiPv, -dScore);
-                } else {
-                    score.set(multiPv, dScore);
+                try {
+                    int dScore = Integer.parseInt(sScore.substring(SCORECP_VAL_OFFSET));
+                    if (this.turn == CONSTANTS.BLACK) {
+                        score.set(multiPv, -dScore);
+                    } else {
+                        score.set(multiPv, dScore);
+                    }
+                    seesMate.set(multiPv, false);
+                } catch (NumberFormatException ignored) {
                 }
-                seesMate.set(multiPv, false);
             }
 
             Matcher matchMate = MATE.matcher(line);
-            if(matchMate.find()) {
+            if (matchMate.find()) {
                 String sMate = matchMate.group();
-                mate.set(multiPv, Integer.parseInt(sMate.substring(11)));
-                seesMate.set(multiPv, true);
+                try {
+                    mate.set(multiPv, Integer.parseInt(sMate.substring(MATE_VAL_OFFSET)));
+                    seesMate.set(multiPv, true);
+                } catch (NumberFormatException ignored) {
+                }
             }
 
             Matcher matchCurrMove = CURRMOVE.matcher(line);
-            if(matchCurrMove.find()) {
+            if (matchCurrMove.find()) {
                 String sCurrMove = matchCurrMove.group();
-                currentMove = sCurrMove.substring(9);
+                currentMove = sCurrMove.substring(CURRMOVE_VAL_OFFSET);
             }
 
             Matcher matchPV = PV.matcher(line);
-            if(matchPV.find()) {
-                String sMoves = matchPV.group().substring(3);
+            if (matchPV.find()) {
+                String sMoves = matchPV.group().substring(PV_PREFIX_LEN).trim();
                 // some engines (i.e. Stockfish 12) provide a deep line like
                 // pv e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6 b1c3 f8c5 f3e5 c6e5 d2d4 c5b4 d4e5 f6e4 d1d4 e4c3 b2c3 b4e7 e1g1 e8g8 a4b3
                 // and then afterwards
@@ -256,48 +331,58 @@ public class EngineInfo {
                 // Which is not helpful to the user. we should check if the information given in this update
                 // is just a subset of a previous line. If so, ignore this information w.r.t. to pv
                 // i.e. only update if there is really no information
-                if(!pvUci.get(multiPv).startsWith(sMoves)) {
+                if (!pvUci.get(multiPv).startsWith(sMoves)) {
                     pvUci.set(multiPv, sMoves);
-                    pvList = new ArrayList<>(Arrays.asList(sMoves.split(" +")));
-                    updateSan(multiPv);
+                    ArrayList<String> moves = new ArrayList<>(Arrays.asList(sMoves.split("\\s+")));
+                    if (multiPv == 0) {
+                        pvList = moves;
+                    }
+                    updateSan(multiPv, moves);
                 }
             }
 
             Matcher matchId = IDNAME.matcher(line);
-            if(matchId.find()) {
-                id = matchId.group().substring(8).split("\n")[0];
+            if (matchId.find()) {
+                id = matchId.group().substring(IDNAME_VAL_OFFSET).split("\n")[0];
             }
         }
     }
 
-    private void updateSan(int multiPvIndex) {
-
-        if (pvList.size() > 0 && !fen.isEmpty()) {
-            pvSan.set(multiPvIndex, "");
-            Board b = new Board(fen);
-            boolean whiteMoves = true;
-            int moveNo = fullMoveNumber;
-            if (turn == CONSTANTS.BLACK) {
-                whiteMoves = false;
-                pvSan.set(multiPvIndex, pvSan.get(multiPvIndex) + moveNo + ". ...");
-            }
-            for (String moveUci : pvList) {
-                try {
-                    Move mi = new Move(moveUci);
-                    String san = b.san(mi);
-                    if (whiteMoves) {
-                        pvSan.set(multiPvIndex, pvSan.get(multiPvIndex) + " " + moveNo + ". " + san);
-                    } else {
-                        pvSan.set(multiPvIndex, pvSan.get(multiPvIndex) + " " + san);
-                        moveNo++;
-                    }
-                    whiteMoves = !whiteMoves;
-                    b.apply(mi);
-                } catch(IllegalArgumentException e) {
-                    continue;
-                }
-            }
+    private void updateSan(int multiPvIndex, List<String> moves) {
+        if (moves.isEmpty() || fen.isEmpty()) {
+            return;
         }
+        StringBuilder sb = new StringBuilder();
+        Board b = new Board(fen);
+        boolean whiteMoves = true;
+        int moveNo = fullMoveNumber;
+        if (turn == CONSTANTS.BLACK) {
+            whiteMoves = false;
+            sb.append(moveNo).append(". ...");
+        }
+        boolean addedMove = false;
+        for (String moveUci : moves) {
+            Move mi;
+            try {
+                mi = new Move(moveUci);
+            } catch (IllegalArgumentException e) {
+                break;
+            }
+            if (!b.isLegal(mi)) {
+                break;
+            }
+            String san = b.san(mi);
+            if (whiteMoves) {
+                sb.append(" ").append(moveNo).append(". ").append(san);
+            } else {
+                sb.append(" ").append(san);
+                moveNo++;
+            }
+            whiteMoves = !whiteMoves;
+            addedMove = true;
+            b.apply(mi);
+        }
+        pvSan.set(multiPvIndex, addedMove ? sb.toString() : "");
     }
 
     public String toHtml() {
@@ -321,12 +406,12 @@ public class EngineInfo {
         } else {
             s.append("<td></td>");
         }
-        if(nps > 0) {
-            s.append("<td>").append(nps).append(" kn/s</td>");
+        if (nps > 0) {
+            s.append("<td>").append(nps / NPS_TO_KNPS_DIVISOR).append(" kn/s</td>");
         } else {
             s.append("<td></td>");
         }
-        if(halfmoves > 0) {
+        if (hashFull >= 0) {
             s.append("<td>").append(hashFull).append("</td>");
         } else {
             s.append("<td></td>");
