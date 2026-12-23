@@ -1,5 +1,5 @@
 /* JFXChess - A Chess Graphical User Interface
- * Copyright (C) 2026 Dominik Klein
+ * Copyright (C) 2020-2026 Dominik Klein
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -270,7 +270,6 @@ public class View_GameTab extends JPanel implements PropertyChangeListener {
 
         engineOutput = new View_EngineOutput(model, gameSession);
         model.addListener(engineOutput);
-        gameSession.addPropertyChangeListener(engineOutput);
 
         JPanel bottomPanel = new JPanel(new BorderLayout());
         bottomPanel.add(bottomControlBar, BorderLayout.NORTH);
@@ -482,6 +481,31 @@ public class View_GameTab extends JPanel implements PropertyChangeListener {
         }
         if (viewBook != null) {
             viewBook.refresh();
+        }
+    }
+
+    // Detach tab and child-view listeners from model and session on tab close.
+    void dispose() {
+        if (model != null) {
+            model.removeListener(this);
+        }
+        if (gameSession != null) {
+            gameSession.removePropertyChangeListener(this);
+        }
+        if (chessboard != null) {
+            chessboard.dispose();
+        }
+        if (viewMoves != null) {
+            viewMoves.dispose();
+        }
+        if (viewBook != null) {
+            viewBook.dispose();
+        }
+        if (viewEval != null) {
+            viewEval.dispose();
+        }
+        if (engineOutput != null) {
+            engineOutput.dispose();
         }
     }
 

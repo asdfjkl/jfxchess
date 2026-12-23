@@ -222,6 +222,10 @@ private boolean shortcutsEnabled = true;
         pcs.addPropertyChangeListener(l);
     }
 
+    public void removeListener(PropertyChangeListener l) {
+        pcs.removePropertyChangeListener(l);
+    }
+
     public void setBook(File bookPath) {
         if (bookPath != null && bookPath.exists()) {
             extBook.loadBook(bookPath);

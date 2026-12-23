@@ -766,10 +766,11 @@ public class View_MainFrame extends JFrame
             return;
         }
         session.removePropertyChangeListener(sessionListener);
+        tabView.dispose();
         tabContentPanel.remove(tabView);
         browserTabBar.removeTab(session);
         GameSession activeSession = workspace.getActiveSession();
-        if (activeSession != null) {
+        if (activeSession != null && activeSession != session) {
             activateSession(activeSession);
         }
     }

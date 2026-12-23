@@ -120,6 +120,16 @@ public class View_EngineOutput extends JEditorPane implements PropertyChangeList
         }
     }
 
+    // Detach model and session listeners when the owning tab closes.
+    void dispose() {
+        if (model != null) {
+            model.removeListener(this);
+        }
+        if (gameSession != null) {
+            gameSession.removePropertyChangeListener(this);
+        }
+    }
+
     @Override
     public void propertyChange(PropertyChangeEvent evt) {
         String prop = evt.getPropertyName();
