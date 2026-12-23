@@ -31,6 +31,7 @@ import org.asdfjkl.jfxchess.lib.Move;
 import org.asdfjkl.jfxchess.lib.PgnReader;
 import org.asdfjkl.jfxchess.lib.PolyglotExt;
 import org.asdfjkl.jfxchess.lib.Scid5ChessDatabase;
+import org.asdfjkl.jfxchess.lib.SimpleJson;
 
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
@@ -55,29 +56,29 @@ import java.awt.event.MouseEvent;
 import java.awt.geom.Rectangle2D;
 import java.io.IOException;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
-import java.util.UUID;
-import java.util.prefs.Preferences;
 
 /**
  * Fast Tier 1 automated regression tests for UCI options/engines/bots,
  * EngineInfo, Controller_Engine analysis & game-over handling, View_Moves
- * annotations, DialogSetupPosition, isolated Preferences persistence,
+ * annotations, DialogSetupPosition, isolated AppConfigStore persistence,
  * View_Eval parsing, and bundled classpath resource integrity.
  */
 public final class TestGuiAndEngineRegressions {
 
-    private static final String PREFS_NODE_PROPERTY = "jfxchess.prefs.node";
     private static final String OS_NAME_PROPERTY = "os.name";
     private static final String MAC_OS_NAME = "Mac OS X";
     private static final String UNKNOWN_OS_NAME = "FreeBSD";
     private static final String DEFAULT_FONT_KEY = "defaultFont";
     private static final long MAX_MISSING_ENGINE_MS = 400L;
+    private static final int LARGE_SESSION_MIN_BYTES = 20_480;
+    private static final int MANY_EXTERNAL_ENGINE_COUNT = 12;
 
     private TestGuiAndEngineRegressions() {
     }
@@ -598,15 +599,15 @@ public final class TestGuiAndEngineRegressions {
     }
 
     public static void preferencesPersistenceAndUpgradeTest() {
-        System.out.println("TEST: Isolated Preferences round-trip, version mismatch fallback, and corrupt-pref recovery");
+        System.out.println("TEST: Isolated AppConfigStore round-trip, large PGN, 12+ engines, schema gate, and corrupt recovery");
 
-        String prevProp = System.getProperty(PREFS_NODE_PROPERTY);
-        String testNode = "/org/asdfjkl/jfxchess_test/prefs_" + UUID.randomUUID();
-        System.setProperty(PREFS_NODE_PROPERTY, testNode);
+        String prevConfigDir = System.getProperty(AppConfigStore.CONFIG_DIR_PROPERTY);
         Path tempDir = null;
 
         try {
-            tempDir = Files.createTempDirectory("jfxchess_prefs_test_");
+            tempDir = Files.createTempDirectory("jfxchess_config_test_");
+            Path configDir = tempDir.resolve("config");
+            System.setProperty(AppConfigStore.CONFIG_DIR_PROPERTY, configDir.toString());
 
             // Create temp opening book and temp SCID5 database
             Path tempBook = tempDir.resolve("custom_book.bin");
@@ -635,7 +636,7 @@ public final class TestGuiAndEngineRegressions {
             savedModel.setDbSidebarWidth(480);
             savedModel.setBook(tempBook.toFile());
 
-            // Add external engine with combo + spin + string options
+            // Add external engine with combo option
             Engine ext = new Engine();
             ext.setName("ExtTestEngine");
             ext.setPath("/opt/ext_engine");
@@ -656,8 +657,16 @@ public final class TestGuiAndEngineRegressions {
             savedModel.setGameAnalysisThreshold(0.75);
 
             savedModel.save();
+            assertTrue(savedModel.getActiveDatabase() != null && savedModel.getActiveDatabase().isOpen(),
+                    "save() must not close activeDatabase");
+            savedModel.closeActiveDatabase();
 
-            // 2. Restore and verify complete round-trip
+            Path configPath = configDir.resolve(AppConfigStore.CONFIG_FILENAME);
+            Path sessionsPath = configDir.resolve(AppConfigStore.SESSIONS_FILENAME);
+            assertTrue(Files.isRegularFile(configPath), "config.json must be written");
+            assertTrue(Files.isRegularFile(sessionsPath), "sessions.pgn must be written");
+
+            // 2. Restore and verify complete round-trip + DialogGameAnalysis pre-population (d)
             Model_JFXChess restored = new Model_JFXChess();
             Workspace restoredWs = new Workspace();
             restored.setWorkspace(restoredWs);
@@ -692,79 +701,392 @@ public final class TestGuiAndEngineRegressions {
                         "SCID5 DB restored");
                 assertTrue(restoredWs.getSessions().get(1).getPgnSourceReference() != null,
                         "Restored session linked to DB");
+
+                // (d) DialogGameAnalysis pre-populated with restored secs and threshold
+                verifyAnalysisDialogInit(restored);
             } finally {
                 if (restored.getActiveDatabase() != null) {
                     restored.getActiveDatabase().close();
                 }
             }
 
-            // 3. Upgrade / version mismatch fallback (must not throw or apply stale prefs)
-            Preferences rawPrefs = Preferences.userRoot().node(testNode);
-            rawPrefs.putInt("modelVersion", AppVersion.PREFS_VERSION - 1);
+            // 3. D1-gate [a1]: settings survive minor/patch prefsVersion bumps when schemaVersion == 1,
+            //    while schemaVersion mismatch falls back to safe defaults.
+            String savedJson = Files.readString(configPath, StandardCharsets.UTF_8);
+            String bumpedPrefsJson = savedJson.replace(
+                    "\"prefsVersion\": " + AppVersion.PREFS_VERSION,
+                    "\"prefsVersion\": " + (AppVersion.PREFS_VERSION - 1));
+            Files.writeString(configPath, bumpedPrefsJson, StandardCharsets.UTF_8);
+            Model_JFXChess minorUpgrade = new Model_JFXChess();
+            minorUpgrade.setWorkspace(new Workspace());
+            minorUpgrade.restorePreferencesAndSessions();
+            assertEquals(Model_JFXChess.THEME_FLATLAF_DARK, minorUpgrade.getLookAndFeel(),
+                    "schemaVersion==1 must preserve settings across minor/patch prefsVersion changes");
+
+            String wrongSchemaJson = savedJson.replace(
+                    "\"schemaVersion\": " + AppConfigStore.SCHEMA_VERSION,
+                    "\"schemaVersion\": " + (AppConfigStore.SCHEMA_VERSION + 1));
+            Files.writeString(configPath, wrongSchemaJson, StandardCharsets.UTF_8);
             Model_JFXChess mismatched = new Model_JFXChess();
             mismatched.setWorkspace(new Workspace());
             mismatched.restorePreferencesAndSessions();
             assertEquals(Model_JFXChess.THEME_FLATLAF_INTELLIJ, mismatched.getLookAndFeel(),
-                    "Version mismatch must keep safe default theme");
-            assertEquals(1, mismatched.engines.size(), "Version mismatch must not load stale engines");
+                    "Schema version mismatch must keep safe default theme");
+            assertEquals(1, mismatched.engines.size(), "Schema version mismatch must not load stale engines");
 
-            // 4. Corrupted / out-of-range preference recovery
-            rawPrefs.putInt("modelVersion", AppVersion.PREFS_VERSION);
-            rawPrefs.putInt("ACTIVE_ENGINE_IDX", 99);
-            rawPrefs.putDouble("DIVIDER_HORIZONTAL_RATIO", -10.0);
-            rawPrefs.putDouble("DIVIDER_VERTICAL_RATIO", 50.0);
-            rawPrefs.put("EXT_BOOK_PATH_FILE", tempDir.resolve("deleted_book.bin").toString());
-            rawPrefs.put("lastOpenDir", tempDir.resolve("missing_dir").toString());
-            rawPrefs.put("LAST_DATABASE_PATH", tempDir.resolve("missing_db.si5").toString());
+            // 4. (a) 20 KB+ heavily annotated game round-trip in sessions.pgn
+            verifyLargeSessionRoundTrip(configDir);
 
-            Model_JFXChess recovered = new Model_JFXChess();
-            recovered.setWorkspace(new Workspace());
-            recovered.restore();
-            assertEquals(CONSTANTS.INTERNAL_ENGINE_NAME, recovered.activeEngine.getName(),
-                    "Out-of-range ACTIVE_ENGINE_IDX falls back to internal engine");
-            assertTrue(recovered.getHorizontalDividerRatio() >= ScreenGeometry.MIN_DIVIDER_RATIO,
-                    "Negative horizontal divider ratio clamped");
-            assertTrue(recovered.getVerticalDividerRatio() <= ScreenGeometry.MAX_DIVIDER_RATIO,
-                    "Excessive vertical divider ratio clamped");
-            assertTrue(recovered.getLastOpenedDirPath() == null, "Missing lastOpenDir ignored");
-            assertTrue(recovered.getActiveDatabase() == null, "Missing DB handled cleanly");
+            // 5. (b) 12 external engines + '|' in path + empty string option
+            verifyManyEnginesRoundTrip(configDir);
 
-            // 5. Regression C05: restorePreferencesAndSessions tolerates null/blank book paths
-            rawPrefs.remove("EXT_BOOK_PATH_FILE");
-            Model_JFXChess nullJarRestore = new Model_JFXChess() {
-                @Override
-                public Path getJarPath() {
-                    return null;
-                }
-            };
-            nullJarRestore.setWorkspace(new Workspace());
-            nullJarRestore.restorePreferencesAndSessions();
-            assertEquals("", nullJarRestore.getExtBookPath(), "Null jarPath book path stays empty after restore");
+            // 6. (c) negative/out-of-range activeIndex + corrupt config.json + truncated sessions.pgn
+            verifyCorruptConfigRecovery(tempDir, configDir);
 
-            Model_JFXChess nullBookRestore = new Model_JFXChess() {
-                @Override
-                public String getExtBookPath() {
-                    return null;
-                }
-            };
-            nullBookRestore.setWorkspace(new Workspace());
-            nullBookRestore.restorePreferencesAndSessions();
-            rawPrefs.put("EXT_BOOK_PATH_FILE", "   ");
-            nullBookRestore.restorePreferencesAndSessions();
-        } catch (IOException e) {
+            // 7. OS config dir resolution, 0-session sessions.pgn deletion, and missing sessions.pgn fallback
+            verifyConfigDirAndEmptyTabs(configDir);
+
+            // 8. Regression C05: restorePreferencesAndSessions tolerates null/blank book paths
+            verifyNullBookPathRestore(configDir);
+        } catch (Exception e) {
             throw new AssertionError("preferencesPersistenceAndUpgradeTest failed", e);
         } finally {
-            try {
-                Preferences.userRoot().node(testNode).removeNode();
-            } catch (Exception ignored) {
-            }
-            if (prevProp == null) {
-                System.clearProperty(PREFS_NODE_PROPERTY);
+            if (prevConfigDir == null) {
+                System.clearProperty(AppConfigStore.CONFIG_DIR_PROPERTY);
             } else {
-                System.setProperty(PREFS_NODE_PROPERTY, prevProp);
+                System.setProperty(AppConfigStore.CONFIG_DIR_PROPERTY, prevConfigDir);
             }
             deleteDirQuietly(tempDir);
         }
+    }
+
+    // (d) Verify DialogGameAnalysis initializes spinners from restored model defaults and clamps extremes.
+    private static void verifyAnalysisDialogInit(Model_JFXChess restored) throws Exception {
+        if (GraphicsEnvironment.isHeadless()) {
+            return;
+        }
+        SwingUtilities.invokeAndWait(() -> {
+            DialogGameAnalysis dlg = new DialogGameAnalysis(
+                    null,
+                    restored.getGameAnalysisThinkTimeSecs(),
+                    restored.getGameAnalysisThreshold());
+            try {
+                assertEquals(7, dlg.getSecondsPerMove(),
+                        "DialogGameAnalysis must pre-populate restored think time");
+                assertTrue(Math.abs(dlg.getThreshold() - 0.75) < 0.001,
+                        "DialogGameAnalysis must pre-populate restored threshold");
+            } finally {
+                dlg.dispose();
+            }
+
+            DialogGameAnalysis clampedDlg = new DialogGameAnalysis(null, 0, 99.0);
+            try {
+                assertEquals(1, clampedDlg.getSecondsPerMove(),
+                        "DialogGameAnalysis must clamp low seconds to minimum");
+                assertTrue(Math.abs(clampedDlg.getThreshold() - 10.0) < 0.001,
+                        "DialogGameAnalysis must clamp high threshold to maximum");
+            } finally {
+                clampedDlg.dispose();
+            }
+        });
+    }
+
+    // (a) Verify a >20 KB heavily annotated game round-trips cleanly via sessions.pgn.
+    private static void verifyLargeSessionRoundTrip(Path configDir) throws IOException {
+        StringBuilder commentBuilder = new StringBuilder(24_000);
+        String chunk = "Deep positional commentary with UTF-8 Müller and tactical plan e4-e5. ";
+        while (commentBuilder.length() < 22_000) {
+            commentBuilder.append(chunk);
+        }
+        String longComment = commentBuilder.toString().trim();
+
+        Game bigGame = new PgnReader().readGame(
+                "[Event \"Big Annotation Test\"]\n[White \"Kasparov\"]\n[Black \"Karpov\"]\n[Result \"1-0\"]\n\n"
+                        + "1. e4 e5 (1... c5 2. Nf3 d6) 2. Nf3 Nc6 3. Bb5 a6 1-0\n");
+        bigGame.goToLeaf();
+        bigGame.getCurrentNode().setComment(longComment);
+        bigGame.getCurrentNode().addNag(CONSTANTS.NAG_GOOD_MOVE);
+
+        Model_JFXChess model = new Model_JFXChess();
+        Workspace ws = new Workspace();
+        model.setWorkspace(ws);
+        GameSession sess = ws.createSession(bigGame);
+        ws.setActiveSession(sess);
+        model.setGameSession(sess);
+        model.save();
+
+        Path sessionsPath = configDir.resolve(AppConfigStore.SESSIONS_FILENAME);
+        long bytes = Files.size(sessionsPath);
+        assertTrue(bytes > LARGE_SESSION_MIN_BYTES,
+                "sessions.pgn must exceed 20 KB, got " + bytes + " bytes");
+
+        Model_JFXChess restored = new Model_JFXChess();
+        Workspace restoredWs = new Workspace();
+        restored.setWorkspace(restoredWs);
+        restored.restorePreferencesAndSessions();
+
+        assertEquals(1, restoredWs.getSessions().size(), "Large session must restore");
+        Game restoredGame = restoredWs.getActiveSession().getGame();
+        assertEquals("Kasparov", restoredGame.getHeader("White"), "Large game header preserved");
+        assertEquals(2, restoredGame.getRootNode().getVariation(0).getVariations().size(),
+                "Sideline variation preserved in large game");
+        restoredGame.goToLeaf();
+        assertEquals(longComment, restoredGame.getCurrentNode().getComment(),
+                "20 KB+ comment must round-trip verbatim");
+        assertTrue(restoredGame.getCurrentNode().getNags().contains(CONSTANTS.NAG_GOOD_MOVE),
+                "NAG preserved on large game leaf");
+    }
+
+    // (b) Verify 12 external engines, '|' in paths/values, and empty string option round-trip.
+    private static void verifyManyEnginesRoundTrip(Path configDir) {
+        Model_JFXChess model = new Model_JFXChess();
+        Workspace ws = new Workspace();
+        model.setWorkspace(ws);
+
+        for (int i = 1; i <= MANY_EXTERNAL_ENGINE_COUNT; i++) {
+            Engine eng = new Engine();
+            eng.setName("ExtEngine_" + i);
+            eng.setPath("C:\\Engines\\Fast|Fish\\eng_" + i + ".exe");
+
+            EngineOption spin = new EngineOption();
+            spin.parseUciOptionString("option name Hash type spin default 16 min 1 max 4096");
+            spin.spinValue = 16 * i;
+            eng.addEngineOption(spin);
+
+            if (i == MANY_EXTERNAL_ENGINE_COUNT) {
+                EngineOption check = new EngineOption();
+                check.parseUciOptionString("option name Ponder type check default false");
+                check.checkStatusValue = true;
+                eng.addEngineOption(check);
+
+                EngineOption emptyStr = new EngineOption();
+                emptyStr.parseUciOptionString("option name SyzygyPath type string default <empty>");
+                emptyStr.stringValue = "";
+                eng.addEngineOption(emptyStr);
+
+                EngineOption pipeStr = new EngineOption();
+                pipeStr.parseUciOptionString("option name EvalFile type string default nn.nnue");
+                pipeStr.stringValue = "C:\\nets\\a|b\\net.nnue";
+                eng.addEngineOption(pipeStr);
+            }
+
+            model.engines.add(eng);
+        }
+
+        // Select the 12th external engine (index 12, beyond old MAX_N_ENGINES = 10 limit)
+        model.activeEngine = model.engines.get(MANY_EXTERNAL_ENGINE_COUNT);
+        model.save();
+
+        Model_JFXChess restored = new Model_JFXChess();
+        restored.setWorkspace(new Workspace());
+        restored.restorePreferencesAndSessions();
+
+        assertEquals(MANY_EXTERNAL_ENGINE_COUNT + 1, restored.engines.size(),
+                "Internal + all 12 external engines must be restored");
+        assertEquals("ExtEngine_12", restored.activeEngine.getName(),
+                "12th external engine activeIndex must restore");
+        assertEquals("C:\\Engines\\Fast|Fish\\eng_12.exe", restored.activeEngine.getPath(),
+                "Path containing '|' and '\\' must round-trip cleanly");
+        assertEquals(4, restored.activeEngine.options.size(), "All 4 options on 12th engine restored");
+        assertEquals(192, restored.activeEngine.options.get(0).spinValue, "Spin option value restored");
+        assertTrue(restored.activeEngine.options.get(1).checkStatusValue, "Check option value restored");
+        assertEquals("SyzygyPath", restored.activeEngine.options.get(2).name, "Empty string option name restored");
+        assertEquals("", restored.activeEngine.options.get(2).stringValue,
+                "Empty string option value must remain empty string");
+        assertEquals("C:\\nets\\a|b\\net.nnue", restored.activeEngine.options.get(3).stringValue,
+                "String option containing '|' must round-trip cleanly");
+    }
+
+    // (c) Verify negative/OOB indices, corrupt config.json, truncated sessions.pgn, and lazy dir.
+    private static void verifyCorruptConfigRecovery(Path tempDir, Path configDir) throws IOException {
+        Path configPath = configDir.resolve(AppConfigStore.CONFIG_FILENAME);
+        Path sessionsPath = configDir.resolve(AppConfigStore.SESSIONS_FILENAME);
+
+        // (c1) Negative activeIndex + out-of-range dividers + missing book/dir/db
+        String negativeIdxJson = "{\n"
+                + "  \"schemaVersion\": 1,\n"
+                + "  \"ui\": { \"lookAndFeel\": \"" + Model_JFXChess.THEME_FLATLAF_DARK + "\" },\n"
+                + "  \"window\": { \"dividerHorizontal\": -10.0, \"dividerVertical\": 50.0, \"dbSidebarWidth\": -5 },\n"
+                + "  \"paths\": {\n"
+                + "    \"lastOpenDir\": \"" + SimpleJson.escape(tempDir.resolve("missing_dir").toString()) + "\",\n"
+                + "    \"openingBook\": \"" + SimpleJson.escape(tempDir.resolve("deleted_book.bin").toString()) + "\",\n"
+                + "    \"lastDatabase\": \"" + SimpleJson.escape(tempDir.resolve("missing_db.si5").toString()) + "\"\n"
+                + "  },\n"
+                + "  \"analysis\": { \"thinkTimeSecs\": 9, \"threshold\": 1.2 },\n"
+                + "  \"engines\": { \"activeIndex\": -3, \"external\": [] },\n"
+                + "  \"sessions\": { \"activeIndex\": -2, \"dbIndices\": [0] }\n"
+                + "}\n";
+        Files.writeString(configPath, negativeIdxJson, StandardCharsets.UTF_8);
+        Files.writeString(sessionsPath, "[White \"A\"]\n[Black \"B\"]\n\n1. e4 e5 *\n", StandardCharsets.UTF_8);
+
+        Model_JFXChess negRecovered = new Model_JFXChess();
+        Workspace negWs = new Workspace();
+        negRecovered.setWorkspace(negWs);
+        negRecovered.restore();
+
+        assertEquals(CONSTANTS.INTERNAL_ENGINE_NAME, negRecovered.activeEngine.getName(),
+                "Negative engines.activeIndex must fall back to internal engine");
+        assertEquals(1, negWs.getSessions().size(), "Session restored despite negative activeIndex");
+        assertEquals("A", negWs.getActiveSession().getGame().getHeader("White"),
+                "Negative sessions.activeIndex must clamp to index 0");
+        assertTrue(negRecovered.getHorizontalDividerRatio() >= ScreenGeometry.MIN_DIVIDER_RATIO,
+                "Negative horizontal divider ratio clamped");
+        assertTrue(negRecovered.getVerticalDividerRatio() <= ScreenGeometry.MAX_DIVIDER_RATIO,
+                "Excessive vertical divider ratio clamped");
+        assertTrue(negRecovered.getLastOpenedDirPath() == null, "Missing lastOpenDir ignored");
+        assertTrue(negRecovered.getActiveDatabase() == null, "Missing DB handled cleanly");
+
+        // (c2) Out-of-range positive activeIndex
+        String oobIdxJson = negativeIdxJson
+                .replace("\"activeIndex\": -3", "\"activeIndex\": 99")
+                .replace("\"activeIndex\": -2", "\"activeIndex\": 99");
+        Files.writeString(configPath, oobIdxJson, StandardCharsets.UTF_8);
+
+        Model_JFXChess oobRecovered = new Model_JFXChess();
+        Workspace oobWs = new Workspace();
+        oobRecovered.setWorkspace(oobWs);
+        oobRecovered.restorePreferencesAndSessions();
+
+        assertEquals(CONSTANTS.INTERNAL_ENGINE_NAME, oobRecovered.activeEngine.getName(),
+                "Out-of-range engines.activeIndex must fall back to internal engine");
+        assertEquals("A", oobWs.getActiveSession().getGame().getHeader("White"),
+                "Out-of-range sessions.activeIndex must clamp to index 0");
+
+        // (c3) Valid config.json + truncated sessions.pgn keeps config.json settings without crashing
+        Files.writeString(sessionsPath,
+                "[Event \"Cut\"]\n[White \"Alice\"]\n\n1. e4 e5 2. Nf3 { unterminated comment",
+                StandardCharsets.UTF_8);
+        Model_JFXChess truncRecovered = new Model_JFXChess();
+        Workspace truncWs = new Workspace();
+        truncRecovered.setWorkspace(truncWs);
+        truncRecovered.restorePreferencesAndSessions();
+        assertEquals(Model_JFXChess.THEME_FLATLAF_DARK, truncRecovered.getLookAndFeel(),
+                "Truncated sessions.pgn must preserve config.json theme");
+        assertEquals(9, truncRecovered.getGameAnalysisThinkTimeSecs(),
+                "Truncated sessions.pgn must preserve config.json analysis secs");
+        assertTrue(Math.abs(truncRecovered.getGameAnalysisThreshold() - 1.2) < 0.001,
+                "Truncated sessions.pgn must preserve config.json analysis threshold");
+
+        // (c4) Corrupt config.json falls back cleanly to safe defaults
+        Files.writeString(configPath, "{not valid json", StandardCharsets.UTF_8);
+        Model_JFXChess corruptRecovered = new Model_JFXChess();
+        corruptRecovered.setWorkspace(new Workspace());
+        corruptRecovered.restorePreferencesAndSessions();
+        assertEquals(Model_JFXChess.THEME_FLATLAF_INTELLIJ, corruptRecovered.getLookAndFeel(),
+                "Corrupt config.json must keep safe default theme");
+        assertEquals(1, corruptRecovered.engines.size(), "Corrupt config.json must keep internal engine only");
+
+        // (c5) Missing config dir must not be created lazily on restore, and unwritable dir must not throw on save
+        Path nonExistentDir = tempDir.resolve("never_created_config");
+        System.setProperty(AppConfigStore.CONFIG_DIR_PROPERTY, nonExistentDir.toString());
+        Model_JFXChess missingDirModel = new Model_JFXChess();
+        missingDirModel.setWorkspace(new Workspace());
+        missingDirModel.restorePreferencesAndSessions();
+        assertTrue(!Files.exists(nonExistentDir), "Restore on missing config dir must not create directory");
+
+        Path blockingFile = tempDir.resolve("not_a_directory");
+        Files.writeString(blockingFile, "block", StandardCharsets.UTF_8);
+        System.setProperty(AppConfigStore.CONFIG_DIR_PROPERTY, blockingFile.toString());
+        missingDirModel.save();
+
+        // Restore test configDir override for subsequent checks
+        System.setProperty(AppConfigStore.CONFIG_DIR_PROPERTY, configDir.toString());
+    }
+
+    // Verify OS config dir resolution, 0-tab sessions.pgn deletion, and missing sessions.pgn defaults.
+    private static void verifyConfigDirAndEmptyTabs(Path configDir) throws IOException {
+        Path sessionsPath = configDir.resolve(AppConfigStore.SESSIONS_FILENAME);
+        Files.writeString(sessionsPath, "1. e4 e5 *\n", StandardCharsets.UTF_8);
+        assertTrue(Files.isRegularFile(sessionsPath), "Precondition: sessions.pgn exists");
+
+        Model_JFXChess emptyTabsModel = new Model_JFXChess();
+        emptyTabsModel.setWorkspace(new Workspace());
+        emptyTabsModel.setLookAndFeel(Model_JFXChess.THEME_FLATLAF_DARK);
+        emptyTabsModel.setGameAnalysisThinkTimeSecs(11);
+        emptyTabsModel.setGameAnalysisThreshold(1.4);
+        emptyTabsModel.save();
+        assertTrue(!Files.exists(sessionsPath), "Saving 0 workspace tabs must delete sessions.pgn");
+
+        Model_JFXChess restoredNoTabs = new Model_JFXChess();
+        Workspace noTabWs = new Workspace();
+        restoredNoTabs.setWorkspace(noTabWs);
+        restoredNoTabs.restorePreferencesAndSessions();
+        assertEquals(Model_JFXChess.THEME_FLATLAF_DARK, restoredNoTabs.getLookAndFeel(),
+                "Missing sessions.pgn must preserve config.json theme");
+        assertTrue(noTabWs.getSessions().isEmpty(), "Missing sessions.pgn leaves 0 restored tabs");
+
+        // Mirror App.start() opening an empty tab when sessions.pgn was absent
+        restoredNoTabs.openGameInNewSession(restoredNoTabs.getGame());
+        assertEquals(11, restoredNoTabs.getGameAnalysisThinkTimeSecs(),
+                "New initial tab must inherit restored analysis secs");
+        assertTrue(Math.abs(restoredNoTabs.getGameAnalysisThreshold() - 1.4) < 0.001,
+                "New initial tab must inherit restored analysis threshold");
+
+        // Verify resolveConfigDir() override and per-OS path shapes
+        assertEquals(configDir, AppConfigStore.resolveConfigDir(), "Property override wins");
+        String prevOs = System.getProperty(OS_NAME_PROPERTY);
+        String prevOverride = System.getProperty(AppConfigStore.CONFIG_DIR_PROPERTY);
+        try {
+            System.clearProperty(AppConfigStore.CONFIG_DIR_PROPERTY);
+
+            System.setProperty(OS_NAME_PROPERTY, MAC_OS_NAME);
+            Path macDir = AppConfigStore.resolveConfigDir();
+            assertEquals("JFXChess", macDir.getFileName().toString(), "macOS config leaf");
+            assertEquals("Application Support", macDir.getParent().getFileName().toString(), "macOS parent");
+
+            System.setProperty(OS_NAME_PROPERTY, "Linux");
+            Path linuxDir = AppConfigStore.resolveConfigDir();
+            assertEquals("jfxchess", linuxDir.getFileName().toString(), "Linux config leaf");
+
+            System.setProperty(OS_NAME_PROPERTY, "Windows 11");
+            Path winDir = AppConfigStore.resolveConfigDir();
+            assertEquals("JFXChess", winDir.getFileName().toString(), "Windows config leaf");
+        } finally {
+            if (prevOs == null) {
+                System.clearProperty(OS_NAME_PROPERTY);
+            } else {
+                System.setProperty(OS_NAME_PROPERTY, prevOs);
+            }
+            if (prevOverride == null) {
+                System.clearProperty(AppConfigStore.CONFIG_DIR_PROPERTY);
+            } else {
+                System.setProperty(AppConfigStore.CONFIG_DIR_PROPERTY, prevOverride);
+            }
+        }
+    }
+
+    // Regression C05: restorePreferencesAndSessions tolerates null/blank book paths.
+    private static void verifyNullBookPathRestore(Path configDir) throws IOException {
+        Path configPath = configDir.resolve(AppConfigStore.CONFIG_FILENAME);
+        Path sessionsPath = configDir.resolve(AppConfigStore.SESSIONS_FILENAME);
+        Files.deleteIfExists(sessionsPath);
+
+        Files.writeString(configPath,
+                "{\"schemaVersion\": 1, \"paths\": {\"openingBook\": \"\"}}",
+                StandardCharsets.UTF_8);
+        Model_JFXChess nullJarRestore = new Model_JFXChess() {
+            @Override
+            public Path getJarPath() {
+                return null;
+            }
+        };
+        nullJarRestore.setWorkspace(new Workspace());
+        nullJarRestore.restorePreferencesAndSessions();
+        assertEquals("", nullJarRestore.getExtBookPath(), "Null jarPath book path stays empty after restore");
+
+        Model_JFXChess nullBookRestore = new Model_JFXChess() {
+            @Override
+            public String getExtBookPath() {
+                return null;
+            }
+        };
+        nullBookRestore.setWorkspace(new Workspace());
+        nullBookRestore.restorePreferencesAndSessions();
+
+        Files.writeString(configPath,
+                "{\"schemaVersion\": 1, \"paths\": {\"openingBook\": \"   \"}}",
+                StandardCharsets.UTF_8);
+        nullBookRestore.restorePreferencesAndSessions();
     }
 
     public static void pasteParsingAndResourceIntegrityTest() {

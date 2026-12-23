@@ -98,7 +98,17 @@ public class View_MainFrame extends JFrame
                 if (!controller_Report.confirmExit(View_MainFrame.this)) {
                     return;
                 }
-                model.save();
+                try {
+                    model.save();
+                } catch (Throwable ex) {
+                    System.err.println("[ERROR] Failed to save configuration on exit: " + ex);
+                    ex.printStackTrace(System.err);
+                }
+                try {
+                    model.closeActiveDatabase();
+                } catch (Throwable ex) {
+                    System.err.println("[ERROR] Failed to close active database on exit: " + ex);
+                }
                 dispose();
                 System.exit(0);
             }

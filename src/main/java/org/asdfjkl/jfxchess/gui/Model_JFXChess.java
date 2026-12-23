@@ -34,13 +34,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
-import java.util.prefs.Preferences;
 
 import static org.asdfjkl.jfxchess.lib.CONSTANTS.*;
 
 public class Model_JFXChess {
-
-    private static final int modelVersion = AppVersion.PREFS_VERSION;
 
     public static final int MAX_PV = 64;
     public static final int MAX_N_ENGINES = 10;
@@ -65,12 +62,10 @@ public class Model_JFXChess {
     public static final String PROP_DB_SIDEBAR_STATE = "dbSidebarState";
     public static final String PROP_DB_SIDEBAR_WIDTH = "dbSidebarWidth";
 
-    private static final String PREF_DB_SIDEBAR_WIDTH = "DB_SIDEBAR_WIDTH";
-    private static final String PREF_DIVIDER_HORIZONTAL_RATIO = "DIVIDER_HORIZONTAL_RATIO";
-    private static final String PREF_DIVIDER_VERTICAL_RATIO = "DIVIDER_VERTICAL_RATIO";
-    private static final String DEFAULT_PREFS_NODE = "/org/asdfjkl/jfxchess";
-    private static final String PREFS_NODE_PROPERTY = "jfxchess.prefs.node";
     private static final int DEFAULT_DB_SIDEBAR_WIDTH = 420;
+    private static final int DEFAULT_ANALYSIS_SECS = 3;
+    private static final double DEFAULT_ANALYSIS_THRESHOLD = 0.5;
+    private static final int NO_DB_INDEX = -1;
     private static final String OS_NAME_PROPERTY = "os.name";
     private static final String OS_WIN = "win";
     private static final String OS_LINUX = "linux";
@@ -114,7 +109,8 @@ public class Model_JFXChess {
 
     public PolyglotExt extBook = new PolyglotExt();
 
-    private Preferences prefs;
+    private int defaultAnalysisThinkTimeSecs = DEFAULT_ANALYSIS_SECS;
+    private double defaultAnalysisThreshold = DEFAULT_ANALYSIS_THRESHOLD;
 
     private ChessDatabase activeDatabase;
     private SidebarState dbSidebarState = SidebarState.COLLAPSED;
@@ -364,6 +360,8 @@ private boolean shortcutsEnabled = true;
             throw new IllegalStateException("Workspace has not been configured");
         }
         GameSession session = workspace.createSession(game);
+        session.setGameAnalysisThinkTimeSecs(defaultAnalysisThinkTimeSecs);
+        session.setGameAnalysisThreshold(defaultAnalysisThreshold);
         setGameSession(session);
         return session;
     }
@@ -390,9 +388,15 @@ private boolean shortcutsEnabled = true;
 
     public double getGameAnalysisThreshold() { return gameSession.getGameAnalysisThreshold(); }
 
-    public void setGameAnalysisThreshold(double threshold) { gameSession.setGameAnalysisThreshold(threshold); }
+    public void setGameAnalysisThreshold(double threshold) {
+        this.defaultAnalysisThreshold = threshold;
+        gameSession.setGameAnalysisThreshold(threshold);
+    }
 
-    public void setGameAnalysisThinkTimeSecs(int thinktimeSecs) { gameSession.setGameAnalysisThinkTimeSecs(thinktimeSecs); }
+    public void setGameAnalysisThinkTimeSecs(int thinktimeSecs) {
+        this.defaultAnalysisThinkTimeSecs = thinktimeSecs;
+        gameSession.setGameAnalysisThinkTimeSecs(thinktimeSecs);
+    }
 
     public int getGameAnalysisThinkTimeSecs() { return gameSession.getGameAnalysisThinkTimeSecs(); }
 
@@ -978,311 +982,235 @@ private boolean shortcutsEnabled = true;
         setDbSidebarWidth(DEFAULT_DB_SIDEBAR_WIDTH);
     }
 
-    private static Preferences resolvePrefsNode() {
-        String customNode = System.getProperty(PREFS_NODE_PROPERTY);
-        if (customNode != null && !customNode.isBlank()) {
-            return Preferences.userRoot().node(customNode);
-        }
-        return Preferences.userRoot().node(DEFAULT_PREFS_NODE);
-    }
-
     public void save() {
-
-        prefs = resolvePrefsNode();
-
-        // Version
-        prefs.putInt("modelVersion",modelVersion);
-
-        // currently open game
-        PgnPrinter printer = new PgnPrinter();
-        String pgn = printer.printGame(getGame());
-        prefs.put("currentGame", pgn);
-
-        // All open sessions
-        if (workspace != null) {
-            List<GameSession> sessions = workspace.getSessions();
-            prefs.putInt("SESSION_COUNT", sessions.size());
-            GameSession activeSess = workspace.getActiveSession();
-            int activeIndex = sessions.indexOf(activeSess);
-            prefs.putInt("ACTIVE_SESSION_INDEX", activeIndex >= 0 ? activeIndex : 0);
-
-            for (int i = 0; i < sessions.size(); i++) {
-                GameSession sess = sessions.get(i);
-                String sessionPgn = printer.printGame(sess.getGame());
-                prefs.put("SESSION_" + i + "_PGN", sessionPgn);
-
-                int dbIndex = -1;
-                PgnSourceReference ref = sess.getPgnSourceReference();
-                if (ref != null && activeDatabase != null && activeDatabase.isOpen()) {
-                    if (ref.getDocumentPath().toAbsolutePath().normalize().equals(
-                            activeDatabase.getPath().toAbsolutePath().normalize())) {
-                        ArrayList<GameInfo> indexList = activeDatabase.getIndex();
-                        for (int j = 0; j < indexList.size(); j++) {
-                            if (indexList.get(j).getId().equals(ref.getGameId().getValue())) {
-                                dbIndex = j;
-                                break;
-                            }
-                        }
-                    }
-                }
-                prefs.putInt("SESSION_" + i + "_DB_INDEX", dbIndex);
-            }
-        } else {
-            prefs.putInt("SESSION_COUNT", 0);
-        }
-
-        // Active database persistence
-        if (activeDatabase != null && activeDatabase.isOpen() && activeDatabase.getFilename() != null && !activeDatabase.getFilename().isBlank()) {
-            String dbFilename = activeDatabase.getFilename();
-            prefs.put("LAST_DATABASE_PATH", dbFilename);
-            String lastModifiedStr = "";
-            try {
-                Path p = activeDatabase.getPath();
-                if (p != null && Files.exists(p)) {
-                    lastModifiedStr = Files.getLastModifiedTime(p).toString();
-                }
-            } catch (Exception e) {
-                lastModifiedStr = "";
-            }
-            prefs.put("LAST_DATABASE_MODIFIED", lastModifiedStr);
-            try {
-                activeDatabase.close();
-            } catch (Exception e) {
-                e.printStackTrace();
-            }
-        } else {
-            prefs.put("LAST_DATABASE_PATH", "");
-            prefs.put("LAST_DATABASE_MODIFIED", "");
-        }
-
-        // last used directories
-        if(lastOpenedDirPath != null) {
-            prefs.put("lastOpenDir", lastOpenedDirPath.toString());
-        }
-        if(lastSaveDirPath != null) {
-            prefs.put("lastSaveDir", lastSaveDirPath.toString());
-        }
-
-        // style of board & pieces
-        prefs.putInt("COLOR_STYLE", boardStyle.getColorStyle());
-        prefs.putInt("PIECE_STYLE", boardStyle.getPieceStyle());
-
-        // look and feel (ui theme)
-        prefs.put("LOOK_AND_FEEL", lookAndFeel);
-
-        // engines: first clean up preferences, since preferences for
-        // engines which have been removed may still be there.
-        for(int i=0;i<MAX_N_ENGINES;i++) {
-            prefs.remove("ENGINE"+i);
-        }
-        for(int i=1;i<engines.size();i++) {
-            Engine engine = engines.get(i);
-            String engineString = engine.writeToString();
-            prefs.put("ENGINE"+i, engineString);
-        }
-        int activeEngineIdx = engines.indexOf(activeEngine);
-        if(activeEngineIdx > 0) {
-            prefs.putInt("ACTIVE_ENGINE_IDX", engines.indexOf(activeEngine));
-        } else {
-            prefs.putInt("ACTIVE_ENGINE_IDX", 0);
-        }
-
-        // path of opening book
-        if(!extBookPath.isEmpty()) {
-            prefs.put("EXT_BOOK_PATH_FILE", extBookPath);
-        }
-
-        // settings for game analysis
-        prefs.putInt("GAME_ANALYSIS_SECS", getGameAnalysisThinkTimeSecs());
-        prefs.putDouble("GAME_ANALYSIS_THRESHOLD", getGameAnalysisThreshold());
-
-        // screen geometry (i.e. window size, position of dividers)
-        if (mainFrameRef != null) {
-            Rectangle bounds = mainFrameRef.getBounds();
-
-            prefs.putInt("WINDOW_WIDTH" , bounds.width);
-            prefs.putInt("WINDOW_HEIGHT" , bounds.height);
-            prefs.putInt("WINDOW_POSITION_X" , bounds.x);
-            prefs.putInt("WINDOW_POSITION_Y" , bounds.y);
-
-            boolean maximized =
-                    (mainFrameRef.getExtendedState() & JFrame.MAXIMIZED_BOTH) != 0;
-            prefs.putBoolean("WINDOW_MAXIMIZED", maximized);
-        }
-
-        prefs.putDouble(PREF_DIVIDER_HORIZONTAL_RATIO, screenGeometry.dividerHorizontalRatio);
-        prefs.putDouble(PREF_DIVIDER_VERTICAL_RATIO, screenGeometry.dividerVerticalRatio);
-        prefs.putInt(PREF_DB_SIDEBAR_WIDTH, screenGeometry.dbSidebarWidth);
-
-        prefs.putInt("FONT_SIZE_MOVES", fontSizeMoveView);
-        prefs.putBoolean("USE_CUSTOM_FONT_SIZE_MOVES", useCustomFontSizeMoveView);
-
-        prefs.putInt("FONT_SIZE_ENGINE", fontSizeEngineOutput);
-        prefs.putBoolean("USE_CUSTOM_FONT_SIZE_ENGINE", useCustomFontSizeEngineOutput);
-
+        AppConfigStore.ConfigData data = buildConfigData();
+        AppConfigStore.save(data);
     }
-
 
     public void restorePreferencesAndSessions() {
-
-        prefs = resolvePrefsNode();
-        int mVersion = prefs.getInt("modelVersion", 0);
-
-        // only restore if modelVersion fits - otherwise
-        // it was from a different version
-        if(mVersion == modelVersion) {
-
-            // restore sessions
-            PgnReader reader = new PgnReader();
-            int sessionCount = prefs.getInt("SESSION_COUNT", 0);
-            List<Game> restoredGames = new ArrayList<>();
-            List<Integer> restoredDbIndices = new ArrayList<>();
-
-            if (sessionCount > 0) {
-                for (int i = 0; i < sessionCount; i++) {
-                    String pgnStr = prefs.get("SESSION_" + i + "_PGN", "");
-                    int dbIdx = prefs.getInt("SESSION_" + i + "_DB_INDEX", -1);
-                    if (!pgnStr.isEmpty()) {
-                        Game g = reader.readGame(pgnStr);
-                        if (g.getRootNode().getBoard().isConsistent()) {
-                            restoredGames.add(g);
-                            restoredDbIndices.add(dbIdx);
-                        }
-                    }
-                }
-            }
-
-            if (restoredGames.isEmpty()) {
-                String pgn = prefs.get("currentGame", "");
-                if (!pgn.isEmpty()) {
-                    Game g = reader.readGame(pgn);
-                    if (g.getRootNode().getBoard().isConsistent()) {
-                        restoredGames.add(g);
-                        restoredDbIndices.add(-1);
-                    }
-                }
-            }
-
-            List<GameSession> restoredSessions = new ArrayList<>();
-            if (workspace != null) {
-                for (Game g : restoredGames) {
-                    GameSession sess = workspace.createSession(g);
-                    restoredSessions.add(sess);
-                }
-                int activeIndex = prefs.getInt("ACTIVE_SESSION_INDEX", 0);
-                if (activeIndex >= 0 && activeIndex < restoredSessions.size()) {
-                    workspace.setActiveSession(restoredSessions.get(activeIndex));
-                    setGameSession(restoredSessions.get(activeIndex));
-                } else if (!restoredSessions.isEmpty()) {
-                    workspace.setActiveSession(restoredSessions.get(0));
-                    setGameSession(restoredSessions.get(0));
-                }
-            } else if (!restoredGames.isEmpty()) {
-                setGame(restoredGames.get(0));
-                restoredGames.get(0).setTreeWasChanged(true);
-            }
-
-            // Record pending database restoration info
-            pendingDbPath = prefs.get("LAST_DATABASE_PATH", "");
-            pendingDbModified = prefs.get("LAST_DATABASE_MODIFIED", "");
-            pendingRestoredDbIndices = new ArrayList<>(restoredDbIndices);
-            databaseModifiedWarning = false;
-
-            // screen geometry (i.e. window size + slide positions)
-            screenGeometry.height = prefs.getInt("WINDOW_HEIGHT", screenGeometry.height);
-            screenGeometry.width = prefs.getInt("WINDOW_WIDTH", screenGeometry.width);
-            screenGeometry.posX = prefs.getInt("WINDOW_POSITION_X", screenGeometry.posX);
-            screenGeometry.posY = prefs.getInt("WINDOW_POSITION_Y", screenGeometry.posY);
-            screenGeometry.isMaximized = prefs.getBoolean("WINDOW_MAXIMIZED", false);
-            double divH = prefs.getDouble(PREF_DIVIDER_HORIZONTAL_RATIO,
-                    ScreenGeometry.DEFAULT_DIVIDER_HORIZONTAL_RATIO);
-            double divV = prefs.getDouble(PREF_DIVIDER_VERTICAL_RATIO,
-                    ScreenGeometry.DEFAULT_DIVIDER_VERTICAL_RATIO);
-            int sbW = prefs.getInt(PREF_DB_SIDEBAR_WIDTH, DEFAULT_DB_SIDEBAR_WIDTH);
-            screenGeometry.dividerHorizontalRatio = clampRatio(divH);
-            screenGeometry.dividerVerticalRatio = clampRatio(divV);
-            screenGeometry.dbSidebarWidth = sbW > 0 ? sbW : DEFAULT_DB_SIDEBAR_WIDTH;
-
-
-            // look and feel
-            lookAndFeel = prefs.get("LOOK_AND_FEEL", THEME_FLATLAF_INTELLIJ);
-
-            // last opened directories
-            String lastOpenDir = prefs.get("lastOpenDir", "");
-            String lastSaveDir = prefs.get("lastSaveDir", "");
-            if (!lastOpenDir.isEmpty()) {
-                lastOpenedDirPath = new File(lastOpenDir);
-                if (!lastOpenedDirPath.exists()) {
-                    lastOpenedDirPath = null;
-                }
-            }
-            if (!lastSaveDir.isEmpty()) {
-                lastSaveDirPath = new File(lastSaveDir);
-                if (!lastSaveDirPath.exists()) {
-                    lastSaveDirPath = null;
-                }
-            }
-
-            // restore engines
-            // don't restore engine with idx 0 (that's stockfish internal)
-            for (int i = 1; i < MAX_N_ENGINES; i++) {
-                String engineString = prefs.get("ENGINE" + i, "");
-                if (!engineString.isEmpty()) {
-                    Engine engine;
-                    //if (i == 0) {
-                    //    // engine 0 is Stockfish internal
-                    //    // engine = engines.get(0);
-                    //    // engine.restoreFromString(engineString);
-                    //} else {
-                    engine = new Engine();
-                    engine.restoreFromString(engineString);
-                    engines.add(engine);
-                    //}
-                }
-            }
-            int activeIdx = prefs.getInt("ACTIVE_ENGINE_IDX", 0);
-            if(activeIdx < engines.size()) {
-                activeEngine = engines.get(activeIdx);
-                selectedAnalysisEngine = engines.get(activeIdx);
-            } else {
-                activeEngine = engines.get(0);
-                selectedAnalysisEngine = engines.get(0);
-            }
-
-            // style of board and pieces
-            BoardStyle boardStyle = new BoardStyle();
-            int colorStyle = prefs.getInt("COLOR_STYLE", BoardStyle.STYLE_BLUE);
-            int pieceStyle = prefs.getInt("PIECE_STYLE", BoardStyle.PIECE_STYLE_MERIDA);
-            boardStyle.setPieceStyle(pieceStyle);
-            boardStyle.setColorStyle(colorStyle);
-            setBoardStyle(boardStyle);
-
-            // thresholds for game analysis
-            int gameAnalysisSecs = prefs.getInt("GAME_ANALYSIS_SECS", 3);
-            double gameAnalysisThreshold = prefs.getDouble("GAME_ANALYSIS_THRESHOLD", 0.5);
-            setGameAnalysisThinkTimeSecs(gameAnalysisSecs);
-            setGameAnalysisThreshold(gameAnalysisThreshold);
-
-            // path of opening book
-            String savedBookPath = prefs.get("EXT_BOOK_PATH_FILE", getExtBookPath());
-            if (savedBookPath != null && !savedBookPath.isBlank()) {
-                File savedBookFile = new File(savedBookPath);
-                if (savedBookFile.exists()) {
-                    String absPath = savedBookFile.getAbsolutePath();
-                    if (!extBook.readFile || !absPath.equals(extBookPath)) {
-                        extBook.loadBook(savedBookFile);
-                    }
-                    extBookPath = absPath;
-                }
-            }
-
-            fontSizeMoveView = prefs.getInt("FONT_SIZE_MOVES", 12);
-            useCustomFontSizeMoveView = prefs.getBoolean("USE_CUSTOM_FONT_SIZE_MOVES", false);
-
-            fontSizeEngineOutput = prefs.getInt("FONT_SIZE_ENGINE", 12);
-            useCustomFontSizeEngineOutput = prefs.getBoolean("USE_CUSTOM_FONT_SIZE_ENGINE", false);
-
+        AppConfigStore.ConfigData loaded = AppConfigStore.load();
+        if (loaded == null) {
+            return;
         }
+
+        applyRestoredUiAndWindow(loaded);
+        applyRestoredPathsAndEngines(loaded);
+        applyRestoredSessions(loaded);
+
+        setGameAnalysisThinkTimeSecs(loaded.analysisThinkTimeSecs);
+        setGameAnalysisThreshold(loaded.analysisThreshold);
+
+        pendingDbPath = loaded.lastDatabase;
+        pendingDbModified = loaded.lastDatabaseModified;
+        databaseModifiedWarning = false;
+    }
+
+    // Collect current model state into a ConfigData snapshot without closing activeDatabase.
+    private AppConfigStore.ConfigData buildConfigData() {
+        AppConfigStore.ConfigData data = new AppConfigStore.ConfigData();
+
+        data.lookAndFeel = lookAndFeel;
+        data.boardColor = boardStyle.getColorStyle();
+        data.pieceStyle = boardStyle.getPieceStyle();
+        data.fontSizeMoves = fontSizeMoveView;
+        data.useCustomFontMoves = useCustomFontSizeMoveView;
+        data.fontSizeEngine = fontSizeEngineOutput;
+        data.useCustomFontEngine = useCustomFontSizeEngineOutput;
+
+        if (mainFrameRef != null) {
+            Rectangle bounds = mainFrameRef.getBounds();
+            data.windowX = bounds.x;
+            data.windowY = bounds.y;
+            data.windowWidth = bounds.width;
+            data.windowHeight = bounds.height;
+            data.windowMaximized =
+                    (mainFrameRef.getExtendedState() & JFrame.MAXIMIZED_BOTH) != 0;
+        } else {
+            data.windowX = screenGeometry.posX;
+            data.windowY = screenGeometry.posY;
+            data.windowWidth = screenGeometry.width;
+            data.windowHeight = screenGeometry.height;
+            data.windowMaximized = screenGeometry.isMaximized;
+        }
+        data.dividerHorizontal = screenGeometry.dividerHorizontalRatio;
+        data.dividerVertical = screenGeometry.dividerVerticalRatio;
+        data.dbSidebarWidth = screenGeometry.dbSidebarWidth;
+
+        data.lastOpenDir = (lastOpenedDirPath != null) ? lastOpenedDirPath.toString() : "";
+        data.lastSaveDir = (lastSaveDirPath != null) ? lastSaveDirPath.toString() : "";
+        data.openingBook = (extBookPath != null) ? extBookPath : "";
+
+        if (activeDatabase != null && activeDatabase.isOpen()
+                && activeDatabase.getFilename() != null && !activeDatabase.getFilename().isBlank()) {
+            data.lastDatabase = activeDatabase.getFilename();
+            data.lastDatabaseModified = readDbModifiedTime(activeDatabase.getPath());
+        }
+
+        data.analysisThinkTimeSecs = getGameAnalysisThinkTimeSecs();
+        data.analysisThreshold = getGameAnalysisThreshold();
+
+        for (int i = 1; i < engines.size(); i++) {
+            data.externalEngines.add(engines.get(i));
+        }
+        int activeEngineIdx = engines.indexOf(activeEngine);
+        data.activeEngineIndex = (activeEngineIdx > 0 && activeEngineIdx < engines.size())
+                ? activeEngineIdx
+                : 0;
+
+        if (workspace != null) {
+            List<GameSession> sessions = workspace.getSessions();
+            int activeIdx = sessions.indexOf(workspace.getActiveSession());
+            data.activeSessionIndex = (activeIdx >= 0) ? activeIdx : 0;
+            for (GameSession sess : sessions) {
+                data.sessionGames.add(sess.getGame());
+                data.sessionDbIndices.add(findSessionDbIndex(sess));
+            }
+        } else if (getGame() != null) {
+            data.activeSessionIndex = 0;
+            data.sessionGames.add(getGame());
+            data.sessionDbIndices.add(NO_DB_INDEX);
+        }
+
+        return data;
+    }
+
+    private int findSessionDbIndex(GameSession sess) {
+        PgnSourceReference ref = sess.getPgnSourceReference();
+        if (ref == null || ref.getDocumentPath() == null
+                || activeDatabase == null || !activeDatabase.isOpen()
+                || activeDatabase.getPath() == null) {
+            return NO_DB_INDEX;
+        }
+
+        Path refPath = ref.getDocumentPath().toAbsolutePath().normalize();
+        Path dbPath = activeDatabase.getPath().toAbsolutePath().normalize();
+        if (!refPath.equals(dbPath)) {
+            return NO_DB_INDEX;
+        }
+
+        ArrayList<GameInfo> indexList = activeDatabase.getIndex();
+        for (int i = 0; i < indexList.size(); i++) {
+            if (indexList.get(i).getId().equals(ref.getGameId().getValue())) {
+                return i;
+            }
+        }
+        return NO_DB_INDEX;
+    }
+
+    private static String readDbModifiedTime(Path path) {
+        if (path == null || !Files.exists(path)) {
+            return "";
+        }
+        try {
+            return Files.getLastModifiedTime(path).toString();
+        } catch (Exception ex) {
+            return "";
+        }
+    }
+
+    private void applyRestoredUiAndWindow(AppConfigStore.ConfigData loaded) {
+        lookAndFeel = loaded.lookAndFeel;
+
+        BoardStyle restoredStyle = new BoardStyle();
+        restoredStyle.setPieceStyle(loaded.pieceStyle);
+        restoredStyle.setColorStyle(loaded.boardColor);
+        setBoardStyle(restoredStyle);
+
+        fontSizeMoveView = loaded.fontSizeMoves;
+        useCustomFontSizeMoveView = loaded.useCustomFontMoves;
+        fontSizeEngineOutput = loaded.fontSizeEngine;
+        useCustomFontSizeEngineOutput = loaded.useCustomFontEngine;
+
+        screenGeometry.posX = loaded.windowX;
+        screenGeometry.posY = loaded.windowY;
+        screenGeometry.width = loaded.windowWidth;
+        screenGeometry.height = loaded.windowHeight;
+        screenGeometry.isMaximized = loaded.windowMaximized;
+        screenGeometry.dividerHorizontalRatio = clampRatio(loaded.dividerHorizontal);
+        screenGeometry.dividerVerticalRatio = clampRatio(loaded.dividerVertical);
+        screenGeometry.dbSidebarWidth = (loaded.dbSidebarWidth > 0)
+                ? loaded.dbSidebarWidth
+                : DEFAULT_DB_SIDEBAR_WIDTH;
+    }
+
+    private void applyRestoredPathsAndEngines(AppConfigStore.ConfigData loaded) {
+        lastOpenedDirPath = resolveExistingDir(loaded.lastOpenDir);
+        lastSaveDirPath = resolveExistingDir(loaded.lastSaveDir);
+
+        while (engines.size() > 1) {
+            engines.remove(engines.size() - 1);
+        }
+        engines.addAll(loaded.externalEngines);
+
+        int activeIdx = loaded.activeEngineIndex;
+        if (activeIdx >= 0 && activeIdx < engines.size()) {
+            activeEngine = engines.get(activeIdx);
+            selectedAnalysisEngine = engines.get(activeIdx);
+        } else {
+            activeEngine = engines.get(0);
+            selectedAnalysisEngine = engines.get(0);
+        }
+
+        String savedBookPath = loaded.openingBook;
+        if (savedBookPath == null || savedBookPath.isBlank()) {
+            savedBookPath = getExtBookPath();
+        }
+        if (savedBookPath != null && !savedBookPath.isBlank()) {
+            File savedBookFile = new File(savedBookPath);
+            if (savedBookFile.exists()) {
+                String absPath = savedBookFile.getAbsolutePath();
+                if (!extBook.readFile || !absPath.equals(extBookPath)) {
+                    extBook.loadBook(savedBookFile);
+                }
+                extBookPath = absPath;
+            }
+        }
+    }
+
+    private void applyRestoredSessions(AppConfigStore.ConfigData loaded) {
+        List<Game> restoredGames = loaded.sessionGames;
+        List<Integer> restoredDbIndices = new ArrayList<>(restoredGames.size());
+        for (int i = 0; i < restoredGames.size(); i++) {
+            int dbIdx = (i < loaded.sessionDbIndices.size())
+                    ? loaded.sessionDbIndices.get(i)
+                    : NO_DB_INDEX;
+            restoredDbIndices.add(dbIdx);
+        }
+        pendingRestoredDbIndices = restoredDbIndices;
+
+        if (workspace != null) {
+            List<GameSession> restoredSessions = new ArrayList<>(restoredGames.size());
+            for (Game g : restoredGames) {
+                GameSession sess = workspace.createSession(g);
+                sess.setGameAnalysisThinkTimeSecs(loaded.analysisThinkTimeSecs);
+                sess.setGameAnalysisThreshold(loaded.analysisThreshold);
+                restoredSessions.add(sess);
+            }
+
+            if (!restoredSessions.isEmpty()) {
+                int activeIndex = loaded.activeSessionIndex;
+                int clamped = (activeIndex >= 0 && activeIndex < restoredSessions.size())
+                        ? activeIndex
+                        : 0;
+                GameSession target = restoredSessions.get(clamped);
+                workspace.setActiveSession(target);
+                setGameSession(target);
+            }
+            return;
+        }
+
+        if (!restoredGames.isEmpty()) {
+            setGame(restoredGames.get(0));
+            restoredGames.get(0).setTreeWasChanged(true);
+        }
+    }
+
+    private static File resolveExistingDir(String path) {
+        if (path == null || path.isEmpty()) {
+            return null;
+        }
+        File dir = new File(path);
+        return dir.exists() ? dir : null;
     }
 
     public void restore() {

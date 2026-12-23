@@ -737,7 +737,10 @@ public class Controller_Engine implements PropertyChangeListener {
     public ActionListener startGameAnalysisMode() {
         return e -> {
             model.setShortcutsEnabled(false);
-            DialogGameAnalysis dlg = new DialogGameAnalysis(model.mainFrameRef);
+            DialogGameAnalysis dlg = new DialogGameAnalysis(
+                    model.mainFrameRef,
+                    model.getGameAnalysisThinkTimeSecs(),
+                    model.getGameAnalysisThreshold());
             dlg.setDefaultCloseOperation(JDialog.DISPOSE_ON_CLOSE);
             dlg.setVisible(true);
             model.setShortcutsEnabled(true);

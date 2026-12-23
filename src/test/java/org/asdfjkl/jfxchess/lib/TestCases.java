@@ -116,7 +116,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.prefs.Preferences;
 
 public class TestCases {
 
@@ -2455,12 +2454,13 @@ public class TestCases {
 
     public void databaseLifecycleAndPersistenceTest() {
         System.out.println("TEST: Database lifecycle, detachment and persistence (PGN and SCID5)");
-        final String prefsProp = "jfxchess.prefs.node";
-        String prevPrefsNode = System.getProperty(prefsProp);
-        String testPrefsNode = "/org/asdfjkl/jfxchess_test/lifecycle_" + UUID.randomUUID();
-        System.setProperty(prefsProp, testPrefsNode);
+        final String configDirProp = "jfxchess.config.dir";
+        String prevConfigDir = System.getProperty(configDirProp);
+        Path configDir = null;
         Path path = null;
         try {
+            configDir = Files.createTempDirectory("jfxchess-db-lifecycle-cfg-");
+            System.setProperty(configDirProp, configDir.toString());
             path = Files.createTempFile("jfxchess-db-lifecycle-", ".pgn");
             Workspace workspace = new Workspace();
             ChessDatabase database = workspace.getOrCreateDatabase(path);
@@ -2555,8 +2555,12 @@ public class TestCases {
                 dlgDetached.dispose();
             }
 
-            // Test persistence on save()
+            // Test persistence on save() without closing activeDatabase
             model.save();
+            if (model.getActiveDatabase() == null || !model.getActiveDatabase().isOpen()) {
+                throw new AssertionError("save() must keep activeDatabase open");
+            }
+            model.closeActiveDatabase();
 
             // Scenario A: Checksum/timestamp matches upon restore
             Model_JFXChess modelRestore = new Model_JFXChess();
@@ -2581,6 +2585,7 @@ public class TestCases {
             if (modelRestore.isDatabaseModifiedWarning()) {
                 throw new AssertionError("No warning expected when checksum matches");
             }
+            closeQuietly(modelRestore.getActiveDatabase());
 
             // Scenario B: Last modified time changed on disk
             Files.setLastModifiedTime(path, java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() + 60000));
@@ -2600,6 +2605,7 @@ public class TestCases {
                     throw new AssertionError("All sessions must be detached when database modified time changed");
                 }
             }
+            closeQuietly(modelRestoreMod.getActiveDatabase());
 
             // Scenario C: File missing
             Files.deleteIfExists(path);
@@ -2650,8 +2656,12 @@ public class TestCases {
                 throw new AssertionError("scidS1 should be attached to SCID5 database");
             }
 
-            // Persistence with SCID5
+            // Persistence with SCID5 without closing activeDatabase inside save()
             scidModel.save();
+            if (scidModel.getActiveDatabase() == null || !scidModel.getActiveDatabase().isOpen()) {
+                throw new AssertionError("save() must keep SCID5 activeDatabase open");
+            }
+            scidModel.closeActiveDatabase();
 
             Model_JFXChess scidRestore = new Model_JFXChess();
             Workspace scidWorkspaceRestore = new Workspace();
@@ -2666,8 +2676,6 @@ public class TestCases {
                 throw new AssertionError("Restored SCID5 session should be linked to database index");
             }
             closeQuietly(scidRestore.getActiveDatabase());
-            closeQuietly(modelRestore.getActiveDatabase());
-            closeQuietly(modelRestoreMod.getActiveDatabase());
 
             // Clean up SCID5 temp files
             try {
@@ -2683,14 +2691,13 @@ public class TestCases {
         } catch (Exception exception) {
             throw new AssertionError("Database lifecycle and persistence test failed", exception);
         } finally {
-            try {
-                Preferences.userRoot().node(testPrefsNode).removeNode();
-            } catch (Exception ignored) {
-            }
-            if (prevPrefsNode == null) {
-                System.clearProperty(prefsProp);
+            if (prevConfigDir == null) {
+                System.clearProperty(configDirProp);
             } else {
-                System.setProperty(prefsProp, prevPrefsNode);
+                System.setProperty(configDirProp, prevConfigDir);
+            }
+            if (configDir != null) {
+                deleteDirectoryQuietly(configDir);
             }
             if (path != null) {
                 try {

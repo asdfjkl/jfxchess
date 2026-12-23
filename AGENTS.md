@@ -115,9 +115,11 @@ The GUI is structured around a clean, tabbed session and workspace architecture:
 - **State updates**: Route user actions through session-scoped controllers (`Controller_Board`)
   and coordinator controllers (`Controller_Engine`, `Controller_Pgn`, `Controller_UI`).
   Notify views via `PropertyChangeListener` events.
-- **Preferences persistence**: `Model_JFXChess` stores preferences under
-  `/org/asdfjkl/jfxchess` in Java Preferences (`Preferences.userRoot().node(...)`).
-  Maintain backward compatibility for preference keys and respect `modelVersion` (derived from `AppVersion.PREFS_VERSION`).
+- **Preferences persistence**: `Model_JFXChess` delegates config persistence to
+  `AppConfigStore`, which writes `config.json` (schema v1) and `sessions.pgn`
+  atomically into the OS config directory (Windows `%APPDATA%\JFXChess`, macOS
+  `~/Library/Application Support/JFXChess`, Linux `${XDG_CONFIG_HOME:-~/.config}/jfxchess`).
+  Override with `-Djfxchess.config.dir=<path>` for tests or portable runs.
 - **Asset path resolution**: Internal engine (`engine/stockfish.exe`, `engine/stockfish5.exe`),
   opening book (`book/extbook.bin`), and splash assets resolve relative to the packaged
   JAR directory (`Model_JFXChess.getJarPath()`). Keep packaging script layouts aligned.
