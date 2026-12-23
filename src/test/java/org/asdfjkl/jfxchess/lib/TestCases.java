@@ -1623,10 +1623,105 @@ public class TestCases {
                 throw new RuntimeException("Database should be closed");
             }
 
+            verifyDeletePreservesUuids();
+
             System.out.println("testing chess database session synchronization ... pass");
         } catch (IOException e) {
             throw new RuntimeException(e);
         }
+    }
+
+    private void verifyDeletePreservesUuids() throws IOException {
+        File tempFile = File.createTempFile("test_delete_uuid_", ".pgn");
+        tempFile.deleteOnExit();
+
+        PgnChessDatabase db = new PgnChessDatabase();
+        ArrayList<ChessDatabaseEvent> events = new ArrayList<>();
+        db.addListener(events::add);
+
+        try {
+            db.createNew(tempFile.getAbsolutePath());
+            db.appendGame(makeSyncTestGame("Event A", "Alice", "Bob", "1-0", "e2e4"));
+            db.appendGame(makeSyncTestGame("Event B", "Carol", "Dave", "0-1", "d2d4"));
+            db.appendGame(makeSyncTestGame("Event C", "Eve", "Frank", "1/2-1/2", "c2c4"));
+
+            ArrayList<GameInfo> initial = db.getIndex();
+            if (initial.size() != 3) {
+                throw new RuntimeException("Expected 3 games before delete");
+            }
+            GameInfo infoA = initial.get(0);
+            UUID idA = infoA.getId();
+            UUID idB = initial.get(1).getId();
+            UUID idC = initial.get(2).getId();
+
+            // Delete first game A; surviving games B and C must keep [idB, idC].
+            db.deleteGame(infoA);
+
+            ArrayList<GameInfo> surviving = db.getIndex();
+            if (surviving.size() != 2) {
+                throw new RuntimeException("Expected 2 surviving games after deleting A");
+            }
+            if (!idB.equals(surviving.get(0).getId()) || !idC.equals(surviving.get(1).getId())) {
+                throw new RuntimeException("Surviving UUIDs corrupted after deleteGame(A): expected ["
+                        + idB + ", " + idC + "] got ["
+                        + surviving.get(0).getId() + ", " + surviving.get(1).getId() + "]");
+            }
+            if (!"Event B".equals(surviving.get(0).getEvent())
+                    || !"Event C".equals(surviving.get(1).getEvent())) {
+                throw new RuntimeException("Surviving metadata mismatch after deleteGame(A)");
+            }
+
+            ChessDatabaseEvent delEvent = events.get(events.size() - 1);
+            if (delEvent.getType() != ChessDatabaseEvent.Type.GAME_DELETED) {
+                throw new RuntimeException("Expected GAME_DELETED event after deleteGame(A)");
+            }
+            if (delEvent.getAffectedGames().size() != 1) {
+                throw new RuntimeException("Expected 1 affected game in GAME_DELETED event");
+            }
+            GameInfo deletedInfo = delEvent.getAffectedGames().get(0);
+            if (!idA.equals(deletedInfo.getId()) || !"Event A".equals(deletedInfo.getEvent())
+                    || !"Alice".equals(deletedInfo.getWhite())) {
+                throw new RuntimeException("GAME_DELETED event did not carry deleted game A UUID/metadata");
+            }
+
+            // Replace B and verify GAME_REPLACED still preserves idB.
+            Game bUpdated = makeSyncTestGame("Event B Updated", "Carol", "Dave", "1-0", "d2d4");
+            db.replaceGame(bUpdated, surviving.get(0));
+            if (!idB.equals(db.getIndex().get(0).getId())) {
+                throw new RuntimeException("replaceGame did not preserve idB");
+            }
+
+            // Duplicate game deletion: deleting first copy must not steal second copy's UUID.
+            db.createNew(tempFile.getAbsolutePath());
+            db.appendGame(makeSyncTestGame("Dup Event", "White", "Black", "1-0", "g1f3"));
+            db.appendGame(makeSyncTestGame("Dup Event", "White", "Black", "1-0", "g1f3"));
+            ArrayList<GameInfo> dups = db.getIndex();
+            UUID dupId1 = dups.get(0).getId();
+            UUID dupId2 = dups.get(1).getId();
+
+            db.deleteGame(dups.get(0));
+            if (db.getIndex().size() != 1 || !dupId2.equals(db.getIndex().get(0).getId())) {
+                throw new RuntimeException("Deleting first duplicate stole second duplicate's UUID");
+            }
+            ChessDatabaseEvent dupDelEvent = events.get(events.size() - 1);
+            if (dupDelEvent.getAffectedGames().size() != 1
+                    || !dupId1.equals(dupDelEvent.getAffectedGames().get(0).getId())) {
+                throw new RuntimeException("Duplicate GAME_DELETED event did not carry deleted UUID");
+            }
+        } finally {
+            db.close();
+        }
+    }
+
+    private Game makeSyncTestGame(String event, String white, String black, String result, String uciMove) {
+        Game game = new Game();
+        game.setHeader("Event", event);
+        game.setHeader("White", white);
+        game.setHeader("Black", black);
+        game.setHeader("Result", result);
+        game.getRootNode().setBoard(new Board(true));
+        game.applyMove(new Move(uciMove));
+        return game;
     }
 
     public void pgnDocumentSessionSynchronizationTest() {

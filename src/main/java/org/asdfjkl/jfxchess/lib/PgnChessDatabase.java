@@ -474,7 +474,8 @@ public class PgnChessDatabase implements ChessDatabase {
 
         replaceRange(startOffset, endOffset, "");
         searchResults.removeIf(g -> g != null && pgnInfo.getId().equals(g.getId()));
-        scanGamesInternal(listener, ChessDatabaseEvent.Type.GAME_DELETED, pgnInfo.getId(), null);
+        scanGamesInternal(listener, ChessDatabaseEvent.Type.GAME_DELETED, null, null,
+                Set.of(pgnInfo.getId()));
     }
 
     @Override
@@ -749,8 +750,9 @@ public class PgnChessDatabase implements ChessDatabase {
                                 UUID forcedAffectedId,
                                 List<GameInfo> knownUnchangedGames,
                                 Set<UUID> excludedIds) {
+        // Keep the replaced game's UUID at its index only on GAME_REPLACED.
         int forcedIndex = -1;
-        if (forcedAffectedId != null) {
+        if (eventType == ChessDatabaseEvent.Type.GAME_REPLACED && forcedAffectedId != null) {
             for (int i = 0; i < entries.size(); i++) {
                 if (entries.get(i).getId().equals(forcedAffectedId)) {
                     forcedIndex = i;
@@ -783,7 +785,9 @@ public class PgnChessDatabase implements ChessDatabase {
             ArrayDeque<UUID> matchingIds = existingIdsByFingerprint.get(fp);
 
             UUID id;
-            if (i == forcedIndex && forcedAffectedId != null) {
+            if (eventType == ChessDatabaseEvent.Type.GAME_REPLACED
+                    && i == forcedIndex
+                    && forcedAffectedId != null) {
                 id = forcedAffectedId;
             } else if (matchingIds != null && !matchingIds.isEmpty()) {
                 id = matchingIds.removeFirst();
@@ -811,7 +815,8 @@ public class PgnChessDatabase implements ChessDatabase {
             rebuiltFingerprints.put(id, fp);
         }
 
-        List<GameInfo> affectedGames = determineAffectedGames(rebuilt, forcedAffectedId, knownUnchangedGames);
+        List<GameInfo> affectedGames = determineAffectedGames(
+                eventType, rebuilt, forcedAffectedId, knownUnchangedGames, excludedIds);
         entries.clear();
         entries.addAll(rebuilt);
         fingerprints.clear();
@@ -821,10 +826,24 @@ public class PgnChessDatabase implements ChessDatabase {
         publish(new ChessDatabaseEvent(eventType, this, revision, affectedGames));
     }
 
-    private List<GameInfo> determineAffectedGames(List<PgnGameInfo> rebuilt,
+    private List<GameInfo> determineAffectedGames(ChessDatabaseEvent.Type eventType,
+                                                  List<PgnGameInfo> rebuilt,
                                                   UUID forcedAffectedId,
-                                                  List<GameInfo> knownUnchangedGames) {
+                                                  List<GameInfo> knownUnchangedGames,
+                                                  Set<UUID> excludedIds) {
         ArrayList<GameInfo> affected = new ArrayList<>();
+        if (eventType == ChessDatabaseEvent.Type.GAME_DELETED
+                && excludedIds != null
+                && !excludedIds.isEmpty()) {
+            // Return pre-deletion entries directly so listeners receive deleted UUIDs and metadata.
+            for (PgnGameInfo oldG : entries) {
+                if (excludedIds.contains(oldG.getId())) {
+                    affected.add(oldG);
+                }
+            }
+            return affected;
+        }
+
         if (forcedAffectedId != null) {
             for (PgnGameInfo g : rebuilt) {
                 if (g.getId().equals(forcedAffectedId)) {
