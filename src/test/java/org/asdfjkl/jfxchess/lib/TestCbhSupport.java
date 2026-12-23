@@ -30,15 +30,21 @@ import java.awt.Component;
 import java.awt.Container;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -86,6 +92,9 @@ public final class TestCbhSupport {
             verifyAllPromotions(tempDir);
             verifyMultiPieceRoundTrip(tempDir);
             verifyRealSboxProbe(tempDir);
+
+            // 4. Parallel search corrupt-record isolation & per-chunk Future recovery
+            verifyCorruptCbgSearch(tempDir);
 
             System.out.println("  syntheticCbhStandardAndFeaturesTest PASSED.");
         } catch (IOException e) {
@@ -414,6 +423,644 @@ public final class TestCbhSupport {
         db.resetSearch();
     }
 
+    private enum DbKind {
+        CBH,
+        TWO_CBH
+    }
+
+    // Verify classic CBH parallel search isolates corrupt .cbg games and failing worker chunks.
+    private static void verifyCorruptCbgSearch(Path tempDir) throws IOException {
+        final int numThreads = Math.max(2, Runtime.getRuntime().availableProcessors());
+        final int chunkSize = 3;
+        final int totalGames = numThreads * chunkSize;
+        final int corruptIdx1 = 1;
+        final int corruptIdx2 = chunkSize;
+        final int validIdx0 = 0;
+        final int validIdx1 = 2;
+        final int validIdx2 = chunkSize + 1;
+        final int validIdx3 = totalGames - 1;
+        final int hugeBlockLen = 16_000_000;
+        final int overflowPushes = 70;
+
+        Path cbhPath = tempDir.resolve("corrupt_parallel.cbh");
+        Path cbgPath = tempDir.resolve("corrupt_parallel.cbg");
+        Game templateMatch = buildMatchingGame("Match");
+        Board targetBoard = templateMatch.getEndNode().getBoard().makeCopy();
+
+        long corruptOff1;
+        long corruptOff2;
+        long validOff0;
+        UUID id0;
+        UUID id1;
+        UUID id2;
+        UUID id3;
+
+        CbhChessDatabase db = new CbhChessDatabase();
+        db.createNew(cbhPath.toString());
+        try {
+            for (int i = 0; i < totalGames; i++) {
+                Game g;
+                if (i == validIdx0 || i == validIdx1 || i == validIdx2 || i == validIdx3) {
+                    g = buildMatchingGame("Valid " + i);
+                } else if (i == corruptIdx1 || i == corruptIdx2) {
+                    g = buildPaddedFillerGame("Corrupt " + i);
+                } else {
+                    g = buildSmallGame("Filler " + i, "Test", "2026.12.23", "1", "W", "B", "*");
+                }
+                db.appendGame(g);
+            }
+            ArrayList<GameInfo> idx = db.getIndex();
+            validOff0 = ((CbhGameInfo) idx.get(validIdx0)).getCbgOffset();
+            corruptOff1 = ((CbhGameInfo) idx.get(corruptIdx1)).getCbgOffset();
+            corruptOff2 = ((CbhGameInfo) idx.get(corruptIdx2)).getCbgOffset();
+            id0 = idx.get(validIdx0).getId();
+            id1 = idx.get(validIdx1).getId();
+            id2 = idx.get(validIdx2).getId();
+            id3 = idx.get(validIdx3).getId();
+        } finally {
+            db.close();
+        }
+
+        // Inject corrupt .cbg payloads in-place: (1) >16 pieces + illegal castle + truncated 0x29,
+        // (2) oversized blockLen past EOF + deeply nested PUSHes + garbage.
+        byte[] badSetup = buildOversizedSetup28();
+        int[] badBlock1Ints = encryptCbg(Arrays.asList(0x76, 0x29, 0xAA, 0xBB), true, badSetup);
+        byte[] badBlock1 = new byte[badBlock1Ints.length - 1]; // truncate last 0x29 byte
+        for (int i = 0; i < badBlock1.length; i++) {
+            badBlock1[i] = (byte) badBlock1Ints[i];
+        }
+        putI32BE(badBlock1, 0, 0x40000000 | badBlock1.length);
+
+        byte[] badBlock2 = new byte[4 + overflowPushes + 4];
+        putI32BE(badBlock2, 0, hugeBlockLen);
+        Arrays.fill(badBlock2, 4, 4 + overflowPushes, (byte) 0xDC);
+        badBlock2[4 + overflowPushes] = (byte) 0x76;
+        badBlock2[4 + overflowPushes + 1] = (byte) 0xFF;
+
+        try (FileChannel ch = FileChannel.open(cbgPath, StandardOpenOption.READ, StandardOpenOption.WRITE)) {
+            ch.write(ByteBuffer.wrap(badBlock1), corruptOff1);
+            ch.write(ByteBuffer.wrap(badBlock2), corruptOff2);
+        }
+
+        CbhChessDatabase reopened = new CbhChessDatabase(cbhPath.toString());
+        try {
+            reopened.scanGames();
+            SearchPattern pat = buildPosSearchPattern(targetBoard);
+            reopened.search(pat);
+            ArrayList<GameInfo> hits = reopened.getSearchResults();
+            assertEquals(4, hits.size(), "CBH parallel search with corrupt .cbg games must return all 4 valid hits");
+            assertTrue(containsId(hits, id0), "CBH hit before corrupt game missing");
+            assertTrue(containsId(hits, id1), "CBH hit after corrupt game in same chunk missing");
+            assertTrue(containsId(hits, id2), "CBH hit after corrupt game in next chunk missing");
+            assertTrue(containsId(hits, id3), "CBH hit in last chunk missing");
+        } finally {
+            reopened.close();
+        }
+
+        // Verify CbgPositionScanner catches per-game RuntimeException without propagating.
+        verifyScannerCatch(cbgPath, validOff0, targetBoard, DbKind.CBH);
+
+        // Verify CbhChessDatabase.search() isolates a failing worker Future per chunk.
+        if (Runtime.getRuntime().availableProcessors() >= 2) {
+            verifyChunkIsolation(tempDir.resolve("cbh_chunk_iso.cbh"), DbKind.CBH);
+        }
+    }
+
+    // Verify modern 2CBH parallel search isolates corrupt .2cbg games and failing worker chunks.
+    private static void verifyCorruptTwoCbgSearch(Path tempDir) throws IOException {
+        final int numThreads = Math.max(2, Runtime.getRuntime().availableProcessors());
+        final int chunkSize = 3;
+        final int totalGames = numThreads * chunkSize;
+        final int corruptIdx1 = 1;
+        final int corruptIdx2 = chunkSize;
+        final int validIdx0 = 0;
+        final int validIdx1 = 2;
+        final int validIdx2 = chunkSize + 1;
+        final int validIdx3 = totalGames - 1;
+        final int hugePayloadLen = 16_000_000;
+        final int overflowPushes = 70;
+
+        Path twoCbhPath = tempDir.resolve("corrupt_parallel.2cbh");
+        Path twoCbgPath = tempDir.resolve("corrupt_parallel.2cbg");
+        Game templateMatch = buildMatchingGame("Match");
+        Board targetBoard = templateMatch.getEndNode().getBoard().makeCopy();
+
+        long corruptOff1;
+        long corruptOff2;
+        long validOff0;
+        UUID id0;
+        UUID id1;
+        UUID id2;
+        UUID id3;
+
+        TwoCbhChessDatabase db = new TwoCbhChessDatabase();
+        db.createNew(twoCbhPath.toString());
+        try {
+            for (int i = 0; i < totalGames; i++) {
+                Game g;
+                if (i == validIdx0 || i == validIdx1 || i == validIdx2 || i == validIdx3) {
+                    g = buildMatchingGame("Valid " + i);
+                } else if (i == corruptIdx1 || i == corruptIdx2) {
+                    g = buildPaddedFillerGame("Corrupt " + i);
+                } else {
+                    g = buildSmallGame("Filler " + i, "Test", "2026.12.23", "1", "W", "B", "*");
+                }
+                db.appendGame(g);
+            }
+            ArrayList<GameInfo> idx = db.getIndex();
+            validOff0 = ((TwoCbhGameInfo) idx.get(validIdx0)).getCbgOffset();
+            corruptOff1 = ((TwoCbhGameInfo) idx.get(corruptIdx1)).getCbgOffset();
+            corruptOff2 = ((TwoCbhGameInfo) idx.get(corruptIdx2)).getCbgOffset();
+            id0 = idx.get(validIdx0).getId();
+            id1 = idx.get(validIdx1).getId();
+            id2 = idx.get(validIdx2).getId();
+            id3 = idx.get(validIdx3).getId();
+        } finally {
+            db.close();
+        }
+
+        // Inject corrupt .2cbg payloads in-place:
+        // (1) >16 pieces custom setup + castle without rook + stray words,
+        // (2) huge payloadLen past EOF + >64 nested 0xFFFD markers.
+        ByteArrayOutputStream bad1Out = new ByteArrayOutputStream();
+        int[] over16Words = buildOversizedTwoCbgWords(new int[]{TwoCbhMoveTable.CASTLE_WK, 0xFFFF});
+        writeTwoCbgBlock(bad1Out, over16Words);
+        byte[] badBlock1 = bad1Out.toByteArray();
+
+        int[] pushWords = new int[2 + overflowPushes + 2];
+        pushWords[0] = 0x0001;
+        pushWords[1] = 0xFFFC;
+        int wE4 = findTwoCbgMoveWord(4, 1, 4, 3, CONSTANTS.EMPTY);
+        pushWords[2] = wE4;
+        for (int i = 0; i < overflowPushes; i++) {
+            pushWords[3 + i] = 0xFFFD;
+        }
+        pushWords[3 + overflowPushes] = 0xFFFF;
+        ByteArrayOutputStream bad2Out = new ByteArrayOutputStream();
+        writeTwoCbgBlock(bad2Out, pushWords);
+        byte[] badBlock2 = bad2Out.toByteArray();
+        putI32LE(badBlock2, 8, hugePayloadLen);
+
+        try (FileChannel ch = FileChannel.open(twoCbgPath, StandardOpenOption.READ, StandardOpenOption.WRITE)) {
+            ch.write(ByteBuffer.wrap(badBlock1), corruptOff1);
+            ch.write(ByteBuffer.wrap(badBlock2), corruptOff2);
+        }
+
+        TwoCbhChessDatabase reopened = new TwoCbhChessDatabase(twoCbhPath.toString());
+        try {
+            reopened.scanGames();
+            SearchPattern pat = buildPosSearchPattern(targetBoard);
+            reopened.search(pat);
+            ArrayList<GameInfo> hits = reopened.getSearchResults();
+            assertEquals(4, hits.size(), "2CBH parallel search with corrupt .2cbg games must return all 4 valid hits");
+            assertTrue(containsId(hits, id0), "2CBH hit before corrupt game missing");
+            assertTrue(containsId(hits, id1), "2CBH hit after corrupt game in same chunk missing");
+            assertTrue(containsId(hits, id2), "2CBH hit after corrupt game in next chunk missing");
+            assertTrue(containsId(hits, id3), "2CBH hit in last chunk missing");
+        } finally {
+            reopened.close();
+        }
+
+        // Verify TwoCbgPositionScanner catches per-game RuntimeException without propagating.
+        verifyScannerCatch(twoCbgPath, validOff0, targetBoard, DbKind.TWO_CBH);
+
+        // Verify TwoCbhChessDatabase.search() isolates a failing worker Future per chunk.
+        if (Runtime.getRuntime().availableProcessors() >= 2) {
+            verifyChunkIsolation(tempDir.resolve("twocbh_chunk_iso.2cbh"), DbKind.TWO_CBH);
+        }
+    }
+
+    private static void verifyScannerCatch(
+            Path cbgPath, long validOffset, Board targetBoard, DbKind kind) throws IOException {
+        SearchPattern pat = buildPosSearchPattern(targetBoard);
+        Scid5FastSearchScanner throwingMatcher = new Scid5FastSearchScanner(pat) {
+            @Override
+            public boolean matches(ScidPosition pos) {
+                throw new RuntimeException("Simulated per-game scanner error");
+            }
+        };
+
+        String clsName = (kind == DbKind.CBH)
+                ? "org.asdfjkl.jfxchess.lib.CbhChessDatabase$CbgPositionScanner"
+                : "org.asdfjkl.jfxchess.lib.TwoCbhChessDatabase$TwoCbgPositionScanner";
+        String methodName = (kind == DbKind.CBH) ? "scanCbg" : "scanTwoCbg";
+
+        try (FileChannel ch = FileChannel.open(cbgPath, StandardOpenOption.READ)) {
+            Class<?> scannerCls = Class.forName(clsName);
+            Constructor<?> ctor = scannerCls.getDeclaredConstructor();
+            ctor.setAccessible(true);
+            Object scanner = ctor.newInstance();
+            Method scanMethod = scannerCls.getDeclaredMethod(
+                    methodName, FileChannel.class, long.class, Scid5FastSearchScanner.class);
+            scanMethod.setAccessible(true);
+
+            boolean matched = (boolean) scanMethod.invoke(scanner, ch, validOffset, throwingMatcher);
+            assertTrue(!matched, methodName + " must catch RuntimeException and return false");
+        } catch (InvocationTargetException e) {
+            throw new AssertionError(methodName + " propagated RuntimeException instead of isolating per game",
+                    e.getCause());
+        } catch (ReflectiveOperationException e) {
+            throw new RuntimeException("Failed to invoke " + clsName + "." + methodName, e);
+        }
+    }
+
+    private static void verifyChunkIsolation(Path dbPath, DbKind kind) throws IOException {
+        final int numThreads = Runtime.getRuntime().availableProcessors();
+        final int gamesPerChunk = 2;
+        final int totalGames = numThreads * gamesPerChunk;
+        final int expectedSurviving = (numThreads - 1) * gamesPerChunk;
+
+        Board d4Board = new Board(true);
+        d4Board.apply(new Move("d2d4"));
+        SearchPattern pat = buildPosSearchPattern(d4Board);
+
+        ChessDatabase db = ChessDatabase.createDatabase(dbPath.toString());
+        try {
+            for (int i = 0; i < totalGames; i++) {
+                Game g = (i < gamesPerChunk)
+                        ? buildQuickD4Game("Fast " + i)
+                        : buildDelayedD4Game("Slow " + i);
+                db.appendGame(g);
+            }
+            AtomicBoolean injectedFailure = new AtomicBoolean(false);
+            ProgressListener failingListener = new ProgressListener() {
+                @Override
+                public void onProgress(int percent) {
+                    if (percent < 100 && injectedFailure.compareAndSet(false, true)) {
+                        throw new RuntimeException("Simulated worker chunk failure");
+                    }
+                }
+
+                @Override
+                public boolean isCancelled() {
+                    return false;
+                }
+            };
+            db.search(pat, failingListener);
+            assertTrue(injectedFailure.get(), kind + " expected worker progress callback to trigger");
+            assertEquals(expectedSurviving, db.getSearchResults().size(),
+                    kind + " search() must isolate failed worker chunk and keep all surviving chunks");
+        } finally {
+            db.close();
+        }
+    }
+
+    // Verify Scid5RecordEmitter validates >16 pieces/side, moving color, castling rook, and slot 0 KING.
+    private static void verifyEmitterGuards(Path tempDir) throws IOException {
+        verifyTwoCbhEmitterGuards(tempDir);
+        verifyClassicCbhEmitterGuards(tempDir);
+    }
+
+    private static void verifyTwoCbhEmitterGuards(Path tempDir) throws IOException {
+        Path base = tempDir.resolve("emitter_guard_2cbh");
+        writeTwoCbhEmitterFixture(base);
+
+        Path scidOut = tempDir.resolve("emitter_guard_2cbh.si5");
+        int converted = CbhToScid5Converter.convert(Path.of(base.toString() + ".2cbh"), scidOut, null);
+        // 6 source games: [0]=valid e4 e5, [1]=>16 pieces (skipped), [2]=wrong color,
+        // [3]=castle no rook, [4]=slot 0 rook, [5]=valid d4 d5 -> 5 written.
+        assertEquals(5, converted, "2CBH emitter must skip >16-piece game and convert remaining 5 games");
+
+        Scid5ChessDatabase scid = new Scid5ChessDatabase(scidOut.toString());
+        try {
+            scid.scanGames();
+            ArrayList<GameInfo> idx = scid.getIndex();
+            assertEquals(5, idx.size(), "SCID5 index count after 2CBH emitter guard conversion");
+
+            // [0] Valid 1. e4 e5
+            assertEquals(Arrays.asList("e4", "e5"), collectMainlineSans(scid.loadGame(idx.get(0))),
+                    "Valid game 0 SANs preserved");
+
+            // [1] Wrong moving piece color (Black pawn moved on White's turn) -> 0 moves emitted
+            assertEquals(0, ((Scid5GameInfo) idx.get(1)).getHalfMoves(),
+                    "Wrong-color move must not be emitted to .sg5");
+            assertTrue(scid.loadGame(idx.get(1)).getRootNode().getVariations().isEmpty(),
+                    "Wrong-color game loads with 0 moves");
+
+            // [2] Castling without rook -> 0 moves emitted
+            assertEquals(0, ((Scid5GameInfo) idx.get(2)).getHalfMoves(),
+                    "Castling without rook must not be emitted to .sg5");
+            assertTrue(scid.loadGame(idx.get(2)).getRootNode().getVariations().isEmpty(),
+                    "Castle-without-rook game loads with 0 moves");
+
+            // [3] Slot 0 is ROOK (no White king) -> 0 moves emitted
+            assertEquals(0, ((Scid5GameInfo) idx.get(3)).getHalfMoves(),
+                    "Non-king slot 0 move must not be emitted as king move");
+            assertTrue(scid.loadGame(idx.get(3)).getRootNode().getVariations().isEmpty(),
+                    "Non-king slot 0 game loads with 0 moves");
+
+            // [4] Valid 1. d4 d5 after malformed games
+            assertEquals(Arrays.asList("d4", "d5"), collectMainlineSans(scid.loadGame(idx.get(4))),
+                    "Valid trailing game SANs preserved");
+        } finally {
+            scid.close();
+        }
+    }
+
+    private static void verifyClassicCbhEmitterGuards(Path tempDir) throws IOException {
+        Path base = tempDir.resolve("emitter_guard_cbh");
+        writeClassicCbhEmitterFixture(base);
+
+        Path scidOut = tempDir.resolve("emitter_guard_cbh.si5");
+        int converted = CbhToScid5Converter.convert(Path.of(base.toString() + ".cbh"), scidOut, null);
+        // 4 source games: [0]=valid e4 e5, [1]=>16 pieces (skipped), [2]=castle no rook, [3]=valid d4 d5.
+        assertEquals(3, converted, "Classic CBH emitter must skip >16-piece game and convert remaining 3 games");
+
+        Scid5ChessDatabase scid = new Scid5ChessDatabase(scidOut.toString());
+        try {
+            scid.scanGames();
+            ArrayList<GameInfo> idx = scid.getIndex();
+            assertEquals(3, idx.size(), "SCID5 index count after classic CBH emitter guard conversion");
+            assertEquals(Arrays.asList("e4", "e5"), collectMainlineSans(scid.loadGame(idx.get(0))),
+                    "Classic CBH valid game 0 SANs");
+            assertEquals(0, ((Scid5GameInfo) idx.get(1)).getHalfMoves(),
+                    "Classic CBH castle without rook must emit 0 moves");
+            assertEquals(Arrays.asList("d4", "d5"), collectMainlineSans(scid.loadGame(idx.get(2))),
+                    "Classic CBH valid trailing game SANs");
+        } finally {
+            scid.close();
+        }
+    }
+
+    private static void writeTwoCbhEmitterFixture(Path base) throws IOException {
+        // Minimal .2lid with 2 players and 1 tournament
+        int[] slotSizes = {1024, 1120, 220, 1024, 314, 532};
+        int stride = 4234;
+        byte[] lid = new byte[184 + 2 * stride];
+        putI32BE(lid, 0, 184);
+        putI32BE(lid, 4, 6);
+        long[] counts = {2, 1, 0, 0, 0, 0};
+        for (int s = 0; s < 6; s++) {
+            int doff = 8 + s * 20;
+            putI32BE(lid, doff, slotSizes[s]);
+            putI64BE(lid, doff + 4, counts[s]);
+            putI64BE(lid, doff + 12, -1L);
+        }
+        write2LidTwoStrings(lid, 184, "GuardW", "One");
+        write2LidTwoStrings(lid, 184 + stride, "GuardB", "Two");
+        write2LidTwoStrings(lid, 184 + 1024, "Lab", "EmitterTest");
+        Files.write(Path.of(base.toString() + ".2lid"), lid);
+        Files.write(Path.of(base.toString() + ".2cba"), new byte[16]);
+
+        int wE4 = findTwoCbgMoveWord(4, 1, 4, 3, CONSTANTS.EMPTY);
+        int wE5 = findTwoCbgMoveWord(4, 6, 4, 4, CONSTANTS.EMPTY);
+        int wD4 = findTwoCbgMoveWord(3, 1, 3, 3, CONSTANTS.EMPTY);
+        int wD5 = findTwoCbgMoveWord(3, 6, 3, 4, CONSTANTS.EMPTY);
+        int wE5E6 = findTwoCbgMoveWord(4, 4, 4, 5, CONSTANTS.EMPTY);
+        int wA1A2 = findTwoCbgMoveWord(0, 0, 0, 1, CONSTANTS.EMPTY);
+
+        int pWKingE1 = 0xC000 + 45 + 0 * 64 + (4 * 8 + 0);
+        int pWRookA1 = 0xC000 + 45 + 4 * 64 + (0 * 8 + 0);
+        int pBKingE8 = 0xC000 + 45 + 5 * 64 + (4 * 8 + 7);
+        int pBPawnE5 = 0xC000 + 733 + 4 * 6 + (4 - 1);
+
+        ByteArrayOutputStream cbgOut = new ByteArrayOutputStream();
+        long[] offs = new long[6];
+        // [0] Valid 1. e4 e5
+        offs[0] = cbgOut.size();
+        writeTwoCbgBlock(cbgOut, new int[]{0x0001, 0xFFFC, wE4, wE5, 0xFFFF});
+        // [1] Custom setup with 17 White pieces (> 16 limit)
+        offs[1] = cbgOut.size();
+        writeTwoCbgBlock(cbgOut, buildOversizedTwoCbgWords(new int[]{wE4, 0xFFFF}));
+        // [2] Wrong moving color: White to move, Black pawn e5->e6
+        offs[2] = cbgOut.size();
+        writeTwoCbgBlock(cbgOut, new int[]{
+            0x0001, 0xFFFB, 1, 0, 0, pWKingE1, pBKingE8, pBPawnE5, 0xFFFC, wE5E6, 0xFFFF
+        });
+        // [3] Castling without rook: Ke1, ke8, no Rh1, play O-O
+        offs[3] = cbgOut.size();
+        writeTwoCbgBlock(cbgOut, new int[]{
+            0x0001, 0xFFFB, 1, 0, 0, pWKingE1, pBKingE8, 0xFFFC, TwoCbhMoveTable.CASTLE_WK, 0xFFFF
+        });
+        // [4] Slot 0 is ROOK (no White king): Ra1, ke8, play a1->a2
+        offs[4] = cbgOut.size();
+        writeTwoCbgBlock(cbgOut, new int[]{
+            0x0001, 0xFFFB, 1, 0, 0, pWRookA1, pBKingE8, 0xFFFC, wA1A2, 0xFFFF
+        });
+        // [5] Valid 1. d4 d5
+        offs[5] = cbgOut.size();
+        writeTwoCbgBlock(cbgOut, new int[]{0x0001, 0xFFFC, wD4, wD5, 0xFFFF});
+        Files.write(Path.of(base.toString() + ".2cbg"), cbgOut.toByteArray());
+
+        byte[] tcbh = new byte[192 + 6 * 192];
+        putU16LE(tcbh, 0x0A, 192);
+        putI64LE(tcbh, 0x10, 7L);
+        int date = (2026 << 9) | (12 << 5) | 23;
+        for (int i = 0; i < 6; i++) {
+            writeTwoCbhRec(tcbh, 192 + i * 192, 0x01010001L, offs[i], 0L,
+                    0, 1, 0, -1L, -1L, 3, i + 1, 0, 0, 0, 0, date);
+        }
+        Files.write(Path.of(base.toString() + ".2cbh"), tcbh);
+    }
+
+    private static void writeClassicCbhEmitterFixture(Path base) throws IOException {
+        byte[] cbp = buildCbhEntityFile(32, 67, 2, (buf, off, idx) ->
+                putWin1252Fixed(buf, off + 9, 30, idx == 0 ? "GuardW" : "GuardB"));
+        byte[] cbt = buildCbhEntityFile(32, 99, 1, (buf, off, idx) -> {
+            putWin1252Fixed(buf, off + 9, 40, "ClassicGuard");
+            putWin1252Fixed(buf, off + 49, 30, "Lab");
+        });
+        Files.write(Path.of(base.toString() + ".cbp"), cbp);
+        Files.write(Path.of(base.toString() + ".cbt"), cbt);
+        Files.write(Path.of(base.toString() + ".cbc"), buildCbhEntityFile(32, 62, 0, (b, o, i) -> {
+        }));
+        Files.write(Path.of(base.toString() + ".cbs"), buildCbhEntityFile(32, 68, 0, (b, o, i) -> {
+        }));
+        byte[] cbaHdr = new byte[26];
+        putU16BE(cbaHdr, 0, 26);
+        Files.write(Path.of(base.toString() + ".cba"), cbaHdr);
+
+        ByteArrayOutputStream cbgOut = new ByteArrayOutputStream();
+        byte[] cbgHdr = new byte[26];
+        putU16BE(cbgHdr, 0, 26);
+        cbgOut.writeBytes(cbgHdr);
+
+        long[] offs = new long[4];
+        // [0] Valid 1. e4 e5
+        offs[0] = cbgOut.size();
+        for (int b : encryptCbg(Arrays.asList(0xFF, 0xFF, 0x0C), false, null)) {
+            cbgOut.write(b);
+        }
+        // [1] Custom 28-byte setup with 17 White pieces
+        offs[1] = cbgOut.size();
+        for (int b : encryptCbg(Arrays.asList(0x0C), true, buildOversizedSetup28())) {
+            cbgOut.write(b);
+        }
+        // [2] Custom 28-byte setup Ke1 vs ke8 (no rook) + OP_CASTLE_K (0x76)
+        offs[2] = cbgOut.size();
+        byte[] kingsOnly = buildKingsOnlySetup28();
+        for (int b : encryptCbg(Arrays.asList(0x76, 0x0C), true, kingsOnly)) {
+            cbgOut.write(b);
+        }
+        // [3] Valid 1. d4 d5 (Pd slot 3 double push: 0x0B)
+        offs[3] = cbgOut.size();
+        for (int b : encryptCbg(Arrays.asList(0x0B, 0x0B, 0x0C), false, null)) {
+            cbgOut.write(b);
+        }
+        Files.write(Path.of(base.toString() + ".cbg"), cbgOut.toByteArray());
+
+        byte[] cbh = new byte[46 + 4 * 46];
+        cbh[4] = 46;
+        cbh[5] = 1;
+        putI32BE(cbh, 6, 5);
+        int date = (2026 << 9) | (12 << 5) | 23;
+        for (int i = 0; i < 4; i++) {
+            writeCbhRecord(cbh, 46 + i * 46, 0x01, offs[i], 0, 0, 1, 0, 0, 0, date, 3, i + 1, 0, 0, 0, 0);
+        }
+        Files.write(Path.of(base.toString() + ".cbh"), cbh);
+    }
+
+    private static SearchPattern buildPosSearchPattern(Board targetBoard) {
+        SearchPattern pat = new SearchPattern();
+        pat.setSearchGameData(false);
+        pat.setSearchPosition(true);
+        pat.setSearchTurn(SearchPattern.TURN_ANY);
+        pat.setSearchBoard(targetBoard.makeCopy());
+        return pat;
+    }
+
+    private static Game buildMatchingGame(String event) {
+        Game g = buildSmallGame(event, "Test", "2026.12.23", "1", "W", "B", "*");
+        g.getRootNode().getVariations().clear();
+        g.setCurrent(g.getRootNode());
+        String[] moves = {"d2d4", "d7d5", "g1f3", "g8f6", "c1g5"};
+        for (String uci : moves) {
+            g.applyMove(new Move(uci));
+        }
+        g.setCurrent(g.getRootNode());
+        return g;
+    }
+
+    private static Game buildPaddedFillerGame(String event) {
+        Game g = buildSmallGame(event, "Test", "2026.12.23", "1", "W", "B", "*");
+        g.getRootNode().getVariations().clear();
+        g.setCurrent(g.getRootNode());
+        // Enough moves so any injected corrupt block fits in-place without spilling into next game.
+        for (int i = 0; i < 40; i++) {
+            g.applyMove(new Move("g1f3"));
+            g.applyMove(new Move("g8f6"));
+            g.applyMove(new Move("f3g1"));
+            g.applyMove(new Move("f6g8"));
+        }
+        g.setCurrent(g.getRootNode());
+        return g;
+    }
+
+    private static Game buildQuickD4Game(String event) {
+        Game g = buildSmallGame(event, "Test", "2026.12.23", "1", "W", "B", "*");
+        g.getRootNode().getVariations().clear();
+        g.setCurrent(g.getRootNode());
+        g.applyMove(new Move("d2d4"));
+        g.setCurrent(g.getRootNode());
+        return g;
+    }
+
+    private static Game buildDelayedD4Game(String event) {
+        Game g = buildSmallGame(event, "Test", "2026.12.23", "1", "W", "B", "*");
+        g.getRootNode().getVariations().clear();
+        g.setCurrent(g.getRootNode());
+        for (int i = 0; i < 20; i++) {
+            g.applyMove(new Move("g1f3"));
+            g.applyMove(new Move("g8f6"));
+            g.applyMove(new Move("f3g1"));
+            g.applyMove(new Move("f6g8"));
+        }
+        g.applyMove(new Move("d2d4"));
+        g.setCurrent(g.getRootNode());
+        return g;
+    }
+
+    private static byte[] buildOversizedSetup28() {
+        // 17 White pieces (full rank 1 + full rank 2 + extra pawn on d3) + Black King on e8.
+        byte[] setup28 = new byte[28];
+        setup28[0] = 0x01;
+        setup28[1] = 0x00;
+        setup28[2] = 0x00;
+        setup28[3] = 0x01;
+        int bitPos = 0;
+        for (int cm = 0; cm < 64; cm++) {
+            int file = cm >> 3;
+            int rank = cm & 7;
+            int code = -1;
+            if (rank == 0) {
+                code = (file == 4) ? 0b10001 : 0b10110; // White King on e1, White pawns elsewhere
+            } else if (rank == 1) {
+                code = 0b10110; // 8 White pawns on rank 2
+            } else if (file == 3 && rank == 2) {
+                code = 0b10110; // 17th White piece on d3
+            } else if (file == 4 && rank == 7) {
+                code = 0b11001; // Black King on e8
+            }
+            if (code == -1) {
+                bitPos++;
+            } else {
+                for (int b = 4; b >= 0; b--) {
+                    writeBit(setup28, 4, bitPos++, (code >>> b) & 1);
+                }
+            }
+        }
+        return setup28;
+    }
+
+    private static byte[] buildKingsOnlySetup28() {
+        byte[] setup28 = new byte[28];
+        setup28[0] = 0x01;
+        setup28[1] = 0x00;
+        setup28[2] = 0x00;
+        setup28[3] = 0x01;
+        int bitPos = 0;
+        for (int cm = 0; cm < 64; cm++) {
+            int code = -1;
+            if (cm == 32) {
+                code = 0b10001; // White King on e1
+            } else if (cm == 39) {
+                code = 0b11001; // Black King on e8
+            }
+            if (code == -1) {
+                bitPos++;
+            } else {
+                for (int b = 4; b >= 0; b--) {
+                    writeBit(setup28, 4, bitPos++, (code >>> b) & 1);
+                }
+            }
+        }
+        return setup28;
+    }
+
+    private static int[] buildOversizedTwoCbgWords(int[] tailMoves) {
+        // 17 White pieces (King e1 + 8 Queens on rank 3 + 8 Pawns on rank 2) + Black King e8.
+        ArrayList<Integer> words = new ArrayList<>();
+        words.add(0x0001);
+        words.add(0xFFFB);
+        words.add(1);
+        words.add(0);
+        words.add(0);
+        words.add(0xC000 + 45 + 0 * 64 + (4 * 8 + 0)); // White King e1
+        words.add(0xC000 + 45 + 5 * 64 + (4 * 8 + 7)); // Black King e8
+        for (int file = 0; file < 8; file++) {
+            words.add(0xC000 + 45 + 1 * 64 + (file * 8 + 2)); // 8 White Queens on rank 3
+            words.add(0xC000 + 685 + file * 6 + (1 - 1));     // 8 White Pawns on rank 2
+        }
+        words.add(0xFFFC);
+        for (int m : tailMoves) {
+            words.add(m);
+        }
+        int[] out = new int[words.size()];
+        for (int i = 0; i < words.size(); i++) {
+            out[i] = words.get(i);
+        }
+        return out;
+    }
+
+    private static boolean containsId(List<GameInfo> list, UUID id) {
+        for (int i = 0; i < list.size(); i++) {
+            if (id.equals(list.get(i).getId())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static void verifyCbhDatabase(String openPath) throws IOException {
         CbhChessDatabase db = new CbhChessDatabase();
         try {
@@ -595,6 +1242,9 @@ public final class TestCbhSupport {
                 dbB.close();
             }
 
+            // Case C: Parallel search corrupt-record isolation & per-chunk Future recovery
+            verifyCorruptTwoCbgSearch(tempDir);
+
             System.out.println("  syntheticTwoCbhAnd2LidEdgeCasesTest PASSED.");
         } catch (IOException e) {
             throw new RuntimeException(e);
@@ -676,6 +1326,9 @@ public final class TestCbhSupport {
 
             // 4. Classic .cbg read-length clamp must not truncate >2 GiB file sizes
             verifyCbgLargeFileReadClamp();
+
+            // 5. Converter Scid5RecordEmitter guards (>16 pieces, color, castling rook, slot 0 KING)
+            verifyEmitterGuards(tempDir);
 
             System.out.println("  syntheticCbhAndTwoCbhToScid5RoundTripTest PASSED.");
         } catch (IOException e) {

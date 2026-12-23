@@ -1764,10 +1764,18 @@ public class TwoCbhChessDatabase implements ChessDatabase {
         ExecutorService executor = Executors.newFixedThreadPool(numThreads);
         try {
             List<Future<List<GameInfo>>> futures = executor.invokeAll(tasks);
+            // Isolate worker chunk errors so one failed Future never drops later chunks.
             for (Future<List<GameInfo>> f : futures) {
-                searchResults.addAll(f.get());
+                try {
+                    searchResults.addAll(f.get());
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                } catch (Exception ignored) {
+                }
             }
-        } catch (Exception ignored) {
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         } finally {
             executor.shutdown();
         }
@@ -1884,11 +1892,30 @@ public class TwoCbhChessDatabase implements ChessDatabase {
      * {@link ScidPosition} and {@link Scid5FastSearchScanner#matches(ScidPosition)}.
      */
     private static final class TwoCbgPositionScanner {
-        private final byte[] hdr = new byte[24];
-        private byte[] buf = new byte[16384];
+        private static final int TWO_CBG_HDR_SIZE = 24;
+        private static final int MIN_PAYLOAD_LEN = 4;
+        private static final int MAX_PAYLOAD_LEN = 16_777_216;
+        private static final int INITIAL_BUF_SIZE = 16384;
+        private static final int MAX_VAR_DEPTH = 64;
+        private static final int BOARD_SQUARES = 64;
+        private static final int WORD_HEADER = 0x0001;
+        private static final int WORD_STD_START = 0xFFFC;
+        private static final int WORD_CUSTOM_SETUP = 0xFFFB;
+        private static final int WORD_NULL_MOVE = 0xFFFA;
+        private static final int WORD_VAR_START = 0xFFFD;
+        private static final int WORD_VAR_END = 0xFFFF;
+        private static final int SQ_C1 = 2;
+        private static final int SQ_E1 = 4;
+        private static final int SQ_G1 = 6;
+        private static final int SQ_C8 = 58;
+        private static final int SQ_E8 = 60;
+        private static final int SQ_G8 = 62;
+
+        private final byte[] hdr = new byte[TWO_CBG_HDR_SIZE];
+        private byte[] buf = new byte[INITIAL_BUF_SIZE];
         private final ScidPosition scidPos = new ScidPosition();
         private final ScidPosition prevPos = new ScidPosition();
-        private final ScidPosition[] posStack = new ScidPosition[64];
+        private final ScidPosition[] posStack = new ScidPosition[MAX_VAR_DEPTH];
         private final String[] fenOut = new String[1];
 
         TwoCbgPositionScanner() {
@@ -1897,22 +1924,52 @@ public class TwoCbhChessDatabase implements ChessDatabase {
             }
         }
 
+        // Isolate per-game decode errors so one corrupt .2cbg record never aborts a chunk.
         boolean scanTwoCbg(FileChannel channel, long cbgOffset, Scid5FastSearchScanner matcher) throws IOException {
-            if (cbgOffset < 0) {
+            try {
+                return scanTwoCbgStream(channel, cbgOffset, matcher);
+            } catch (RuntimeException e) {
                 return false;
             }
-            if (readUpToAt(channel, cbgOffset, hdr, 24) < 24) {
+        }
+
+        private boolean scanTwoCbgStream(
+                FileChannel channel, long cbgOffset, Scid5FastSearchScanner matcher) throws IOException {
+            if (channel == null
+                    || matcher == null
+                    || cbgOffset < 0L
+                    || cbgOffset > Long.MAX_VALUE - TWO_CBG_HDR_SIZE) {
+                return false;
+            }
+            if (readUpToAt(channel, cbgOffset, hdr, TWO_CBG_HDR_SIZE) < TWO_CBG_HDR_SIZE) {
                 return false;
             }
             long magic = CbCommon.readI64LE(hdr, 0);
             int payloadLen = CbCommon.readI32LE(hdr, 8);
-            if (magic != TWO_CBG_MAGIC || payloadLen < 4 || payloadLen > 16_777_216) {
+            if (magic != TWO_CBG_MAGIC || payloadLen < MIN_PAYLOAD_LEN || payloadLen > MAX_PAYLOAD_LEN) {
                 return false;
             }
-            if (buf.length < payloadLen) {
-                buf = new byte[Math.max(payloadLen, buf.length * 2)];
+
+            // Clamp oversized corrupt payloadLen against remaining file size before growing buf.
+            if (payloadLen > buf.length) {
+                long fileSize = channel.size();
+                long dataStart = cbgOffset + TWO_CBG_HDR_SIZE;
+                if (dataStart >= fileSize) {
+                    return false;
+                }
+                payloadLen = (int) Math.min((long) payloadLen, fileSize - dataStart);
+                if (payloadLen < MIN_PAYLOAD_LEN) {
+                    return false;
+                }
+                if (buf.length < payloadLen) {
+                    buf = new byte[Math.max(payloadLen, buf.length * 2)];
+                }
             }
-            int read = readUpToAt(channel, cbgOffset + 24L, buf, payloadLen);
+
+            int read = readUpToAt(channel, cbgOffset + TWO_CBG_HDR_SIZE, buf, payloadLen);
+            if (read < MIN_PAYLOAD_LEN || read > buf.length) {
+                return false;
+            }
             int wordCount = read / 2;
             if (wordCount < 2) {
                 return false;
@@ -1920,12 +1977,13 @@ public class TwoCbhChessDatabase implements ChessDatabase {
             int w0 = CbCommon.readU16LE(buf, 0);
             int w1 = CbCommon.readU16LE(buf, 2);
             int wIdx;
-            if (w0 == 0x0001 && w1 == 0xFFFC) {
+            if (w0 == WORD_HEADER && w1 == WORD_STD_START) {
                 scidPos.stdStart();
                 wIdx = 2;
-            } else if (w0 == 0x0001 && w1 == 0xFFFB) {
+            } else if (w0 == WORD_HEADER && w1 == WORD_CUSTOM_SETUP) {
+                fenOut[0] = null;
                 wIdx = TwoCbhMoveTable.decodeSetup(buf, read, fenOut);
-                if (fenOut[0] == null) {
+                if (fenOut[0] == null || wIdx < 0 || wIdx > wordCount) {
                     return false;
                 }
                 scidPos.setupFen(fenOut[0]);
@@ -1940,17 +1998,31 @@ public class TwoCbhChessDatabase implements ChessDatabase {
             prevPos.copyFrom(scidPos);
             boolean hasPrev = false;
             int depth = 0;
+            int varOverflow = 0;
+            int endByte = wordCount * 2;
             while (wIdx < wordCount) {
-                int w = CbCommon.readU16LE(buf, wIdx * 2);
+                int bytePos = wIdx * 2;
+                if (bytePos < 0 || bytePos + 2 > endByte) {
+                    break;
+                }
+                int w = CbCommon.readU16LE(buf, bytePos);
                 wIdx++;
-                if (w == 0xFFFD) {
-                    if (hasPrev && depth < posStack.length) {
+                if (w == WORD_VAR_START) {
+                    if (varOverflow > 0) {
+                        varOverflow++;
+                    } else if (hasPrev && depth < posStack.length) {
                         posStack[depth].copyFrom(prevPos);
                         depth++;
+                    } else if (hasPrev) {
+                        varOverflow++;
                     }
                     continue;
                 }
-                if (w == 0xFFFF) {
+                if (w == WORD_VAR_END) {
+                    if (varOverflow > 0) {
+                        varOverflow--;
+                        continue;
+                    }
                     if (depth == 0) {
                         break;
                     }
@@ -1959,34 +2031,48 @@ public class TwoCbhChessDatabase implements ChessDatabase {
                     hasPrev = false;
                     continue;
                 }
-                prevPos.copyFrom(scidPos);
-                hasPrev = true;
-                if (w == 0xFFFA) {
+                if (varOverflow > 0) {
+                    continue;
+                }
+                if (w == WORD_NULL_MOVE) {
+                    prevPos.copyFrom(scidPos);
+                    hasPrev = true;
                     scidPos.toMove = 1 - scidPos.toMove;
                 } else if (w >= 1 && w <= TwoCbhMoveTable.TABLE_SIZE) {
                     int packed = TwoCbhMoveTable.MOVES[w];
                     int fromSq = TwoCbhMoveTable.fromSq64(packed);
                     int toSq = TwoCbhMoveTable.toSq64(packed);
+                    if (!isValidSq(fromSq) || !isValidSq(toSq)) {
+                        break;
+                    }
                     int promo = CbhChessDatabase.toScidPromo(TwoCbhMoveTable.promoConst(packed));
-                    boolean isKing = scidPos.listPos[fromSq] == 0;
+                    boolean isKing = scidPos.board[fromSq] == ScidPosition.KING
+                            && scidPos.color[fromSq] == scidPos.toMove
+                            && scidPos.listPos[fromSq] == 0;
                     boolean castleK = false;
                     boolean castleQ = false;
                     if (isKing) {
                         if (scidPos.toMove == ScidPosition.WHITE) {
-                            if (fromSq == 4 && toSq == 6) {
+                            if (fromSq == SQ_E1 && toSq == SQ_G1) {
                                 castleK = true;
-                            } else if (fromSq == 4 && toSq == 2) {
+                            } else if (fromSq == SQ_E1 && toSq == SQ_C1) {
                                 castleQ = true;
                             }
                         } else {
-                            if (fromSq == 60 && toSq == 62) {
+                            if (fromSq == SQ_E8 && toSq == SQ_G8) {
                                 castleK = true;
-                            } else if (fromSq == 60 && toSq == 58) {
+                            } else if (fromSq == SQ_E8 && toSq == SQ_C8) {
                                 castleQ = true;
                             }
                         }
                     }
+                    prevPos.copyFrom(scidPos);
+                    hasPrev = true;
+                    int prevTurn = scidPos.toMove;
                     scidPos.doMove(fromSq, toSq, promo, castleK, castleQ);
+                    if (scidPos.toMove == prevTurn) {
+                        break;
+                    }
                 } else {
                     continue;
                 }
@@ -1995,6 +2081,10 @@ public class TwoCbhChessDatabase implements ChessDatabase {
                 }
             }
             return false;
+        }
+
+        private static boolean isValidSq(int sq) {
+            return sq >= 0 && sq < BOARD_SQUARES;
         }
     }
 

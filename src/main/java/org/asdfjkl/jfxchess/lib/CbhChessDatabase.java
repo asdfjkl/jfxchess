@@ -1765,10 +1765,18 @@ public class CbhChessDatabase implements ChessDatabase {
         ExecutorService executor = Executors.newFixedThreadPool(numThreads);
         try {
             List<Future<List<GameInfo>>> futures = executor.invokeAll(tasks);
+            // Isolate worker chunk errors so one failed Future never drops later chunks.
             for (Future<List<GameInfo>> f : futures) {
-                searchResults.addAll(f.get());
+                try {
+                    searchResults.addAll(f.get());
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                } catch (Exception ignored) {
+                }
             }
-        } catch (Exception ignored) {
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         } finally {
             executor.shutdown();
         }
@@ -1885,57 +1893,103 @@ public class CbhChessDatabase implements ChessDatabase {
      * {@link ScidPosition} and {@link Scid5FastSearchScanner#matches(ScidPosition)}.
      */
     private static final class CbgPositionScanner {
-        private byte[] buf = new byte[16384];
+        private static final int INITIAL_BUF_SIZE = 16384;
+        private static final int MAX_VAR_DEPTH = 64;
+        private static final int BOARD_SQUARES = 64;
+        private static final int CBG_BLOCK_HDR_SIZE = 4;
+        private static final int MAX_CBG_BLOCK_LEN = 16_777_216;
+        private static final int CUSTOM_SETUP_LEN = 28;
+        private static final int HDR_GUIDING_MASK = 0x80000000;
+        private static final int HDR_CUSTOM_SETUP_MASK = 0x40000000;
+        private static final int HDR_BLOCK_LEN_MASK = 0x00FFFFFF;
+        private static final int WHITE_BACK_RANK = 0;
+        private static final int BLACK_BACK_RANK = 56;
+        private static final int KING_FILE = 4;
+        private static final int CASTLE_K_FILE = 6;
+        private static final int CASTLE_Q_FILE = 2;
+
+        private byte[] buf = new byte[INITIAL_BUF_SIZE];
         private final CbhCrypto.RosterState roster = new CbhCrypto.RosterState();
         private final ScidPosition scidPos = new ScidPosition();
-        private final CbhCrypto.RosterState[] rosterStack = new CbhCrypto.RosterState[64];
-        private final ScidPosition[] posStack = new ScidPosition[64];
+        private final CbhCrypto.RosterState[] rosterStack = new CbhCrypto.RosterState[MAX_VAR_DEPTH];
+        private final ScidPosition[] posStack = new ScidPosition[MAX_VAR_DEPTH];
 
         CbgPositionScanner() {
-            for (int i = 0; i < 64; i++) {
+            for (int i = 0; i < MAX_VAR_DEPTH; i++) {
                 rosterStack[i] = new CbhCrypto.RosterState();
                 posStack[i] = new ScidPosition();
             }
         }
 
+        // Isolate per-game decode errors so one corrupt .cbg record never aborts a chunk.
         boolean scanCbg(FileChannel channel, long cbgOffset, Scid5FastSearchScanner matcher) throws IOException {
-            if (cbgOffset < 26L) {
+            try {
+                return scanCbgStream(channel, cbgOffset, matcher);
+            } catch (RuntimeException e) {
                 return false;
             }
-            if (buf.length < 4) {
-                buf = new byte[16384];
+        }
+
+        private boolean scanCbgStream(
+                FileChannel channel, long cbgOffset, Scid5FastSearchScanner matcher) throws IOException {
+            if (channel == null
+                    || matcher == null
+                    || cbgOffset < CBG_HEADER_SIZE
+                    || cbgOffset > Long.MAX_VALUE - CBG_BLOCK_HDR_SIZE) {
+                return false;
             }
-            if (readUpToAt(channel, cbgOffset, buf, 4) < 4) {
+            if (buf.length < CBG_BLOCK_HDR_SIZE) {
+                buf = new byte[INITIAL_BUF_SIZE];
+            }
+            if (readUpToAt(channel, cbgOffset, buf, CBG_BLOCK_HDR_SIZE) < CBG_BLOCK_HDR_SIZE) {
                 return false;
             }
             int hdr1 = CbCommon.readI32BE(buf, 0);
-            if ((hdr1 & 0x80000000) != 0) {
+            if ((hdr1 & HDR_GUIDING_MASK) != 0) {
                 return false;
             }
-            int blockLen = hdr1 & 0x00FFFFFF;
-            if (blockLen < 4 || blockLen > 16_777_216) {
+            int blockLen = hdr1 & HDR_BLOCK_LEN_MASK;
+            if (blockLen < CBG_BLOCK_HDR_SIZE || blockLen > MAX_CBG_BLOCK_LEN) {
                 return false;
             }
-            int payloadLen = blockLen - 4;
+            int payloadLen = blockLen - CBG_BLOCK_HDR_SIZE;
             if (payloadLen == 0) {
                 scidPos.stdStart();
                 return matcher.matches(scidPos);
             }
-            if (buf.length < payloadLen) {
-                buf = new byte[Math.max(payloadLen, buf.length * 2)];
+
+            // Clamp oversized corrupt blockLen against remaining file size before growing buf.
+            if (payloadLen > buf.length) {
+                long fileSize = channel.size();
+                long dataStart = cbgOffset + CBG_BLOCK_HDR_SIZE;
+                if (dataStart >= fileSize) {
+                    return false;
+                }
+                payloadLen = (int) Math.min((long) payloadLen, fileSize - dataStart);
+                if (payloadLen <= 0) {
+                    return false;
+                }
+                if (buf.length < payloadLen) {
+                    buf = new byte[Math.max(payloadLen, buf.length * 2)];
+                }
             }
-            int actual = readUpToAt(channel, cbgOffset + 4L, buf, payloadLen);
-            if (actual <= 0) {
+
+            int actual = readUpToAt(channel, cbgOffset + CBG_BLOCK_HDR_SIZE, buf, payloadLen);
+            if (actual <= 0 || actual > buf.length) {
                 return false;
             }
 
             int pos = 0;
-            if ((hdr1 & 0x40000000) != 0) {
-                if (actual < 28) {
+            int end = actual;
+            if ((hdr1 & HDR_CUSTOM_SETUP_MASK) != 0) {
+                if (end < CUSTOM_SETUP_LEN) {
                     return false;
                 }
                 String fen = CbhCrypto.decodeCustomSetup(buf, 0, roster);
-                pos = 28;
+                if (fen == null || fen.isEmpty()) {
+                    return false;
+                }
+                pos = CUSTOM_SETUP_LEN;
                 scidPos.setupFen(fen);
             } else {
                 roster.resetStandard();
@@ -1947,19 +2001,26 @@ public class CbhChessDatabase implements ChessDatabase {
             }
 
             int depth = 0;
+            int varOverflow = 0;
             int mc = 0;
-            while (pos < actual) {
+            while (pos < end) {
                 int dec = (buf[pos++] - mc) & 0xFF;
                 int kind = CbhCrypto.OP_KIND[dec];
                 if (kind == CbhCrypto.OP_PUSH) {
-                    if (depth < rosterStack.length) {
+                    if (varOverflow == 0 && depth < rosterStack.length) {
                         rosterStack[depth].copyFrom(roster);
                         posStack[depth].copyFrom(scidPos);
                         depth++;
+                    } else {
+                        varOverflow++;
                     }
                     continue;
                 }
                 if (kind == CbhCrypto.OP_POP) {
+                    if (varOverflow > 0) {
+                        varOverflow--;
+                        continue;
+                    }
                     if (depth == 0) {
                         break;
                     }
@@ -1971,8 +2032,26 @@ public class CbhChessDatabase implements ChessDatabase {
                 if (kind == CbhCrypto.OP_SKIP) {
                     continue;
                 }
+                if (varOverflow > 0) {
+                    if (kind == CbhCrypto.OP_ESCAPE) {
+                        if (end - pos < 2) {
+                            break;
+                        }
+                        pos += 2;
+                        mc = (mc + 1) & 0xFF;
+                    } else if (kind == CbhCrypto.OP_NULL
+                            || kind == CbhCrypto.OP_CASTLE_K
+                            || kind == CbhCrypto.OP_CASTLE_Q
+                            || kind == CbhCrypto.OP_MOVE) {
+                        mc = (mc + 1) & 0xFF;
+                    } else {
+                        break;
+                    }
+                    continue;
+                }
+
                 if (kind == CbhCrypto.OP_ESCAPE) {
-                    if (pos + 2 > actual) {
+                    if (end - pos < 2) {
                         break;
                     }
                     int x1 = buf[pos++] & 0xFF;
@@ -1990,43 +2069,51 @@ public class CbhChessDatabase implements ChessDatabase {
                     int fromSq = ((fsqCm & 7) << 3) | (fsqCm >> 3);
                     int ty = tsqCm & 7;
                     int toSq = (ty << 3) | (tsqCm >> 3);
+                    if (!isValidSq(fromSq) || !isValidSq(toSq)) {
+                        break;
+                    }
                     int movingPiece = roster.board[fromSq];
+                    if (movingPiece == CONSTANTS.EMPTY) {
+                        break;
+                    }
                     int promoConst = CONSTANTS.EMPTY;
                     if ((movingPiece & 0x07) == CONSTANTS.PAWN && (ty == 0 || ty == 7)) {
                         promoConst = CbhCrypto.promoCodeToConstant((b1 >>> 4) & 0x03);
                     }
+                    int prevTurn = scidPos.toMove;
                     roster.applyMove(fromSq, toSq, promoConst);
                     scidPos.doMove(fromSq, toSq, toScidPromo(promoConst), false, false);
+                    if (scidPos.toMove == prevTurn) {
+                        break;
+                    }
                 } else {
                     mc = (mc + 1) & 0xFF;
                     if (kind == CbhCrypto.OP_NULL) {
                         roster.toMove = 1 - roster.toMove;
                         scidPos.toMove = 1 - scidPos.toMove;
                     } else if (kind == CbhCrypto.OP_CASTLE_K) {
-                        int baseSq;
-                        if (roster.toMove == 0) {
-                            baseSq = 0;
-                        } else {
-                            baseSq = 56;
-                        }
+                        int baseSq = (roster.toMove == 0) ? WHITE_BACK_RANK : BLACK_BACK_RANK;
+                        int prevTurn = scidPos.toMove;
                         roster.applyCastle(true);
-                        scidPos.doMove(baseSq + 4, baseSq + 6, ScidPosition.EMPTY, true, false);
-                    } else if (kind == CbhCrypto.OP_CASTLE_Q) {
-                        int baseSq;
-                        if (roster.toMove == 0) {
-                            baseSq = 0;
-                        } else {
-                            baseSq = 56;
+                        scidPos.doMove(baseSq + KING_FILE, baseSq + CASTLE_K_FILE, ScidPosition.EMPTY, true, false);
+                        if (scidPos.toMove == prevTurn) {
+                            break;
                         }
+                    } else if (kind == CbhCrypto.OP_CASTLE_Q) {
+                        int baseSq = (roster.toMove == 0) ? WHITE_BACK_RANK : BLACK_BACK_RANK;
+                        int prevTurn = scidPos.toMove;
                         roster.applyCastle(false);
-                        scidPos.doMove(baseSq + 4, baseSq + 2, ScidPosition.EMPTY, false, true);
+                        scidPos.doMove(baseSq + KING_FILE, baseSq + CASTLE_Q_FILE, ScidPosition.EMPTY, false, true);
+                        if (scidPos.toMove == prevTurn) {
+                            break;
+                        }
                     } else if (kind == CbhCrypto.OP_MOVE) {
                         int pieceType = CbhCrypto.OP_PIECE_TYPE[dec];
                         int slot = CbhCrypto.OP_SLOT[dec];
                         int dx = CbhCrypto.OP_DX[dec];
                         int dy = CbhCrypto.OP_DY[dec];
                         int fromSq = roster.getPieceSquare(pieceType, slot);
-                        if (fromSq < 0) {
+                        if (!isValidSq(fromSq)) {
                             break;
                         }
                         int fx = fromSq & 7;
@@ -2041,8 +2128,15 @@ public class CbhChessDatabase implements ChessDatabase {
                             ty = (fy + dy) & 7;
                         }
                         int toSq = (ty << 3) | tx;
+                        if (!isValidSq(toSq)) {
+                            break;
+                        }
+                        int prevTurn = scidPos.toMove;
                         roster.applyMove(fromSq, toSq, CONSTANTS.EMPTY);
                         scidPos.doMove(fromSq, toSq, ScidPosition.EMPTY, false, false);
+                        if (scidPos.toMove == prevTurn) {
+                            break;
+                        }
                     } else {
                         break;
                     }
@@ -2052,6 +2146,10 @@ public class CbhChessDatabase implements ChessDatabase {
                 }
             }
             return false;
+        }
+
+        private static boolean isValidSq(int sq) {
+            return sq >= 0 && sq < BOARD_SQUARES;
         }
     }
 

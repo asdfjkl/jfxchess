@@ -523,6 +523,34 @@ public final class CbhToScid5Converter {
     }
 
     private static final class Scid5RecordEmitter {
+        private static final int BOARD_SQUARES = 64;
+        private static final int BOARD_FILES = 8;
+        private static final int BOARD_RANKS = 8;
+        private static final int MAX_SIDE_PIECES = 16;
+        private static final int MOVE_NULL = 0x00;
+        private static final int MOVE_CASTLE_Q = 0x09;
+        private static final int MOVE_CASTLE_K = 0x0A;
+        private static final int QUEEN_DIAG_OFFSET = 64;
+        private static final int SQ_A1 = 0;
+        private static final int SQ_C1 = 2;
+        private static final int SQ_D1 = 3;
+        private static final int SQ_E1 = 4;
+        private static final int SQ_F1 = 5;
+        private static final int SQ_G1 = 6;
+        private static final int SQ_H1 = 7;
+        private static final int SQ_A8 = 56;
+        private static final int SQ_C8 = 58;
+        private static final int SQ_D8 = 59;
+        private static final int SQ_E8 = 60;
+        private static final int SQ_F8 = 61;
+        private static final int SQ_G8 = 62;
+        private static final int SQ_H8 = 63;
+
+        private enum CastleSide {
+            KINGSIDE,
+            QUEENSIDE
+        }
+
         final ByteBufferWriter tagsBuf = new ByteBufferWriter(128);
         final ByteBufferWriter movesBuf = new ByteBufferWriter(4096);
         final ByteBufferWriter commentsBuf = new ByteBufferWriter(1024);
@@ -587,8 +615,11 @@ public final class CbhToScid5Converter {
             tagsBuf.write(0x00);
 
             if (customStart && customFen != null && !customFen.isEmpty()) {
+                if (!setupCustomFen(customFen)) {
+                    System.err.println("SCID5 converter: skipping game with invalid custom FEN (>16 pieces/side)");
+                    return false;
+                }
                 flags |= Scid5GameInfo.FLAG_CUSTOM_START;
-                scidPos.setupFen(customFen);
             } else {
                 customStart = false;
                 scidPos.stdStart();
@@ -798,66 +829,83 @@ public final class CbhToScid5Converter {
         }
 
         private boolean encodeSingleArenaMove(Arena arena, int nodeIdx, boolean isMainline) {
+            if (nodeIdx < 0 || nodeIdx >= arena.count) {
+                return false;
+            }
             byte mf = arena.moveFlags[nodeIdx];
             if ((mf & 0x04) != 0) {
-                movesBuf.write(0x00);
+                if (scidPos.toMove != WHITE && scidPos.toMove != BLACK) {
+                    return false;
+                }
+                movesBuf.write(MOVE_NULL);
                 scidPos.toMove = 1 - scidPos.toMove;
             } else {
                 int from = arena.fromSq[nodeIdx];
                 int to = arena.toSq[nodeIdx];
                 int promo = arena.promo[nodeIdx];
-                if (from < 0 || from >= 64 || to < 0 || to >= 64) {
+                if (!isValidSq(from) || !isValidSq(to) || from == to) {
+                    return false;
+                }
+                int toMove = scidPos.toMove;
+                if (toMove != WHITE && toMove != BLACK) {
                     return false;
                 }
                 int pieceNum = scidPos.listPos[from];
                 int pieceType = scidPos.board[from];
-                if (pieceNum < 0 || pieceType == EMPTY) {
+                if (pieceNum < 0
+                        || pieceNum >= scidPos.count[toMove]
+                        || pieceNum >= MAX_SIDE_PIECES
+                        || pieceType == EMPTY
+                        || scidPos.color[from] != toMove) {
                     return false;
                 }
 
-                if (promo == QUEEN) {
-                    flags |= Scid5GameInfo.FLAG_PROMO;
-                } else if (promo != EMPTY) {
-                    flags |= Scid5GameInfo.FLAG_UNDER_PROMO;
-                }
-
                 if (pieceNum == 0) {
+                    // SCID5 slot 0 encodes king steps and castling only.
+                    if (pieceType != KING || scidPos.list[toMove][0] != from) {
+                        return false;
+                    }
                     boolean isCastleK = (mf & 0x01) != 0
-                            || ((scidPos.toMove == WHITE) && from == 4 && to == 6)
-                            || ((scidPos.toMove == BLACK) && from == 60 && to == 62);
+                            || ((toMove == WHITE) && from == SQ_E1 && to == SQ_G1)
+                            || ((toMove == BLACK) && from == SQ_E8 && to == SQ_G8);
                     boolean isCastleQ = (mf & 0x02) != 0
-                            || ((scidPos.toMove == WHITE) && from == 4 && to == 2)
-                            || ((scidPos.toMove == BLACK) && from == 60 && to == 58);
+                            || ((toMove == WHITE) && from == SQ_E1 && to == SQ_C1)
+                            || ((toMove == BLACK) && from == SQ_E8 && to == SQ_C8);
 
                     if (isCastleK) {
-                        movesBuf.write(0x0A);
+                        if (!canCastle(toMove, from, to, CastleSide.KINGSIDE)) {
+                            return false;
+                        }
+                        movesBuf.write(MOVE_CASTLE_K);
                         scidPos.doMove(from, to, EMPTY, true, false);
                     } else if (isCastleQ) {
-                        movesBuf.write(0x09);
+                        if (!canCastle(toMove, from, to, CastleSide.QUEENSIDE)) {
+                            return false;
+                        }
+                        movesBuf.write(MOVE_CASTLE_Q);
                         scidPos.doMove(from, to, EMPTY, false, true);
                     } else {
+                        int dx = Math.abs((to & 7) - (from & 7));
+                        int dy = Math.abs((to >> 3) - (from >> 3));
                         int moveCode = kingDiffToCode(to - from);
-                        if (moveCode < 0) {
+                        if (dx > 1 || dy > 1 || moveCode < 0 || !canApplyMove(from, to, toMove)) {
                             return false;
                         }
                         movesBuf.write(moveCode);
                         scidPos.doMove(from, to, EMPTY, false, false);
                     }
                 } else if (pieceType == PAWN) {
-                    int step;
-                    if (scidPos.toMove == WHITE) {
-                        step = to - from;
-                    } else {
-                        step = from - to;
-                    }
+                    int colDiff = Math.abs((to & 7) - (from & 7));
+                    int rowDiff = Math.abs((to >> 3) - (from >> 3));
+                    int step = (toMove == WHITE) ? (to - from) : (from - to);
                     int moveCode;
                     if (promo != EMPTY) {
                         int base;
-                        if (step == 7) {
+                        if (step == 7 && colDiff == 1 && rowDiff == 1) {
                             base = 0;
-                        } else if (step == 8) {
+                        } else if (step == 8 && colDiff == 0 && rowDiff == 1) {
                             base = 1;
-                        } else if (step == 9) {
+                        } else if (step == 9 && colDiff == 1 && rowDiff == 1) {
                             base = 2;
                         } else {
                             return false;
@@ -872,27 +920,39 @@ public final class CbhToScid5Converter {
                         } else if (promo == KNIGHT) {
                             promoOff = 3;
                         } else {
-                            promoOff = 0;
+                            return false;
                         }
                         moveCode = 3 + (promoOff * 3) + base;
                     } else {
-                        if (step == 16) {
+                        if (step == 16 && colDiff == 0 && rowDiff == 2) {
                             moveCode = 15;
-                        } else if (step == 7) {
+                        } else if (step == 7 && colDiff == 1 && rowDiff == 1) {
                             moveCode = 0;
-                        } else if (step == 8) {
+                        } else if (step == 8 && colDiff == 0 && rowDiff == 1) {
                             moveCode = 1;
-                        } else if (step == 9) {
+                        } else if (step == 9 && colDiff == 1 && rowDiff == 1) {
                             moveCode = 2;
                         } else {
                             return false;
                         }
                     }
+                    if (!canApplyMove(from, to, toMove)) {
+                        return false;
+                    }
+                    if (promo == QUEEN) {
+                        flags |= Scid5GameInfo.FLAG_PROMO;
+                    } else if (promo != EMPTY) {
+                        flags |= Scid5GameInfo.FLAG_UNDER_PROMO;
+                    }
                     movesBuf.write((pieceNum << 4) | moveCode);
                     scidPos.doMove(from, to, promo, false, false);
                 } else if (pieceType == KNIGHT) {
+                    int dx = Math.abs((to & 7) - (from & 7));
+                    int dy = Math.abs((to >> 3) - (from >> 3));
                     int moveCode = knightDiffToCode(to - from);
-                    if (moveCode < 0) {
+                    if (!((dx == 1 && dy == 2) || (dx == 2 && dy == 1))
+                            || moveCode < 0
+                            || !canApplyMove(from, to, toMove)) {
                         return false;
                     }
                     movesBuf.write((pieceNum << 4) | moveCode);
@@ -910,6 +970,9 @@ public final class CbhToScid5Converter {
                     } else {
                         return false;
                     }
+                    if (!canApplyMove(from, to, toMove)) {
+                        return false;
+                    }
                     movesBuf.write((pieceNum << 4) | moveCode);
                     scidPos.doMove(from, to, EMPTY, false, false);
                 } else if (pieceType == ROOK) {
@@ -925,6 +988,9 @@ public final class CbhToScid5Converter {
                     } else {
                         return false;
                     }
+                    if (!canApplyMove(from, to, toMove)) {
+                        return false;
+                    }
                     movesBuf.write((pieceNum << 4) | moveCode);
                     scidPos.doMove(from, to, EMPTY, false, false);
                 } else if (pieceType == QUEEN) {
@@ -932,13 +998,19 @@ public final class CbhToScid5Converter {
                     int fromRow = from >> 3;
                     int toCol = to & 7;
                     int toRow = to >> 3;
-                    if (toRow == fromRow) {
+                    boolean sameRow = (toRow == fromRow);
+                    boolean sameCol = (toCol == fromCol);
+                    boolean sameDiag = Math.abs(toCol - fromCol) == Math.abs(toRow - fromRow);
+                    if ((!sameRow && !sameCol && !sameDiag) || !canApplyMove(from, to, toMove)) {
+                        return false;
+                    }
+                    if (sameRow) {
                         movesBuf.write((pieceNum << 4) | toCol);
-                    } else if (toCol == fromCol) {
+                    } else if (sameCol) {
                         movesBuf.write((pieceNum << 4) | (8 + toRow));
                     } else {
                         movesBuf.write((pieceNum << 4) | fromCol);
-                        movesBuf.write(to + 64);
+                        movesBuf.write(to + QUEEN_DIAG_OFFSET);
                     }
                     scidPos.doMove(from, to, EMPTY, false, false);
                 } else {
@@ -975,6 +1047,142 @@ public final class CbhToScid5Converter {
                 commentCount++;
             }
             return true;
+        }
+
+        // Validate FEN board geometry and SCID5's 16-piece-per-side cap before setupFen().
+        private boolean setupCustomFen(String fen) {
+            if (fen == null || fen.isEmpty()) {
+                return false;
+            }
+            int spaceIdx = fen.indexOf(' ');
+            String placement = (spaceIdx >= 0) ? fen.substring(0, spaceIdx) : fen;
+            if (placement.isEmpty()) {
+                return false;
+            }
+
+            int whitePieces = 0;
+            int blackPieces = 0;
+            int rank = BOARD_RANKS - 1;
+            int file = 0;
+            for (int i = 0; i < placement.length(); i++) {
+                char c = placement.charAt(i);
+                if (c == '/') {
+                    if (file != BOARD_FILES || rank <= 0) {
+                        return false;
+                    }
+                    rank--;
+                    file = 0;
+                    continue;
+                }
+                if (c >= '1' && c <= '8') {
+                    file += (c - '0');
+                    if (file > BOARD_FILES) {
+                        return false;
+                    }
+                    continue;
+                }
+                if (file >= BOARD_FILES) {
+                    return false;
+                }
+                char lower = Character.toLowerCase(c);
+                if (lower != 'k' && lower != 'q' && lower != 'r'
+                        && lower != 'b' && lower != 'n' && lower != 'p') {
+                    return false;
+                }
+                if (Character.isUpperCase(c)) {
+                    whitePieces++;
+                    if (whitePieces > MAX_SIDE_PIECES) {
+                        return false;
+                    }
+                } else {
+                    blackPieces++;
+                    if (blackPieces > MAX_SIDE_PIECES) {
+                        return false;
+                    }
+                }
+                file++;
+            }
+
+            if (rank != 0 || file != BOARD_FILES) {
+                return false;
+            }
+            scidPos.setupFen(fen);
+            return true;
+        }
+
+        private boolean canCastle(int toMove, int from, int to, CastleSide side) {
+            int expectedFrom = (toMove == WHITE) ? SQ_E1 : SQ_E8;
+            int expectedTo;
+            int rookFrom;
+            int rookTo;
+            if (side == CastleSide.KINGSIDE) {
+                expectedTo = (toMove == WHITE) ? SQ_G1 : SQ_G8;
+                rookFrom = (toMove == WHITE) ? SQ_H1 : SQ_H8;
+                rookTo = (toMove == WHITE) ? SQ_F1 : SQ_F8;
+            } else {
+                expectedTo = (toMove == WHITE) ? SQ_C1 : SQ_C8;
+                rookFrom = (toMove == WHITE) ? SQ_A1 : SQ_A8;
+                rookTo = (toMove == WHITE) ? SQ_D1 : SQ_D8;
+            }
+            if (from != expectedFrom || to != expectedTo) {
+                return false;
+            }
+            if (scidPos.board[from] != KING
+                    || scidPos.color[from] != toMove
+                    || scidPos.listPos[from] != 0
+                    || scidPos.list[toMove][0] != from) {
+                return false;
+            }
+            if (scidPos.board[rookFrom] != ROOK || scidPos.color[rookFrom] != toMove) {
+                return false;
+            }
+            int rookIdx = scidPos.listPos[rookFrom];
+            if (rookIdx < 0 || rookIdx >= scidPos.count[toMove] || rookIdx >= MAX_SIDE_PIECES) {
+                return false;
+            }
+            if (scidPos.board[to] != EMPTY && to != from && to != rookFrom) {
+                return false;
+            }
+            return scidPos.board[rookTo] == EMPTY || rookTo == from || rookTo == rookFrom;
+        }
+
+        private boolean canApplyMove(int from, int to, int toMove) {
+            if (!isValidSq(from) || !isValidSq(to) || from == to) {
+                return false;
+            }
+            int movingPiece = scidPos.board[from];
+            int movingIdx = scidPos.listPos[from];
+            if (movingPiece == EMPTY
+                    || scidPos.color[from] != toMove
+                    || movingIdx < 0
+                    || movingIdx >= scidPos.count[toMove]
+                    || movingIdx >= MAX_SIDE_PIECES) {
+                return false;
+            }
+            int capturedSq = to;
+            if (movingPiece == PAWN
+                    && scidPos.board[to] == EMPTY
+                    && (from & 7) != (to & 7)) {
+                capturedSq = (toMove == WHITE) ? (to - 8) : (to + 8);
+                if (!isValidSq(capturedSq)) {
+                    return false;
+                }
+            }
+            if (scidPos.board[capturedSq] != EMPTY) {
+                int enemy = 1 - toMove;
+                if (scidPos.color[capturedSq] != enemy) {
+                    return false;
+                }
+                int capIdx = scidPos.listPos[capturedSq];
+                if (capIdx < 0 || capIdx >= scidPos.count[enemy] || capIdx >= MAX_SIDE_PIECES) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private static boolean isValidSq(int sq) {
+            return sq >= 0 && sq < BOARD_SQUARES;
         }
 
         private void emitNodeNags(Arena arena, int nodeIdx) {
