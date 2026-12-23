@@ -36,6 +36,7 @@ public class GameSession {
 
     public static final String PROP_GAME_CHANGED = "gameChanged";
     public static final String PROP_PGN_HEADERS_CHANGED = "pgnHeadersChanged";
+    private static final int NO_MATE_MOVES = -1;
 
     private final UUID id = UUID.randomUUID();
     private final PropertyChangeSupport propertyChangeSupport =
@@ -56,6 +57,16 @@ public class GameSession {
     private double gameAnalysisThreshold = 0.5;
     private int gameAnalysisThinkTimeSecs = 3;
     private String currentEngineInfo = "";
+
+    private String currentBestPv = "";
+    private int currentBestEval = 0;
+    private int currentMateInMoves = NO_MATE_MOVES;
+    private boolean currentIsMate = false;
+
+    private String childBestPv = "";
+    private int childBestEval = 0;
+    private int childMateInMoves = NO_MATE_MOVES;
+    private boolean childIsMate = false;
 
     GameSession(Game game) {
         this.game = Objects.requireNonNull(game, "game");
@@ -324,6 +335,94 @@ public class GameSession {
 
     public void setGameAnalysisThinkTimeSecs(int gameAnalysisThinkTimeSecs) {
         this.gameAnalysisThinkTimeSecs = gameAnalysisThinkTimeSecs;
+    }
+
+    // Reset per-session full-game analysis scratch state before a new analysis run.
+    void resetAnalysisState() {
+        currentBestPv = "";
+        currentBestEval = 0;
+        currentMateInMoves = NO_MATE_MOVES;
+        currentIsMate = false;
+        childBestPv = "";
+        childBestEval = 0;
+        childMateInMoves = NO_MATE_MOVES;
+        childIsMate = false;
+    }
+
+    // Shift current-node evaluation into child-node slots when stepping back one ply.
+    void shiftAnalysisToChild() {
+        childBestPv = currentBestPv;
+        childBestEval = currentBestEval;
+        childMateInMoves = currentMateInMoves;
+        childIsMate = currentIsMate;
+    }
+
+    String getCurrentBestPv() {
+        return currentBestPv;
+    }
+
+    void setCurrentBestPv(String currentBestPv) {
+        this.currentBestPv = (currentBestPv != null) ? currentBestPv : "";
+    }
+
+    int getCurrentBestEval() {
+        return currentBestEval;
+    }
+
+    void setCurrentBestEval(int currentBestEval) {
+        this.currentBestEval = currentBestEval;
+    }
+
+    int getCurrentMateInMoves() {
+        return currentMateInMoves;
+    }
+
+    boolean isCurrentMate() {
+        return currentIsMate;
+    }
+
+    void setCurrentMate(int mateInMoves) {
+        this.currentIsMate = true;
+        this.currentMateInMoves = mateInMoves;
+    }
+
+    void clearCurrentMate() {
+        this.currentIsMate = false;
+        this.currentMateInMoves = NO_MATE_MOVES;
+    }
+
+    String getChildBestPv() {
+        return childBestPv;
+    }
+
+    void setChildBestPv(String childBestPv) {
+        this.childBestPv = (childBestPv != null) ? childBestPv : "";
+    }
+
+    int getChildBestEval() {
+        return childBestEval;
+    }
+
+    void setChildBestEval(int childBestEval) {
+        this.childBestEval = childBestEval;
+    }
+
+    int getChildMateInMoves() {
+        return childMateInMoves;
+    }
+
+    boolean isChildMate() {
+        return childIsMate;
+    }
+
+    void setChildMate(int mateInMoves) {
+        this.childIsMate = true;
+        this.childMateInMoves = mateInMoves;
+    }
+
+    void clearChildMate() {
+        this.childIsMate = false;
+        this.childMateInMoves = NO_MATE_MOVES;
     }
 
     public String getCurrentEngineInfo() {

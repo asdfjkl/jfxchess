@@ -592,9 +592,317 @@ public final class TestGuiAndEngineRegressions {
         // 5. Regression T55 (d): mock UCI process verifies readyok barrier for setoption/position and stop discard
         verifyUciBarrierAndDiscard();
 
+        // 6. Regression T57: full-game analysis termination, mate sign logic, and per-tab isolation
+        verifyGameAnalysisZeroOnePly(model, ws, ctrl);
+        verifyGameAnalysisMateSigns(model, ws, ctrl);
+        verifyGameAnalysisTabSwitch(model, ws, ctrl);
+
         for (GameSession s : new ArrayList<>(ws.getSessions())) {
             s.close();
         }
+    }
+
+    private static Game createGameWithMoves(String... uciMoves) {
+        Game game = new Game();
+        game.getRootNode().setBoard(new Board(true));
+        for (String uci : uciMoves) {
+            game.applyMove(new Move(uci));
+        }
+        return game;
+    }
+
+    // Verify T57 (a)+(b): 0-ply guard, 1-ply root analysis & termination, and engine copy isolation.
+    private static void verifyGameAnalysisZeroOnePly(Model_JFXChess model, Workspace ws, Controller_Engine ctrl) {
+        model.selectedAnalysisEngine.setMultiPV(3);
+        model.selectedAnalysisEngine.setUciLimitStrength(true);
+
+        // (a) 0-ply game returns cleanly in MODE_ENTER_MOVES without mutating singleton engine.
+        Game zeroGame = createGameWithMoves();
+        GameSession zeroSess = ws.createSession(zeroGame);
+        zeroSess.setMode(Model_JFXChess.MODE_ANALYSIS);
+        model.setGameSession(zeroSess);
+
+        ctrl.activateGameAnalysisMode();
+        assertEquals(Model_JFXChess.MODE_ENTER_MOVES, zeroSess.getMode(),
+                "0-ply game analysis must return cleanly in MODE_ENTER_MOVES");
+        assertTrue(!zeroSess.isBlockGui(), "0-ply game analysis must not lock GUI");
+        assertEquals(3, model.selectedAnalysisEngine.getMultiPV(),
+                "0-ply game analysis must not mutate selectedAnalysisEngine MultiPV");
+
+        // (b) 1-ply game analyzes root -> ply 1 once and terminates cleanly without looping.
+        GameSession oneSess = ws.createSession(createGameWithMoves("g2g4"));
+        Game oneGame = oneSess.getGame();
+        model.setGameSession(oneSess);
+        model.setGameAnalysisForPlayer(Model_JFXChess.BOTH_PLAYERS);
+        model.setGameAnalysisThreshold(0.5);
+
+        ctrl.activateGameAnalysisMode();
+        assertEquals(Model_JFXChess.MODE_GAME_ANALYSIS, oneSess.getMode(),
+                "1-ply game analysis must enter MODE_GAME_ANALYSIS");
+        assertTrue(oneSess.isBlockGui(), "Active game analysis must lock session GUI");
+        assertEquals(3, model.selectedAnalysisEngine.getMultiPV(),
+                "Game analysis must copy selectedAnalysisEngine rather than mutate MultiPV");
+        assertTrue(model.selectedAnalysisEngine.getUciLimitStrength(),
+                "Game analysis must copy selectedAnalysisEngine rather than mutate LimitStrength");
+        assertTrue(oneSess.getActiveEngine() != model.selectedAnalysisEngine,
+                "Session must hold an isolated engine copy");
+        assertEquals(1, oneSess.getActiveEngine().getMultiPV(),
+                "Session analysis engine copy must use MultiPV 1");
+        assertTrue(!oneSess.getActiveEngine().getUciLimitStrength(),
+                "Session analysis engine copy must disable LimitStrength");
+
+        GameNode root = oneGame.getRootNode();
+        GameNode ply1 = root.getVariation(0);
+        assertEquals(ply1, oneGame.getCurrentNode(), "Game analysis must start at leaf ply 1");
+
+        // Leaf response steps back to root while keeping game analysis active and GUI locked.
+        ctrl.handleBestMove(oneSess,
+                "BESTMOVE|d7d5|-150|d7d5|false|0|" + ply1.getBoard().getZobrist());
+        assertEquals(root, oneGame.getCurrentNode(), "1-ply leaf must step back to root");
+        assertEquals(Model_JFXChess.MODE_GAME_ANALYSIS, oneSess.getMode(),
+                "Must stay in MODE_GAME_ANALYSIS until root is evaluated");
+        assertTrue(oneSess.isBlockGui(), "GUI must stay locked while analysis is still running");
+
+        // Root response flags 1. g4 blunder and terminates cleanly in MODE_ENTER_MOVES.
+        ctrl.handleBestMove(oneSess,
+                "BESTMOVE|e2e4|30|e2e4 e7e5|false|0|" + root.getBoard().getZobrist());
+        assertEquals(2, root.getVariations().size(), "1-ply move 1 blunder must insert sideline");
+        assertEquals("e4", root.getVariation(1).getSan(), "Move 1 sideline must be e4");
+        assertEquals("-1.50", root.getVariation(0).getComment(), "Move 1 blunder comment");
+        assertEquals("0.30", root.getVariation(1).getComment(), "Move 1 best eval comment");
+        assertEquals(Model_JFXChess.MODE_ENTER_MOVES, oneSess.getMode(),
+                "1-ply analysis must terminate in MODE_ENTER_MOVES");
+        assertTrue(!oneSess.isBlockGui(), "Finished analysis must unlock session GUI");
+
+        // Trailing duplicate bestmove after termination must be ignored without looping.
+        ctrl.handleBestMove(oneSess,
+                "BESTMOVE|d2d4|25|d2d4|false|0|" + root.getBoard().getZobrist());
+        assertEquals(2, root.getVariations().size(), "Duplicate bestmove after finish must be ignored");
+        assertEquals(Model_JFXChess.MODE_ENTER_MOVES, oneSess.getMode(),
+                "Mode must remain MODE_ENTER_MOVES after duplicate bestmove");
+
+        model.selectedAnalysisEngine.setMultiPV(1);
+        model.selectedAnalysisEngine.setUciLimitStrength(false);
+    }
+
+    // Verify T57 (c)+(d)+(e): side-to-move mate sign semantics in all mate branches.
+    private static void verifyGameAnalysisMateSigns(Model_JFXChess model, Workspace ws, Controller_Engine ctrl) {
+        // (c) Delivering forced mate (childMateInMoves < 0) and mate-to-mate execution must NOT be flagged.
+        GameSession deliverSess = ws.createSession(createGameWithMoves("a2a3", "a7a6", "b2b3", "b7b6"));
+        Game deliverGame = deliverSess.getGame();
+        deliverGame.goToLeaf();
+        model.setGameSession(deliverSess);
+        deliverSess.setGameAnalysisForPlayer(Model_JFXChess.BOTH_PLAYERS);
+        deliverSess.setGameAnalysisThreshold(0.5);
+        deliverSess.setMode(Model_JFXChess.MODE_GAME_ANALYSIS);
+
+        GameNode dPly4 = deliverGame.getCurrentNode();
+        GameNode dPly3 = dPly4.getParent();
+        GameNode dPly2 = dPly3.getParent();
+        GameNode dPly1 = dPly2.getParent();
+        GameNode dRoot = deliverGame.getRootNode();
+
+        // Leaf (ply 4, White to move): White is getting mated in 2 (-2) -> Black forced mate on ply 4!
+        ctrl.handleBestMove(deliverSess,
+                "BESTMOVE|c2c3|0|c2c3|true|-2|" + dPly4.getBoard().getZobrist());
+        // Ply 3 (Black to move): engine previously saw cp (-800, not mate); childMateInMoves == -2 -> NOT flagged!
+        ctrl.handleBestMove(deliverSess,
+                "BESTMOVE|e7e5|-800|e7e5|false|0|" + dPly3.getBoard().getZobrist());
+        assertEquals(1, dPly3.getVariations().size(),
+                "Forcing mate (!currentIsMate && childMateInMoves < 0) must NOT be flagged");
+        assertEquals("", dPly3.getVariation(0).getComment(),
+                "Forcing mate must not attach blunder comment");
+
+        // Ply 2 (White to move): White getting mated (-3); child was cp (-800) -> escaping mate (-3) NOT flagged!
+        ctrl.handleBestMove(deliverSess,
+                "BESTMOVE|e2e4|0|e2e4|true|-3|" + dPly2.getBoard().getZobrist());
+        assertEquals(1, dPly2.getVariations().size(),
+                "Escaping mate (currentIsMate && currentMateInMoves < 0) must NOT be flagged");
+        assertEquals("", dPly2.getVariation(0).getComment(),
+                "Escaping mate must not attach missed-mate comment");
+
+        // Ply 1 (Black to move): Black had mate (+3), child (White) getting mated (-3) -> NOT flagged!
+        ctrl.handleBestMove(deliverSess,
+                "BESTMOVE|e7e5|0|e7e5|true|3|" + dPly1.getBoard().getZobrist());
+        assertEquals(1, dPly1.getVariations().size(),
+                "Executing forced mate (currentMate > 0 && childMate < 0) must NOT be flagged");
+
+        // Root (White to move): White already getting mated (-4), child (Black) has mate (+3) -> NOT flagged!
+        ctrl.handleBestMove(deliverSess,
+                "BESTMOVE|e2e4|0|e2e4|true|-4|" + dRoot.getBoard().getZobrist());
+        assertEquals(1, dRoot.getVariations().size(),
+                "Already getting mated (currentMate < 0 && childMate > 0) must NOT be flagged");
+        assertEquals(Model_JFXChess.MODE_ENTER_MOVES, deliverSess.getMode(),
+                "Analysis must finish cleanly after evaluating root");
+
+        // (d)+(e) Positive mate signs MUST be flagged; negative mate signs MUST NOT be flagged.
+        GameSession flagSess = ws.createSession(createGameWithMoves("a2a3", "a7a6", "b2b3", "b7b6", "c2c3"));
+        Game flagGame = flagSess.getGame();
+        flagGame.goToLeaf();
+        model.setGameSession(flagSess);
+        flagSess.setGameAnalysisForPlayer(Model_JFXChess.BOTH_PLAYERS);
+        flagSess.setGameAnalysisThreshold(0.5);
+        flagSess.setMode(Model_JFXChess.MODE_GAME_ANALYSIS);
+
+        GameNode fPly5 = flagGame.getCurrentNode();
+        GameNode fPly4 = fPly5.getParent();
+        GameNode fPly3 = fPly4.getParent();
+        GameNode fPly2 = fPly3.getParent();
+        GameNode fPly1 = fPly2.getParent();
+        GameNode fRoot = flagGame.getRootNode();
+
+        // Leaf (ply 5, Black to move): Black has forced mate in 2 (+2)
+        ctrl.handleBestMove(flagSess,
+                "BESTMOVE|e7e5|0|e7e5|true|2|" + fPly5.getBoard().getZobrist());
+        // Ply 4 (White to move): eval was +0.20 (no mate), walked into Black mate (+2) -> MUST flag #-2!
+        ctrl.handleBestMove(flagSess,
+                "BESTMOVE|d2d4|20|d2d4|false|0|" + fPly4.getBoard().getZobrist());
+        assertEquals(2, fPly4.getVariations().size(),
+                "Walking into opponent mate (childMateInMoves > 0) must be flagged");
+        assertEquals("#-2", fPly4.getVariation(0).getComment(), "White walked into Black mate #-2");
+        assertEquals("0.20", fPly4.getVariation(1).getComment(), "Best alternative eval comment");
+
+        // Ply 3 (Black to move): Black getting mated (-2), child was cp (+0.20) -> escaped mate, NOT flagged!
+        ctrl.handleBestMove(flagSess,
+                "BESTMOVE|d7d5|0|d7d5|true|-2|" + fPly3.getBoard().getZobrist());
+        assertEquals(1, fPly3.getVariations().size(),
+                "Black escaping mate (currentMateInMoves < 0) must NOT be flagged");
+
+        // Ply 2 (White to move): White had mate (+2), child (Black) getting mated (-2) -> NOT flagged;
+        // then test missed mate & mate-into-mate on ply 1 and root.
+        ctrl.handleBestMove(flagSess,
+                "BESTMOVE|e2e4|0|e2e4|true|2|" + fPly2.getBoard().getZobrist());
+        assertEquals(1, fPly2.getVariations().size(),
+                "White continuing forced mate (currentMate > 0 && childMate < 0) must NOT be flagged");
+
+        // Ply 1 (Black to move): Black had mate (+3), walked into White mate (+2) -> MUST flag #-3 / #2!
+        ctrl.handleBestMove(flagSess,
+                "BESTMOVE|e7e5|0|e7e5|true|3|" + fPly1.getBoard().getZobrist());
+        assertEquals(2, fPly1.getVariations().size(),
+                "Both mate (currentMate > 0 && childMate > 0) must be flagged");
+        assertEquals("#2", fPly1.getVariation(0).getComment(), "Black walked into White mate #2");
+        assertEquals("#-3", fPly1.getVariation(1).getComment(), "Black missed own mate #-3");
+
+        // Root (White to move): White had mate (+4), walked into Black mate (+3) -> MUST flag #4 / #-3!
+        ctrl.handleBestMove(flagSess,
+                "BESTMOVE|d2d4|0|d2d4|true|4|" + fRoot.getBoard().getZobrist());
+        assertEquals(2, fRoot.getVariations().size(),
+                "White mate-into-mate at root must be flagged");
+        assertEquals("#-3", fRoot.getVariation(0).getComment(), "White walked into Black mate #-3");
+        assertEquals("#4", fRoot.getVariation(1).getComment(), "White missed own mate #4");
+        assertEquals(Model_JFXChess.MODE_ENTER_MOVES, flagSess.getMode(),
+                "Analysis must terminate cleanly at root");
+
+        // Also verify checkmate leaf (delivering checkmate: childMateInMoves == 0) is NOT flagged.
+        GameSession mateLeafSess = ws.createSession(createGameWithMoves("f2f3", "e7e5", "g2g4", "d8h4"));
+        Game mateLeafGame = mateLeafSess.getGame();
+        model.setGameSession(mateLeafSess);
+        model.setGameAnalysisForPlayer(Model_JFXChess.BOTH_PLAYERS);
+        ctrl.activateGameAnalysisMode();
+        GameNode mlLeaf = mateLeafGame.getCurrentNode();
+        GameNode mlParent = mlLeaf.getParent();
+        assertTrue(mlLeaf.getBoard().isCheckmate(), "Fool's mate leaf must be checkmate");
+        assertTrue(mateLeafSess.isCurrentMate() && mateLeafSess.getCurrentMateInMoves() == 0,
+                "Checkmate leaf must initialize per-session mate-in-0");
+
+        ctrl.handleBestMove(mateLeafSess,
+                "BESTMOVE|(none)|0||true|0|" + mlLeaf.getBoard().getZobrist());
+        assertEquals(mlParent, mateLeafGame.getCurrentNode(), "Checkmate leaf steps to parent");
+        // Engine did not report mate at parent (cp -900), child is checkmate (0) -> must NOT flag!
+        ctrl.handleBestMove(mateLeafSess,
+                "BESTMOVE|d7d5|-900|d7d5|false|0|" + mlParent.getBoard().getZobrist());
+        assertEquals(1, mlParent.getVariations().size(),
+                "Delivering checkmate (childMateInMoves == 0) must NOT be flagged");
+
+        // Also verify White missed mate (currentIsMate && !childIsMate && currentMateInMoves > 0 -> #2).
+        GameSession missedWhiteSess = ws.createSession(createGameWithMoves("a2a3"));
+        Game missedWhiteGame = missedWhiteSess.getGame();
+        missedWhiteGame.goToLeaf();
+        model.setGameSession(missedWhiteSess);
+        missedWhiteSess.setGameAnalysisForPlayer(Model_JFXChess.BOTH_PLAYERS);
+        missedWhiteSess.setMode(Model_JFXChess.MODE_GAME_ANALYSIS);
+        GameNode mwRoot = missedWhiteGame.getRootNode();
+        GameNode mwLeaf = mwRoot.getVariation(0);
+
+        ctrl.handleBestMove(missedWhiteSess,
+                "BESTMOVE|e7e5|50|e7e5|false|0|" + mwLeaf.getBoard().getZobrist());
+        ctrl.handleBestMove(missedWhiteSess,
+                "BESTMOVE|e2e4|0|e2e4|true|2|" + mwRoot.getBoard().getZobrist());
+        assertEquals(2, mwRoot.getVariations().size(),
+                "White missed mate (currentMateInMoves > 0) must be flagged");
+        assertEquals("0.50", mwRoot.getVariation(0).getComment(), "Mainline eval after missed mate");
+        assertEquals("#2", mwRoot.getVariation(1).getComment(), "White missed mate comment #2");
+    }
+
+    // Verify T57 (f): switching active tab mid-analysis keeps both originating and new tab isolated.
+    private static void verifyGameAnalysisTabSwitch(Model_JFXChess model, Workspace ws, Controller_Engine ctrl) {
+        GameSession tab1 = ws.createSession(createGameWithMoves("a2a3", "a7a6", "b2b3"));
+        Game tab1Game = tab1.getGame();
+        model.setGameSession(tab1);
+        model.setGameAnalysisForPlayer(Model_JFXChess.BOTH_PLAYERS);
+        model.setGameAnalysisThreshold(0.5);
+
+        ctrl.activateGameAnalysisMode();
+        assertEquals(Model_JFXChess.MODE_GAME_ANALYSIS, tab1.getMode(),
+                "Tab 1 must be in MODE_GAME_ANALYSIS");
+        assertTrue(tab1.isBlockGui(), "Tab 1 GUI must be locked during analysis");
+
+        GameNode t1Root = tab1Game.getRootNode();
+        GameNode t1Ply1 = t1Root.getVariation(0);
+        GameNode t1Ply2 = t1Ply1.getVariation(0);
+        GameNode t1Ply3 = t1Ply2.getVariation(0);
+
+        // Process leaf (ply 3) while Tab 1 is still active -> steps to ply 2.
+        ctrl.handleBestMove(tab1,
+                "BESTMOVE|b7b6|-180|b7b6|false|0|" + t1Ply3.getBoard().getZobrist());
+        assertEquals(t1Ply2, tab1Game.getCurrentNode(), "Tab 1 stepped back to ply 2");
+
+        // Switch active tab to Tab 2 mid-analysis with conflicting settings.
+        GameSession tab2 = ws.createSession(createGameWithMoves("e2e4", "e7e5"));
+        Game tab2Game = tab2.getGame();
+        tab2Game.goToLeaf();
+        GameNode t2Leaf = tab2Game.getCurrentNode();
+        tab2.setGameAnalysisForPlayer(CONSTANTS.IBLACK);
+        tab2.setGameAnalysisThreshold(9.0);
+        tab2.markClean();
+        model.setGameSession(tab2);
+
+        // Continue Tab 1 analysis completely in the background while Tab 2 is active.
+        // Ply 2 (White to move): best d2d4 (+30) vs child (-180) -> White blunder!
+        ctrl.handleBestMove(tab1,
+                "BESTMOVE|d2d4|30|d2d4|false|0|" + t1Ply2.getBoard().getZobrist());
+        assertEquals(2, t1Ply2.getVariations().size(),
+                "Background Tab 1 must annotate ply 2 using Tab 1's threshold/player settings");
+        assertEquals(t1Ply1, tab1Game.getCurrentNode(), "Background Tab 1 stepped to ply 1");
+
+        // Ply 1 (Black to move): best e7e5 (-100) vs child (+30) -> Black blunder (move 2 analyzed)!
+        ctrl.handleBestMove(tab1,
+                "BESTMOVE|e7e5|-100|e7e5|false|0|" + t1Ply1.getBoard().getZobrist());
+        assertEquals(2, t1Ply1.getVariations().size(),
+                "Background Tab 1 must annotate ply 1 (move 2)");
+        assertEquals(t1Root, tab1Game.getCurrentNode(), "Background Tab 1 stepped to root");
+
+        // Root (White to move): best e2e4 (+20) vs child (-100) -> White blunder (move 1 analyzed) & finish!
+        ctrl.handleBestMove(tab1,
+                "BESTMOVE|e2e4|20|e2e4|false|0|" + t1Root.getBoard().getZobrist());
+        assertEquals(2, t1Root.getVariations().size(),
+                "Background Tab 1 must annotate root (move 1)");
+        assertEquals(Model_JFXChess.MODE_ENTER_MOVES, tab1.getMode(),
+                "Background Tab 1 must finish cleanly in MODE_ENTER_MOVES");
+        assertTrue(!tab1.isBlockGui(), "Background Tab 1 must unlock GUI on finish");
+
+        // Tab 2 must remain active and completely untouched.
+        assertEquals(tab2, model.getGameSession(), "Active tab must remain Tab 2");
+        assertEquals(t2Leaf, tab2Game.getCurrentNode(), "Tab 2 current node must not be altered");
+        assertEquals(Model_JFXChess.MODE_ENTER_MOVES, tab2.getMode(), "Tab 2 mode must stay ENTER_MOVES");
+        assertTrue(!tab2.isBlockGui(), "Tab 2 GUI must stay unlocked");
+        assertTrue(!tab2.isDirty(), "Tab 2 must not be marked dirty by Tab 1 analysis");
+        assertEquals(1, tab2Game.getRootNode().getVariations().size(),
+                "Tab 2 game tree must not receive Tab 1 sidelines");
+        assertEquals("", tab2.getCurrentBestPv(), "Tab 2 analysis PV state must remain untouched");
+        assertEquals(0, tab2.getCurrentBestEval(), "Tab 2 analysis eval state must remain untouched");
+        assertTrue(!tab2.isCurrentMate() && !tab2.isChildMate(),
+                "Tab 2 mate state must remain untouched");
     }
 
     // Verify Controller_Engine.handleBestMove() ignores (none), 0000, blank, and malformed bestmove payloads.

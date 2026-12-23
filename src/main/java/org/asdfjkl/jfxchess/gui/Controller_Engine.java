@@ -52,6 +52,21 @@ public class Controller_Engine implements PropertyChangeListener {
     private static final int MIN_BESTMOVE_FIELDS = 2;
     private static final int FULL_BESTMOVE_FIELDS = 7;
     private static final int MS_PER_SECOND = 1000;
+    private static final int GAME_ANALYSIS_MULTIPV = 1;
+    private static final int CHECKMATE_MOVES = 0;
+    private static final double CENTIPAWNS_PER_PAWN = 100.0;
+    private static final String MSG_NO_MOVES_TO_ANALYZE = "No moves to analyze";
+    private static final String MSG_GAME_ANALYSIS_FINISHED = "Game Analysis Finished";
+    private static final String COMMENT_LAST_BOOK_MOVE = "last book move";
+    private static final String FLAG_TRUE = "true";
+    private static final String MATE_WHITE_PREFIX = "#";
+    private static final String MATE_BLACK_PREFIX = "#-";
+    private static final String EVAL_DECIMAL_PATTERN = "0.00";
+
+    private enum MateWinner {
+        WHITE,
+        BLACK
+    }
 
     private final Model_JFXChess model;
     private final Set<EngineSession> registeredEngineSessions = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -545,32 +560,43 @@ public class Controller_Engine implements PropertyChangeListener {
         uciGoInfinite(session);
     }
 
-    private void handleNewBoardPositionModeGameAnalysis() {
-
-        boolean continueAnalysis = true;
-
-        boolean parentIsRoot = (model.getGame().getCurrentNode().getParent() == model.getGame().getRootNode());
-        if (!parentIsRoot) {
-            // if the current position is in the opening book,
-            // we stop the analysis
-            long zobrist = model.getGame().getCurrentNode().getBoard().getZobrist();
-            if (model.extBook.inBook(zobrist)) {
-                model.getGame().getCurrentNode().setComment("last book move");
-                continueAnalysis = false;
-            } else {
-                String fen = model.getGame().getUciPositionString();
-                sendNewPosition(fen);
-                uciGoMoveTime(model.getGameAnalysisThinkTimeSecs() * 1000);
-            }
-        } else {
-            continueAnalysis = false;
+    // Step full-game analysis on the originating session; stop on book moves or 0-ply games.
+    private void handleNewBoardPositionModeGameAnalysis(GameSession session) {
+        if (session == null) {
+            return;
+        }
+        Game game = session.getGame();
+        GameNode rootNode = game.getRootNode();
+        GameNode currentNode = game.getCurrentNode();
+        if (rootNode.isLeaf()) {
+            finishGameAnalysis(session);
+            return;
         }
 
-        if (!continueAnalysis) {
-            // we are at the root or found a book move
-            // should fire an event
-            activateEnterMovesMode();
-            JOptionPane.showMessageDialog(model.mainFrameRef, "Game Analysis Finished");
+        // Stop on opening book positions (except root, so non-book move 1 is still analyzed).
+        long zobrist = currentNode.getBoard().getZobrist();
+        if (currentNode != rootNode && model.extBook.inBook(zobrist)) {
+            currentNode.setComment(COMMENT_LAST_BOOK_MOVE);
+            session.markDirty();
+            if (session == model.getGameSession()) {
+                model.markTreeChange();
+            }
+            finishGameAnalysis(session);
+            return;
+        }
+
+        String fen = game.getUciPositionString();
+        sendNewPosition(session, fen);
+        uciGoMoveTime(session, session.getGameAnalysisThinkTimeSecs() * MS_PER_SECOND);
+    }
+
+    private void finishGameAnalysis(GameSession session) {
+        activateEnterMovesMode(session);
+        if (session == model.getGameSession()) {
+            model.setBlockGUI(false);
+        }
+        if (model.mainFrameRef != null) {
+            JOptionPane.showMessageDialog(model.mainFrameRef, MSG_GAME_ANALYSIS_FINISHED);
         }
     }
 
@@ -782,32 +808,68 @@ public class Controller_Engine implements PropertyChangeListener {
     }
 
     public void activateGameAnalysisMode() {
+        activateGameAnalysisMode(model.getGameSession());
+    }
 
-        model.getGame().removeAllComments();
-        model.getGame().removeAllVariants();
-        model.getGame().removeAllAnnotations();
-
-        model.activeEngine = model.selectedAnalysisEngine;
-        if (model.activeEngine.supportsUciLimitStrength()) {
-            model.activeEngine.setUciLimitStrength(false);
+    // Start backwards full-game analysis on a single session using an isolated engine copy.
+    private void activateGameAnalysisMode(GameSession session) {
+        if (session == null) {
+            return;
         }
-        if (model.activeEngine.supportsMultiPV()) {
-            model.activeEngine.setMultiPV(1);
+        Game game = session.getGame();
+        if (game.getRootNode().isLeaf()) {
+            activateEnterMovesMode(session);
+            if (session == model.getGameSession()) {
+                model.setBlockGUI(false);
+            }
+            if (model.mainFrameRef != null) {
+                JOptionPane.showMessageDialog(model.mainFrameRef, MSG_NO_MOVES_TO_ANALYZE);
+            }
+            return;
         }
-        restartEngine(model.activeEngine);
-
-        model.setFlipBoard(false);
-        model.getGame().goToRoot();
-        model.getGame().goToLeaf();
-        if (model.getGame().getCurrentNode().getBoard().isCheckmate()) {
-            model.currentIsMate = true;
-            model.currentMateInMoves = 0;
+        if (model.selectedAnalysisEngine == null) {
+            return;
         }
-        model.setMode(Model_JFXChess.MODE_GAME_ANALYSIS);
 
-        String fen = model.getGame().getUciPositionString();
-        sendNewPosition(fen);
-        uciGoMoveTime(model.getGameAnalysisThinkTimeSecs() * 1000);
+        game.removeAllComments();
+        game.removeAllVariants();
+        game.removeAllAnnotations();
+        session.resetAnalysisState();
+
+        Engine analysisEngine = model.selectedAnalysisEngine.makeCopy();
+        if (analysisEngine.supportsUciLimitStrength()) {
+            analysisEngine.setUciLimitStrength(false);
+        }
+        if (analysisEngine.supportsMultiPV()) {
+            analysisEngine.setMultiPV(GAME_ANALYSIS_MULTIPV);
+        }
+        session.setActiveEngine(analysisEngine);
+        if (session == model.getGameSession()) {
+            model.activeEngine = analysisEngine;
+        }
+        restartEngine(session, analysisEngine);
+        setMultiPV(session, GAME_ANALYSIS_MULTIPV);
+
+        session.setFlipBoard(false);
+        if (session == model.getGameSession()) {
+            model.setBlockGUI(true);
+        } else {
+            session.setBlockGui(true);
+        }
+
+        game.goToRoot();
+        session.seekToEnd();
+        if (game.getCurrentNode().getBoard().isCheckmate()) {
+            session.setCurrentMate(CHECKMATE_MOVES);
+        }
+        session.setMode(Model_JFXChess.MODE_GAME_ANALYSIS);
+        if (session == model.getGameSession()) {
+            model.markTreeChange();
+        }
+
+        String fen = game.getUciPositionString();
+        sendNewPosition(session, fen);
+        uciGoMoveTime(session, session.getGameAnalysisThinkTimeSecs() * MS_PER_SECOND);
     }
 
     public ActionListener startGameAnalysisMode() {
@@ -973,10 +1035,10 @@ public class Controller_Engine implements PropertyChangeListener {
             // if this bestmove is for a different position than the current,
             // it is a relict from thread/gui synchronisation mismatch; we just dismiss it
             return;
-        } else {
-            // If not, this is a bestmove from either playing the engine
-            // Then we need to unlock the GUI as
-            // the user wants to potentially react to that
+        }
+        if (mode != Model_JFXChess.MODE_GAME_ANALYSIS) {
+            // Unlock GUI after a move in play/playout/analysis modes;
+            // game analysis keeps the session GUI locked until completion.
             session.setBlockGui(false);
             if (session == model.getGameSession()) {
                 model.setBlockGUI(false);
@@ -1041,162 +1103,148 @@ public class Controller_Engine implements PropertyChangeListener {
                 return;
             }
 
-            // first update information for current node
-            model.childBestPv = model.currentBestPv;
-            model.childBestEval = model.currentBestEval;
-            model.childIsMate = model.currentIsMate;
-            model.childMateInMoves = model.currentMateInMoves;
+            Game game = session.getGame();
+            GameNode currentNode = game.getCurrentNode();
 
-            model.currentBestPv = bestmoveItems[3];
-            model.currentBestEval = parsedEval;
-            model.currentIsMate = bestmoveItems[4].equals("true");
-            model.currentMateInMoves = parsedMate;
-
-            // double check, since some engines misreport / report not quickly enough
-            if (session.getGame().getCurrentNode().getBoard().isCheckmate()) {
-                model.currentIsMate = true;
+            // Shift previous child-position evaluation before recording current node evaluation.
+            session.shiftAnalysisToChild();
+            session.setCurrentBestPv(bestmoveItems[3]);
+            session.setCurrentBestEval(parsedEval);
+            if (FLAG_TRUE.equals(bestmoveItems[4])) {
+                session.setCurrentMate(parsedMate);
+            } else {
+                session.clearCurrentMate();
             }
 
-            // ignore leafs (game ended here)
-            if (!session.getGame().getCurrentNode().isLeaf()) {
-
-                // completely skip analysis for black or white, if
-                // that option was chosen
-                boolean turn = session.getGame().getCurrentNode().getBoard().turn;
-                if ((model.getGameAnalysisForPlayer() == Model_JFXChess.BOTH_PLAYERS)
-                        || (model.getGameAnalysisForPlayer() == CONSTANTS.IWHITE && turn == CONSTANTS.WHITE)
-                        || (model.getGameAnalysisForPlayer() == CONSTANTS.IBLACK && turn == CONSTANTS.BLACK)) {
-
-                    int centiPawnThreshold = (int) (model.getGameAnalysisThreshold() * 100.0);
-                    // first case if there was simply a better move; i.e. no checkmate overseen or
-                    // moved into a checkmate
-                    if (!model.currentIsMate && !model.childIsMate) {
-                        boolean wMistake = turn == CONSTANTS.WHITE && ((model.currentBestEval - model.childBestEval) >= centiPawnThreshold);
-                        boolean bMistake = turn == CONSTANTS.BLACK && ((model.currentBestEval - model.childBestEval) <= -(centiPawnThreshold));
-
-                        if (wMistake || bMistake) {
-                            String uci = bestmoveItems[1].split(" ")[0];
-                            String nextMove = session.getGame().getCurrentNode().getVariation(0).getMove().getUci();
-                            String[] pvMoves = model.currentBestPv.split(" ");
-                            // if the bestmove returned by the engine is different
-                            // from the best suggested pv line, it means that e.g. the
-                            // engine took a book move, but did not give a pv evaluation
-                            // or there was some major async error between engine and gui
-                            // in such a case, do not add the best pv line, as it is probably
-                            // not a valid pv line for the current node
-                            // we also do not want to add the same line as the child
-                            if (!uci.equals(nextMove) && pvMoves.length > 0 && pvMoves[0].equals(uci)) {
-
-                                addBestPv(session, pvMoves);
-
-                                NumberFormat nf = NumberFormat.getNumberInstance(Locale.ENGLISH);
-                                DecimalFormat decim = (DecimalFormat) nf;
-                                decim.applyPattern("0.00");
-                                String sCurrentBest = decim.format(model.currentBestEval / 100.0);
-                                String sChildBest = decim.format(model.childBestEval / 100.0);
-
-                                ArrayList<GameNode> vars = session.getGame().getCurrentNode().getVariations();
-                                if (vars != null && vars.size() > 1) {
-                                    GameNode child0 = session.getGame().getCurrentNode().getVariation(0);
-                                    child0.setComment(sChildBest);
-                                    GameNode child1 = session.getGame().getCurrentNode().getVariation(1);
-                                    child1.setComment(sCurrentBest);
-                                }
-                            }
-                        }
-                    }
-
-                    if (model.currentIsMate && !model.childIsMate) {
-                        // the current player missed a mate
-                        String[] pvMoves = model.currentBestPv.split(" ");
-                        addBestPv(session, pvMoves);
-
-                        NumberFormat nf = NumberFormat.getNumberInstance(Locale.ENGLISH);
-                        DecimalFormat decim = (DecimalFormat) nf;
-                        decim.applyPattern("0.00");
-                        String sChildBest = decim.format(model.childBestEval / 100.0);
-
-                        String sCurrentBest;
-                        if (turn == CONSTANTS.WHITE) {
-                            sCurrentBest = "#" + (Math.abs(model.currentMateInMoves));
-                        } else {
-                            sCurrentBest = "#-" + (Math.abs(model.currentMateInMoves));
-                        }
-
-                        ArrayList<GameNode> vars = session.getGame().getCurrentNode().getVariations();
-                        if (vars != null && vars.size() > 1) {
-                            GameNode child0 = session.getGame().getCurrentNode().getVariation(0);
-                            child0.setComment(sChildBest);
-                            GameNode child1 = session.getGame().getCurrentNode().getVariation(1);
-                            child1.setComment(sCurrentBest);
-                        }
-                    }
-
-                    if (!model.currentIsMate && model.childIsMate) {
-                        // the current player  moved into a mate
-                        String[] pvMoves = model.currentBestPv.split(" ");
-                        addBestPv(session, pvMoves);
-
-                        NumberFormat nf = NumberFormat.getNumberInstance(Locale.ENGLISH);
-                        DecimalFormat decim = (DecimalFormat) nf;
-                        decim.applyPattern("0.00");
-                        String sCurrentBest = decim.format(model.currentBestEval / 100.0);
-
-                        String sChildBest;
-                        if (turn == CONSTANTS.WHITE) {
-                            sChildBest = "#-" + (Math.abs(model.childMateInMoves));
-                        } else {
-                            sChildBest = "#" + (Math.abs(model.childMateInMoves));
-                        }
-
-                        ArrayList<GameNode> vars = session.getGame().getCurrentNode().getVariations();
-                        if (vars != null && vars.size() > 1) {
-                            GameNode child0 = session.getGame().getCurrentNode().getVariation(0);
-                            child0.setComment(sChildBest);
-                            GameNode child1 = session.getGame().getCurrentNode().getVariation(1);
-                            child1.setComment(sCurrentBest);
-                        }
-                    }
-
-                    if (model.currentIsMate && model.childIsMate) {
-                        // the current player had a mate, but instead of executing it, he moved into a mate,
-                        // but we also want to skip the situation where the board position is checkmate
-                        if ((model.currentMateInMoves >= 0 && model.childMateInMoves >= 0) &&
-                                model.childMateInMoves != 0) {
-
-                            String[] pvMoves = model.currentBestPv.split(" ");
-                            addBestPv(session, pvMoves);
-
-                            String sCurrentBest;
-                            String sChildBest;
-                            if (turn == CONSTANTS.WHITE) {
-                                sCurrentBest = "#" + (Math.abs(model.currentMateInMoves));
-                                sChildBest = "#-" + (Math.abs(model.childMateInMoves));
-                            } else {
-                                sCurrentBest = "#-" + (Math.abs(model.currentMateInMoves));
-                                sChildBest = "#" + (Math.abs(model.childMateInMoves));
-                            }
-
-                            ArrayList<GameNode> vars = session.getGame().getCurrentNode().getVariations();
-                            if (vars != null && vars.size() > 1) {
-                                GameNode child0 = session.getGame().getCurrentNode().getVariation(0);
-                                child0.setComment(sChildBest);
-                                GameNode child1 = session.getGame().getCurrentNode().getVariation(1);
-                                child1.setComment(sCurrentBest);
-                            }
-                        }
-                    }
-                }
+            // Double check, since some engines misreport / report not quickly enough.
+            if (currentNode.getBoard().isCheckmate()) {
+                session.setCurrentMate(CHECKMATE_MOVES);
             }
+
+            analyzeGameNode(session, currentNode, bestmoveItems[1]);
+
             session.markDirty();
+            if (currentNode == game.getRootNode()) {
+                if (session == model.getGameSession()) {
+                    model.markTreeChange();
+                }
+                finishGameAnalysis(session);
+                return;
+            }
+
+            session.goToParent();
             if (session == model.getGameSession()) {
                 model.markTreeChange();
-                model.goToParent();
+                model.notifySessionPositionChanged(session);
             } else {
-                session.getGame().goToParent();
+                handleNewBoardPosition(session);
             }
         }
 
+    }
+
+    // Compare engine eval before vs after the mainline move and annotate mistakes/mate blunders.
+    private void analyzeGameNode(GameSession session, GameNode currentNode, String bestMoveField) {
+        if (currentNode.isLeaf()) {
+            return;
+        }
+        boolean turn = currentNode.getBoard().turn;
+        int forPlayer = session.getGameAnalysisForPlayer();
+        boolean analyzeTurn = (forPlayer == Model_JFXChess.BOTH_PLAYERS)
+                || (forPlayer == CONSTANTS.IWHITE && turn == CONSTANTS.WHITE)
+                || (forPlayer == CONSTANTS.IBLACK && turn == CONSTANTS.BLACK);
+        if (!analyzeTurn) {
+            return;
+        }
+
+        boolean currentIsMate = session.isCurrentMate();
+        boolean childIsMate = session.isChildMate();
+        int currentEval = session.getCurrentBestEval();
+        int childEval = session.getChildBestEval();
+        int currentMate = session.getCurrentMateInMoves();
+        int childMate = session.getChildMateInMoves();
+        String currentBestPv = session.getCurrentBestPv();
+
+        if (!currentIsMate && !childIsMate) {
+            int centiPawnThreshold = (int) (session.getGameAnalysisThreshold() * CENTIPAWNS_PER_PAWN);
+            boolean wMistake = turn == CONSTANTS.WHITE
+                    && ((currentEval - childEval) >= centiPawnThreshold);
+            boolean bMistake = turn == CONSTANTS.BLACK
+                    && ((currentEval - childEval) <= -centiPawnThreshold);
+            if (!wMistake && !bMistake) {
+                return;
+            }
+
+            String uci = bestMoveField.trim().split("\\s+")[0];
+            String nextMove = currentNode.getVariation(0).getMove().getUci();
+            if (currentBestPv == null || currentBestPv.isBlank()) {
+                return;
+            }
+            String[] pvMoves = currentBestPv.trim().split("\\s+");
+            if (!uci.equals(nextMove) && pvMoves.length > 0 && pvMoves[0].equals(uci)) {
+                annotateSideline(session, currentNode, currentBestPv,
+                        formatEvalCp(childEval), formatEvalCp(currentEval));
+            }
+            return;
+        }
+
+        // EngineInfo.mate is side-to-move: +N = side to move mates, -N = gets mated.
+        MateWinner mover = (turn == CONSTANTS.WHITE) ? MateWinner.WHITE : MateWinner.BLACK;
+        MateWinner opponent = (turn == CONSTANTS.WHITE) ? MateWinner.BLACK : MateWinner.WHITE;
+
+        if (currentIsMate && !childIsMate) {
+            // Flag missed mate only when the moving side held forced mate (+N); ignore escaping -N.
+            if (currentMate > 0) {
+                annotateSideline(session, currentNode, currentBestPv,
+                        formatEvalCp(childEval), formatMate(currentMate, mover));
+            }
+            return;
+        }
+
+        if (!currentIsMate && childIsMate) {
+            // Flag blunder into mate only when opponent now has forced mate (+N); ignore forcing -N/0.
+            if (childMate > 0) {
+                annotateSideline(session, currentNode, currentBestPv,
+                        formatMate(childMate, opponent), formatEvalCp(currentEval));
+            }
+            return;
+        }
+
+        // Both positions show mate: flag only when player held forced mate (+M) and allowed opponent mate (+N).
+        if (currentMate > 0 && childMate > 0) {
+            annotateSideline(session, currentNode, currentBestPv,
+                    formatMate(childMate, opponent), formatMate(currentMate, mover));
+        }
+    }
+
+    private void annotateSideline(GameSession session, GameNode node, String bestPv,
+                                  String mainComment, String altComment) {
+        if (bestPv == null || bestPv.isBlank()) {
+            return;
+        }
+        String[] pvMoves = bestPv.trim().split("\\s+");
+        addBestPv(session, pvMoves);
+
+        ArrayList<GameNode> vars = node.getVariations();
+        if (vars != null && vars.size() > 1) {
+            node.getVariation(0).setComment(mainComment);
+            node.getVariation(1).setComment(altComment);
+        }
+    }
+
+    private String formatEvalCp(int centipawns) {
+        NumberFormat nf = NumberFormat.getNumberInstance(Locale.ENGLISH);
+        DecimalFormat decim = (DecimalFormat) nf;
+        decim.applyPattern(EVAL_DECIMAL_PATTERN);
+        return decim.format(centipawns / CENTIPAWNS_PER_PAWN);
+    }
+
+    private String formatMate(int mateMoves, MateWinner winner) {
+        int moves = Math.abs(mateMoves);
+        if (winner == MateWinner.WHITE) {
+            return MATE_WHITE_PREFIX + moves;
+        }
+        return MATE_BLACK_PREFIX + moves;
     }
 
     public void handleNewEngineInfo(String s) {
@@ -1332,7 +1380,7 @@ public class Controller_Engine implements PropertyChangeListener {
                 handleNewBoardPositionModeAnalysis(session);
             }
             if (mode == Model_JFXChess.MODE_GAME_ANALYSIS) {
-                handleNewBoardPositionModeGameAnalysis();
+                handleNewBoardPositionModeGameAnalysis(session);
             }
             if (mode == Model_JFXChess.MODE_PLAYOUT_POSITION) {
                 handleNewBoardPositionModePlayout(session);
