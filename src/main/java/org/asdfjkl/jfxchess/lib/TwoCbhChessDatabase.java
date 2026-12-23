@@ -835,7 +835,7 @@ public class TwoCbhChessDatabase implements ChessDatabase {
                     int lang = CbCommon.readU16LE(data, q + 2);
                     int slen = CbCommon.readI32LE(data, q + 4);
                     q += 8;
-                    if (slen < 0 || q + slen > read) {
+                    if (slen < 0 || slen > read - q) {
                         bail = true;
                         break;
                     }
@@ -880,7 +880,7 @@ public class TwoCbhChessDatabase implements ChessDatabase {
                     }
                     int byteLen = CbCommon.readI32LE(data, q);
                     q += 4;
-                    if (byteLen < 0 || q + byteLen > read) {
+                    if (byteLen < 0 || byteLen > read - q) {
                         bail = true;
                         break;
                     }
@@ -910,7 +910,7 @@ public class TwoCbhChessDatabase implements ChessDatabase {
                     }
                     int byteLen = CbCommon.readI32LE(data, q);
                     q += 4;
-                    if (byteLen < 0 || q + byteLen > read) {
+                    if (byteLen < 0 || byteLen > read - q) {
                         bail = true;
                         break;
                     }
@@ -942,7 +942,7 @@ public class TwoCbhChessDatabase implements ChessDatabase {
                     }
                     int metaLen = CbCommon.readI32LE(data, q + 1);
                     q += 5;
-                    if (metaLen < 0 || q + metaLen > read) {
+                    if (metaLen < 0 || metaLen > read - q) {
                         bail = true;
                         break;
                     }
@@ -979,33 +979,36 @@ public class TwoCbhChessDatabase implements ChessDatabase {
     }
 
     static int skipRefGameItem(byte[] data, int pos, int limit) {
-        int q = pos + 10;
-        if (q > limit) {
+        final int ref1TailBytes = 5 + 4;
+        final int ref2TailBytes = 29 + 4;
+
+        if (pos < 0 || limit < pos || limit - pos < 10) {
             return -1;
         }
+        int q = pos + 10;
         for (int s = 0; s < 6; s++) {
             if (q >= limit) {
                 return -1;
             }
             int len = data[q] & 0xFF;
-            q += 1 + len;
-            if (q > limit) {
+            if (len > limit - q - 1) {
                 return -1;
             }
+            q += 1 + len;
         }
-        q += 79 + 5;
-        if (q + 4 > limit) {
+        if (limit - q < 79 + 5 + 4) {
             return -1;
         }
+        q += 79 + 5;
         int len1 = CbCommon.readI32LE(data, q);
         q += 4;
-        if (len1 < 0 || q + len1 + 5 + 4 > limit) {
+        if (len1 < 0 || limit - q < ref1TailBytes || len1 > limit - q - ref1TailBytes) {
             return -1;
         }
         q += len1 + 5;
         int len2 = CbCommon.readI32LE(data, q);
         q += 4;
-        if (len2 < 0 || q + len2 + 29 + 4 > limit) {
+        if (len2 < 0 || limit - q < ref2TailBytes || len2 > limit - q - ref2TailBytes) {
             return -1;
         }
         q += len2 + 29;
@@ -1015,7 +1018,7 @@ public class TwoCbhChessDatabase implements ChessDatabase {
             return -1;
         }
         long mvBytes = (long) nMoves * 5L + 4L;
-        if (q + mvBytes > limit) {
+        if (mvBytes > (long) (limit - q)) {
             return -1;
         }
         return (int) (q + mvBytes);

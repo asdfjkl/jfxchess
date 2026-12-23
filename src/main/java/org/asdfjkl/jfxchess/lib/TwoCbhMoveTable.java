@@ -39,11 +39,26 @@ final class TwoCbhMoveTable {
      */
     static final int[] MOVES = new int[TABLE_SIZE + 1];
 
+    private static final int CAP_NONE = 0;
+    private static final int CAP_QUEEN = 1;
+    private static final int CAP_KNIGHT = 2;
+    private static final int CAP_BISHOP = 3;
+    private static final int CAP_ROOK = 4;
+    private static final int CAP_PAWN = 5;
+    private static final int CAP_EN_PASSANT = 6;
+    private static final int PIECE_CAP_SLOTS = 7;
+    private static final int PROMO_CAP_SLOTS = 5;
+
+    private static final int EP_WHITE_TARGET_RANK = 5;
+    private static final int EP_WHITE_PAWN_RANK = 4;
+    private static final int EP_BLACK_TARGET_RANK = 2;
+    private static final int EP_BLACK_PAWN_RANK = 3;
+
     // Reverse O(1) lookup tables:
-    // PIECE_WORD[color 0=W,1=B][pieceIdx 0=K,1=Q,2=N,3=B,4=R,5=P][(fromSq64 << 6) | toSq64]
-    private static final int[][][] PIECE_WORD = new int[2][6][4096];
-    // PROMO_WORD[promoIdx 0=Q,1=R,2=B,3=N][(fromSq64 << 6) | toSq64]
-    private static final int[][] PROMO_WORD = new int[4][4096];
+    // PIECE_WORD[color 0=W,1=B][pieceIdx 0=K,1=Q,2=N,3=B,4=R,5=P][capSlot 0=quiet,1=Q,2=N,3=B,4=R,5=P,6=EP][(fromSq64 << 6) | toSq64]
+    private static final int[][][][] PIECE_WORD = new int[2][6][PIECE_CAP_SLOTS][4096];
+    // PROMO_WORD[promoIdx 0=Q,1=R,2=B,3=N][capSlot 0=quiet,1=Q,2=N,3=B,4=R][(fromSq64 << 6) | toSq64]
+    private static final int[][][] PROMO_WORD = new int[4][PROMO_CAP_SLOTS][4096];
 
     private static final int[] K_DX = {-1, -1, -1, 0, 0, 1, 1, 1};
     private static final int[] K_DY = {-1, 0, 1, -1, 1, -1, 0, 1};
@@ -77,8 +92,8 @@ final class TwoCbhMoveTable {
                         int ty = fy + K_DY[d];
                         if (tx >= 0 && tx < 8 && ty >= 0 && ty < 8) {
                             int packed = packMove(fx, fy, tx, ty, CONSTANTS.EMPTY);
-                            regPieceWord(color, 0, packed, idx);
                             for (int r = 0; r < 6; r++) {
+                                regPieceWord(color, 0, r, packed, idx);
                                 MOVES[idx++] = packed;
                             }
                         }
@@ -94,8 +109,8 @@ final class TwoCbhMoveTable {
                             int ty = fy + Q_DY[d] * step;
                             if (tx >= 0 && tx < 8 && ty >= 0 && ty < 8) {
                                 int packed = packMove(fx, fy, tx, ty, CONSTANTS.EMPTY);
-                                regPieceWord(color, 1, packed, idx);
                                 for (int r = 0; r < 6; r++) {
+                                    regPieceWord(color, 1, r, packed, idx);
                                     MOVES[idx++] = packed;
                                 }
                             }
@@ -111,8 +126,8 @@ final class TwoCbhMoveTable {
                         int ty = fy + N_DY[d];
                         if (tx >= 0 && tx < 8 && ty >= 0 && ty < 8) {
                             int packed = packMove(fx, fy, tx, ty, CONSTANTS.EMPTY);
-                            regPieceWord(color, 2, packed, idx);
                             for (int r = 0; r < 6; r++) {
+                                regPieceWord(color, 2, r, packed, idx);
                                 MOVES[idx++] = packed;
                             }
                         }
@@ -128,8 +143,8 @@ final class TwoCbhMoveTable {
                             int ty = fy + DIAG_DY[d] * step;
                             if (tx >= 0 && tx < 8 && ty >= 0 && ty < 8) {
                                 int packed = packMove(fx, fy, tx, ty, CONSTANTS.EMPTY);
-                                regPieceWord(color, 3, packed, idx);
                                 for (int r = 0; r < 6; r++) {
+                                    regPieceWord(color, 3, r, packed, idx);
                                     MOVES[idx++] = packed;
                                 }
                             }
@@ -146,8 +161,8 @@ final class TwoCbhMoveTable {
                             int ty = fy + ORTHO_DY[d] * step;
                             if (tx >= 0 && tx < 8 && ty >= 0 && ty < 8) {
                                 int packed = packMove(fx, fy, tx, ty, CONSTANTS.EMPTY);
-                                regPieceWord(color, 4, packed, idx);
                                 for (int r = 0; r < 6; r++) {
+                                    regPieceWord(color, 4, r, packed, idx);
                                     MOVES[idx++] = packed;
                                 }
                             }
@@ -162,28 +177,28 @@ final class TwoCbhMoveTable {
             for (int fy = 1; fy <= 6; fy++) {
                 if (fy == 1) {
                     int p2 = packMove(fx, fy, fx, fy + 2, CONSTANTS.EMPTY);
-                    regPieceWord(0, 5, p2, idx);
+                    regPieceWord(0, 5, CAP_NONE, p2, idx);
                     MOVES[idx++] = p2;
                     int p1 = packMove(fx, fy, fx, fy + 1, CONSTANTS.EMPTY);
-                    regPieceWord(0, 5, p1, idx);
+                    regPieceWord(0, 5, CAP_NONE, p1, idx);
                     MOVES[idx++] = p1;
                     if (fx > 0) {
                         int capL = packMove(fx, fy, fx - 1, fy + 1, CONSTANTS.EMPTY);
-                        regPieceWord(0, 5, capL, idx);
                         for (int r = 0; r < 5; r++) {
+                            regPieceWord(0, 5, r + 1, capL, idx);
                             MOVES[idx++] = capL;
                         }
                     }
                     if (fx < 7) {
                         int capR = packMove(fx, fy, fx + 1, fy + 1, CONSTANTS.EMPTY);
-                        regPieceWord(0, 5, capR, idx);
                         for (int r = 0; r < 5; r++) {
+                            regPieceWord(0, 5, r + 1, capR, idx);
                             MOVES[idx++] = capR;
                         }
                     }
                 } else if (fy <= 5) {
                     int p1 = packMove(fx, fy, fx, fy + 1, CONSTANTS.EMPTY);
-                    regPieceWord(0, 5, p1, idx);
+                    regPieceWord(0, 5, CAP_NONE, p1, idx);
                     MOVES[idx++] = p1;
                     int caps;
                     if (fy == 4) {
@@ -193,15 +208,15 @@ final class TwoCbhMoveTable {
                     }
                     if (fx > 0) {
                         int capL = packMove(fx, fy, fx - 1, fy + 1, CONSTANTS.EMPTY);
-                        regPieceWord(0, 5, capL, idx);
                         for (int r = 0; r < caps; r++) {
+                            regPieceWord(0, 5, r + 1, capL, idx);
                             MOVES[idx++] = capL;
                         }
                     }
                     if (fx < 7) {
                         int capR = packMove(fx, fy, fx + 1, fy + 1, CONSTANTS.EMPTY);
-                        regPieceWord(0, 5, capR, idx);
                         for (int r = 0; r < caps; r++) {
+                            regPieceWord(0, 5, r + 1, capR, idx);
                             MOVES[idx++] = capR;
                         }
                     }
@@ -209,7 +224,7 @@ final class TwoCbhMoveTable {
                     for (int pi = 0; pi < PROMO_ORDER.length; pi++) {
                         int pr = PROMO_ORDER[pi];
                         int pm = packMove(fx, fy, fx, fy + 1, pr);
-                        regPromoWord(pi, pm, idx);
+                        regPromoWord(pi, CAP_NONE, pm, idx);
                         MOVES[idx++] = pm;
                     }
                     if (fx > 0) {
@@ -217,7 +232,7 @@ final class TwoCbhMoveTable {
                             for (int pi = 0; pi < PROMO_ORDER.length; pi++) {
                                 int pr = PROMO_ORDER[pi];
                                 int pm = packMove(fx, fy, fx - 1, fy + 1, pr);
-                                regPromoWord(pi, pm, idx);
+                                regPromoWord(pi, cap + 1, pm, idx);
                                 MOVES[idx++] = pm;
                             }
                         }
@@ -227,7 +242,7 @@ final class TwoCbhMoveTable {
                             for (int pi = 0; pi < PROMO_ORDER.length; pi++) {
                                 int pr = PROMO_ORDER[pi];
                                 int pm = packMove(fx, fy, fx + 1, fy + 1, pr);
-                                regPromoWord(pi, pm, idx);
+                                regPromoWord(pi, cap + 1, pm, idx);
                                 MOVES[idx++] = pm;
                             }
                         }
@@ -241,28 +256,28 @@ final class TwoCbhMoveTable {
             for (int fy = 1; fy <= 6; fy++) {
                 if (fy == 6) {
                     int p2 = packMove(fx, fy, fx, fy - 2, CONSTANTS.EMPTY);
-                    regPieceWord(1, 5, p2, idx);
+                    regPieceWord(1, 5, CAP_NONE, p2, idx);
                     MOVES[idx++] = p2;
                     int p1 = packMove(fx, fy, fx, fy - 1, CONSTANTS.EMPTY);
-                    regPieceWord(1, 5, p1, idx);
+                    regPieceWord(1, 5, CAP_NONE, p1, idx);
                     MOVES[idx++] = p1;
                     if (fx > 0) {
                         int capL = packMove(fx, fy, fx - 1, fy - 1, CONSTANTS.EMPTY);
-                        regPieceWord(1, 5, capL, idx);
                         for (int r = 0; r < 5; r++) {
+                            regPieceWord(1, 5, r + 1, capL, idx);
                             MOVES[idx++] = capL;
                         }
                     }
                     if (fx < 7) {
                         int capR = packMove(fx, fy, fx + 1, fy - 1, CONSTANTS.EMPTY);
-                        regPieceWord(1, 5, capR, idx);
                         for (int r = 0; r < 5; r++) {
+                            regPieceWord(1, 5, r + 1, capR, idx);
                             MOVES[idx++] = capR;
                         }
                     }
                 } else if (fy >= 2) {
                     int p1 = packMove(fx, fy, fx, fy - 1, CONSTANTS.EMPTY);
-                    regPieceWord(1, 5, p1, idx);
+                    regPieceWord(1, 5, CAP_NONE, p1, idx);
                     MOVES[idx++] = p1;
                     int caps;
                     if (fy == 3) {
@@ -272,15 +287,15 @@ final class TwoCbhMoveTable {
                     }
                     if (fx > 0) {
                         int capL = packMove(fx, fy, fx - 1, fy - 1, CONSTANTS.EMPTY);
-                        regPieceWord(1, 5, capL, idx);
                         for (int r = 0; r < caps; r++) {
+                            regPieceWord(1, 5, r + 1, capL, idx);
                             MOVES[idx++] = capL;
                         }
                     }
                     if (fx < 7) {
                         int capR = packMove(fx, fy, fx + 1, fy - 1, CONSTANTS.EMPTY);
-                        regPieceWord(1, 5, capR, idx);
                         for (int r = 0; r < caps; r++) {
+                            regPieceWord(1, 5, r + 1, capR, idx);
                             MOVES[idx++] = capR;
                         }
                     }
@@ -288,7 +303,7 @@ final class TwoCbhMoveTable {
                     for (int pi = 0; pi < PROMO_ORDER.length; pi++) {
                         int pr = PROMO_ORDER[pi];
                         int pm = packMove(fx, fy, fx, fy - 1, pr);
-                        regPromoWord(pi, pm, idx);
+                        regPromoWord(pi, CAP_NONE, pm, idx);
                         MOVES[idx++] = pm;
                     }
                     if (fx > 0) {
@@ -296,7 +311,7 @@ final class TwoCbhMoveTable {
                             for (int pi = 0; pi < PROMO_ORDER.length; pi++) {
                                 int pr = PROMO_ORDER[pi];
                                 int pm = packMove(fx, fy, fx - 1, fy - 1, pr);
-                                regPromoWord(pi, pm, idx);
+                                regPromoWord(pi, cap + 1, pm, idx);
                                 MOVES[idx++] = pm;
                             }
                         }
@@ -306,7 +321,7 @@ final class TwoCbhMoveTable {
                             for (int pi = 0; pi < PROMO_ORDER.length; pi++) {
                                 int pr = PROMO_ORDER[pi];
                                 int pm = packMove(fx, fy, fx + 1, fy - 1, pr);
-                                regPromoWord(pi, pm, idx);
+                                regPromoWord(pi, cap + 1, pm, idx);
                                 MOVES[idx++] = pm;
                             }
                         }
@@ -329,17 +344,17 @@ final class TwoCbhMoveTable {
     private TwoCbhMoveTable() {
     }
 
-    private static void regPieceWord(int color, int pieceIdx, int packed, int wordIdx) {
+    private static void regPieceWord(int color, int pieceIdx, int capSlot, int packed, int wordIdx) {
         int key = (fromSq64(packed) << 6) | toSq64(packed);
-        if (PIECE_WORD[color][pieceIdx][key] == 0) {
-            PIECE_WORD[color][pieceIdx][key] = wordIdx;
+        if (PIECE_WORD[color][pieceIdx][capSlot][key] == 0) {
+            PIECE_WORD[color][pieceIdx][capSlot][key] = wordIdx;
         }
     }
 
-    private static void regPromoWord(int promoIdx, int packed, int wordIdx) {
+    private static void regPromoWord(int promoIdx, int capSlot, int packed, int wordIdx) {
         int key = (fromSq64(packed) << 6) | toSq64(packed);
-        if (PROMO_WORD[promoIdx][key] == 0) {
-            PROMO_WORD[promoIdx][key] = wordIdx;
+        if (PROMO_WORD[promoIdx][capSlot][key] == 0) {
+            PROMO_WORD[promoIdx][capSlot][key] = wordIdx;
         }
     }
 
@@ -349,6 +364,7 @@ final class TwoCbhMoveTable {
             int fromSq64,
             int toSq64,
             int promoConst,
+            int capturedConst,
             boolean isCastleK,
             boolean isCastleQ) {
         if (isCastleK) {
@@ -358,19 +374,11 @@ final class TwoCbhMoveTable {
             return (color == 0) ? CASTLE_WQ : CASTLE_BQ;
         }
         int key = ((fromSq64 & 0x3F) << 6) | (toSq64 & 0x3F);
+        int capSlot = resolveCaptureSlot(constPieceType, fromSq64, toSq64, promoConst, capturedConst);
         if (promoConst != CONSTANTS.EMPTY) {
-            int promoIdx = -1;
-            if (promoConst == CONSTANTS.QUEEN) {
-                promoIdx = 0;
-            } else if (promoConst == CONSTANTS.ROOK) {
-                promoIdx = 1;
-            } else if (promoConst == CONSTANTS.BISHOP) {
-                promoIdx = 2;
-            } else if (promoConst == CONSTANTS.KNIGHT) {
-                promoIdx = 3;
-            }
-            if (promoIdx >= 0) {
-                int w = PROMO_WORD[promoIdx][key];
+            int promoIdx = promoConstToIdx(promoConst);
+            if (promoIdx >= 0 && capSlot < PROMO_CAP_SLOTS) {
+                int w = PROMO_WORD[promoIdx][capSlot][key];
                 if (w > 0) {
                     return w;
                 }
@@ -378,7 +386,7 @@ final class TwoCbhMoveTable {
         } else {
             int pieceIdx = constPieceTypeToTableIdx(constPieceType);
             if (color >= 0 && color <= 1 && pieceIdx >= 0) {
-                int w = PIECE_WORD[color][pieceIdx][key];
+                int w = PIECE_WORD[color][pieceIdx][capSlot][key];
                 if (w > 0) {
                     return w;
                 }
@@ -390,6 +398,45 @@ final class TwoCbhMoveTable {
             if (MOVES[i] == wantPacked) {
                 return i;
             }
+        }
+        return -1;
+    }
+
+    // Map captured piece (or diagonal pawn move onto empty square = EP) to its table slot.
+    private static int resolveCaptureSlot(
+            int constPieceType,
+            int fromSq64,
+            int toSq64,
+            int promoConst,
+            int capturedConst) {
+        if (capturedConst == CONSTANTS.QUEEN) {
+            return CAP_QUEEN;
+        } else if (capturedConst == CONSTANTS.KNIGHT) {
+            return CAP_KNIGHT;
+        } else if (capturedConst == CONSTANTS.BISHOP) {
+            return CAP_BISHOP;
+        } else if (capturedConst == CONSTANTS.ROOK) {
+            return CAP_ROOK;
+        } else if (capturedConst == CONSTANTS.PAWN) {
+            return CAP_PAWN;
+        }
+        if (constPieceType == CONSTANTS.PAWN
+                && promoConst == CONSTANTS.EMPTY
+                && (fromSq64 & 7) != (toSq64 & 7)) {
+            return CAP_EN_PASSANT;
+        }
+        return CAP_NONE;
+    }
+
+    private static int promoConstToIdx(int promoConst) {
+        if (promoConst == CONSTANTS.QUEEN) {
+            return 0;
+        } else if (promoConst == CONSTANTS.ROOK) {
+            return 1;
+        } else if (promoConst == CONSTANTS.BISHOP) {
+            return 2;
+        } else if (promoConst == CONSTANTS.KNIGHT) {
+            return 3;
         }
         return -1;
     }
@@ -602,14 +649,9 @@ final class TwoCbhMoveTable {
             sb.append(castles);
         }
         sb.append(' ');
-        if (epWord >= 1 && epWord <= 8) {
+        if (isValidEpWord(board, epWord, sideToMove)) {
             char epCol = (char) ('a' + (epWord - 1));
-            char epRank;
-            if (sideToMove == 1) {
-                epRank = '3';
-            } else {
-                epRank = '6';
-            }
+            char epRank = (sideToMove == 1) ? '3' : '6';
             sb.append(epCol).append(epRank);
         } else {
             sb.append('-');
@@ -617,6 +659,22 @@ final class TwoCbhMoveTable {
         sb.append(" 0 ").append(fullmove);
         outFen[0] = sb.toString();
         return wIdx;
+    }
+
+    // Guard against stale .2cbg setup EP words that would produce an inconsistent FEN.
+    private static boolean isValidEpWord(int[] board, int epWord, int sideToMove) {
+        if (epWord < 1 || epWord > 8) {
+            return false;
+        }
+        int file = epWord - 1;
+        if (sideToMove == 1) {
+            int targetSq = (EP_BLACK_TARGET_RANK << 3) | file;
+            int pawnSq = (EP_BLACK_PAWN_RANK << 3) | file;
+            return board[targetSq] == CONSTANTS.EMPTY && board[pawnSq] == CONSTANTS.WHITE_PAWN;
+        }
+        int targetSq = (EP_WHITE_TARGET_RANK << 3) | file;
+        int pawnSq = (EP_WHITE_PAWN_RANK << 3) | file;
+        return board[targetSq] == CONSTANTS.EMPTY && board[pawnSq] == CONSTANTS.BLACK_PAWN;
     }
 
     private static int decodePieceType(int typeIdx) {

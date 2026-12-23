@@ -2176,7 +2176,7 @@ public final class CbhToScid5Converter {
                     int lang = CbCommon.readU16LE(data, q + 2);
                     int slen = CbCommon.readI32LE(data, q + 4);
                     q += 8;
-                    if (slen < 0 || q + slen > limit) {
+                    if (slen < 0 || slen > limit - q) {
                         bail = true;
                         break;
                     }
@@ -2219,7 +2219,7 @@ public final class CbhToScid5Converter {
                     }
                     int byteLen = CbCommon.readI32LE(data, q);
                     q += 4;
-                    if (byteLen < 0 || q + byteLen > limit) {
+                    if (byteLen < 0 || byteLen > limit - q) {
                         bail = true;
                         break;
                     }
@@ -2243,7 +2243,7 @@ public final class CbhToScid5Converter {
                     }
                     int byteLen = CbCommon.readI32LE(data, q);
                     q += 4;
-                    if (byteLen < 0 || q + byteLen > limit) {
+                    if (byteLen < 0 || byteLen > limit - q) {
                         bail = true;
                         break;
                     }
@@ -2269,7 +2269,7 @@ public final class CbhToScid5Converter {
                     }
                     int metaLen = CbCommon.readI32LE(data, q + 1);
                     q += 5;
-                    if (metaLen < 0 || q + metaLen > limit) {
+                    if (metaLen < 0 || metaLen > limit - q) {
                         bail = true;
                         break;
                     }

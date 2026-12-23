@@ -1862,6 +1862,10 @@ public final class TestCbhSupport {
             // Case D: 2CBH >260B UTF-8 records crossing byte 256 & readPlayerUncached bounds
             verifyTwoCbhLongRecords(tempDir);
 
+            // Case E: .2cba signed int overflow (len = 0x7FFFFFFF) and stale setup EP guards
+            verifyTwoCbaLenOverflow(tempDir);
+            verifyStaleSetupEp(tempDir);
+
             System.out.println("  syntheticTwoCbhAnd2LidEdgeCasesTest PASSED.");
         } catch (IOException e) {
             throw new RuntimeException(e);
@@ -2430,6 +2434,9 @@ public final class TestCbhSupport {
 
             // 10. Verify mid-batch importGames/deleteGames failure still notifies persisted changes
             verifyPartialBatchNotify(tempDir, DbKind.TWO_CBH);
+
+            // 11. Verify .2cbg capture, en passant, and promotion-capture word indices & round-trip
+            verifyTwoCbgCaptureWords(tempDir);
 
             System.out.println("  twoCbhWriteOperationsAndRoundTripTest PASSED.");
         } catch (IOException e) {
@@ -3707,6 +3714,419 @@ public final class TestCbhSupport {
     // -------------------------------------------------------------------------
     // Helpers & assertions
     // -------------------------------------------------------------------------
+
+    // Verify .2cba parser & SCID5 converter safely skip len = 0x7FFFFFFF without int overflow.
+    private static void verifyTwoCbaLenOverflow(Path tempDir) throws IOException {
+        final int overflowLen = Integer.MAX_VALUE;
+        final int[] itemTypes = {0x0002, 0x0082, 0x0004, 0x0005, 0x0026};
+        final String rootComment = "Before overflow";
+
+        for (int i = 0; i < itemTypes.length; i++) {
+            int itemType = itemTypes[i];
+            Path dbPath = tempDir.resolve("cba_overflow_" + i + ".2cbh");
+            Path cbaPath = tempDir.resolve("cba_overflow_" + i + ".2cba");
+
+            TwoCbhChessDatabase initDb = new TwoCbhChessDatabase();
+            initDb.createNew(dbPath.toString());
+            long cbaOffset;
+            try {
+                Game g = buildSmallGame("Overflow " + itemType, "Test", "2026.12.23", "1", "W", "B", "*");
+                g.getRootNode().setComment(rootComment);
+                GameInfo info = initDb.appendGame(g);
+                cbaOffset = ((TwoCbhGameInfo) info).getCbaOffset();
+            } finally {
+                initDb.close();
+            }
+
+            byte[] malformedBlock = buildOverflowTwoCbaBlock(rootComment, itemType, overflowLen);
+            try (FileChannel ch = FileChannel.open(cbaPath, StandardOpenOption.READ, StandardOpenOption.WRITE)) {
+                ch.truncate(cbaOffset);
+                ch.write(ByteBuffer.wrap(malformedBlock), cbaOffset);
+            }
+
+            TwoCbhChessDatabase reopened = new TwoCbhChessDatabase(dbPath.toString());
+            try {
+                reopened.scanGames();
+                Game loaded = reopened.loadGame(reopened.getIndex().get(0));
+                assertEquals(rootComment, loaded.getRootNode().getComment(),
+                        "2CBH readTwoCbaBlock must keep prior comment on 0x"
+                                + Integer.toHexString(itemType) + " overflow");
+            } finally {
+                reopened.close();
+            }
+
+            Path scidOut = tempDir.resolve("cba_overflow_conv_" + i + ".si5");
+            int count = CbhToScid5Converter.convert(dbPath, scidOut, null);
+            assertEquals(1, count, "Converter must convert game on 0x"
+                    + Integer.toHexString(itemType) + " overflow");
+            Scid5ChessDatabase scidDb = new Scid5ChessDatabase(scidOut.toString());
+            try {
+                scidDb.scanGames();
+                Game converted = scidDb.loadGame(scidDb.getIndex().get(0));
+                assertEquals(rootComment, converted.getRootNode().getComment(),
+                        "Converter applyTwoCbaToArena must keep prior comment on 0x"
+                                + Integer.toHexString(itemType) + " overflow");
+            } finally {
+                scidDb.close();
+            }
+        }
+
+        // Verify 0x0013 ref-game skip rejects len1 = 0x7FFFFFFF and len2 = 0x7FFFFFFF cleanly.
+        ByteArrayOutputStream ref1 = new ByteArrayOutputStream();
+        ref1.writeBytes(new byte[10]);
+        for (int s = 0; s < 6; s++) {
+            ref1.write(0);
+        }
+        ref1.writeBytes(new byte[79 + 5]);
+        writeI32LE(ref1, overflowLen);
+        ref1.writeBytes(new byte[16]);
+        byte[] ref1Bytes = ref1.toByteArray();
+        assertEquals(-1, TwoCbhChessDatabase.skipRefGameItem(ref1Bytes, 0, ref1Bytes.length),
+                "skipRefGameItem must reject len1 = 0x7FFFFFFF without overflow");
+
+        ByteArrayOutputStream ref2 = new ByteArrayOutputStream();
+        ref2.writeBytes(new byte[10]);
+        for (int s = 0; s < 6; s++) {
+            ref2.write(0);
+        }
+        ref2.writeBytes(new byte[79 + 5]);
+        writeI32LE(ref2, 0);
+        ref2.writeBytes(new byte[5]);
+        writeI32LE(ref2, overflowLen);
+        ref2.writeBytes(new byte[40]);
+        byte[] ref2Bytes = ref2.toByteArray();
+        assertEquals(-1, TwoCbhChessDatabase.skipRefGameItem(ref2Bytes, 0, ref2Bytes.length),
+                "skipRefGameItem must reject len2 = 0x7FFFFFFF without overflow");
+    }
+
+    private static byte[] buildOverflowTwoCbaBlock(String rootComment, int itemType, int overflowLen) {
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        writeU16LE(body, 0x2000);
+
+        // Valid root comment (mvIdx = -1) before corrupt item.
+        writeI32LE(body, -1);
+        writeI32LE(body, 1);
+        writeU16LE(body, 0x0002);
+        write2CbaText(body, 0, rootComment.getBytes(StandardCharsets.UTF_8));
+
+        // Corrupt move 0 item carrying len = 0x7FFFFFFF followed by trailing item so overflow wraps q.
+        writeI32LE(body, 0);
+        writeI32LE(body, 2);
+        writeU16LE(body, itemType);
+        if (itemType == 0x0002 || itemType == 0x0082) {
+            writeU16LE(body, 0);
+            writeU16LE(body, 0);
+            writeI32LE(body, overflowLen);
+        } else if (itemType == 0x0004 || itemType == 0x0005) {
+            writeI32LE(body, overflowLen);
+        } else if (itemType == 0x0026) {
+            body.write(1);
+            writeI32LE(body, overflowLen);
+        }
+        writeU16LE(body, 0x0018);
+        body.write(1);
+        writeI32LE(body, 0x7FFFFFFF);
+
+        ByteArrayOutputStream wrapped = new ByteArrayOutputStream();
+        writeTwoCbgRawBlock(wrapped, body.toByteArray());
+        return wrapped.toByteArray();
+    }
+
+    // Verify classic CBH and modern 2CBH setup decoders ignore stale or blocked EP squares.
+    private static void verifyStaleSetupEp(Path tempDir) throws IOException {
+        verifyClassicStaleEp(tempDir);
+        verifyTwoCbhStaleEp(tempDir);
+    }
+
+    private static void verifyClassicStaleEp(Path tempDir) throws IOException {
+        final int epFileE = 5;
+
+        // 1. White to move, stale epFile=e (no Black pawn on e5) -> must emit "-" and load cleanly.
+        CbhCrypto.RosterState st = new CbhCrypto.RosterState();
+        byte[] staleW = buildClassicSetup28(epFileE, 0,
+                new int[][]{{4, 0, CONSTANTS.WHITE_KING}, {4, 7, CONSTANTS.BLACK_KING}});
+        String fenStaleW = CbhCrypto.decodeCustomSetup(staleW, 0, st);
+        assertEquals("-", fenStaleW.split(" ")[3], "Classic CBH stale W EP must emit '-'");
+        assertEquals("-", new Board(fenStaleW).getEnPassantSquare(), "Classic CBH stale W Board(fen)");
+
+        // 2. Black to move, stale epFile=e (no White pawn on e4) -> must emit "-".
+        byte[] staleB = buildClassicSetup28(epFileE, 1,
+                new int[][]{{4, 0, CONSTANTS.WHITE_KING}, {4, 7, CONSTANTS.BLACK_KING}});
+        String fenStaleB = CbhCrypto.decodeCustomSetup(staleB, 0, st);
+        assertEquals("-", fenStaleB.split(" ")[3], "Classic CBH stale B EP must emit '-'");
+        assertEquals("-", new Board(fenStaleB).getEnPassantSquare(), "Classic CBH stale B Board(fen)");
+
+        // 3. White to move, Black pawn on e5 but target e6 occupied by White Knight -> must emit "-".
+        byte[] blockedW = buildClassicSetup28(epFileE, 0, new int[][]{
+            {4, 0, CONSTANTS.WHITE_KING},
+            {4, 7, CONSTANTS.BLACK_KING},
+            {4, 4, CONSTANTS.BLACK_PAWN},
+            {4, 5, CONSTANTS.WHITE_KNIGHT}
+        });
+        String fenBlockedW = CbhCrypto.decodeCustomSetup(blockedW, 0, st);
+        assertEquals("-", fenBlockedW.split(" ")[3], "Classic CBH blocked e6 EP target must emit '-'");
+        assertEquals("-", new Board(fenBlockedW).getEnPassantSquare(), "Classic CBH blocked EP Board(fen)");
+
+        // 4. Valid EP: White to move, Black pawn on e5, e6 empty -> must emit "e6".
+        byte[] validW = buildClassicSetup28(epFileE, 0, new int[][]{
+            {4, 0, CONSTANTS.WHITE_KING},
+            {4, 7, CONSTANTS.BLACK_KING},
+            {4, 4, CONSTANTS.BLACK_PAWN}
+        });
+        String fenValidW = CbhCrypto.decodeCustomSetup(validW, 0, st);
+        assertEquals("e6", fenValidW.split(" ")[3], "Classic CBH valid W EP must emit 'e6'");
+        assertEquals("e6", new Board(fenValidW).getEnPassantSquare(), "Classic CBH valid W EP Board(fen)");
+
+        // 5. End-to-end classic CBH load & SCID5 convert with stale EP byte in .cbg.
+        Path cbhPath = tempDir.resolve("stale_ep_classic.cbh");
+        Path cbgPath = tempDir.resolve("stale_ep_classic.cbg");
+        CbhChessDatabase db = new CbhChessDatabase();
+        db.createNew(cbhPath.toString());
+        long cbgOff;
+        try {
+            Game g = buildCustomGame("Stale EP Classic", "4k3/8/8/8/8/8/8/4K3 w - - 0 1", new String[]{"e1e2"});
+            GameInfo info = db.appendGame(g);
+            cbgOff = ((CbhGameInfo) info).getCbgOffset();
+        } finally {
+            db.close();
+        }
+        // Inject stale EP file 'e' (0x05) into setup byte[1] on disk.
+        try (FileChannel ch = FileChannel.open(cbgPath, StandardOpenOption.READ, StandardOpenOption.WRITE)) {
+            ByteBuffer b1 = ByteBuffer.allocate(1);
+            ch.read(b1, cbgOff + 4 + 1);
+            byte patched = (byte) ((b1.get(0) & 0xF0) | epFileE);
+            ch.write(ByteBuffer.wrap(new byte[]{patched}), cbgOff + 4 + 1);
+        }
+        CbhChessDatabase reopened = new CbhChessDatabase(cbhPath.toString());
+        try {
+            reopened.scanGames();
+            Game loaded = reopened.loadGame(reopened.getIndex().get(0));
+            assertEquals("-", loaded.getRootNode().getBoard().getEnPassantSquare(),
+                    "Classic CBH stale EP game must load without throwing");
+            assertEquals("Ke2", loaded.getRootNode().getVariation(0).getSan(),
+                    "Classic CBH stale EP game move preserved");
+        } finally {
+            reopened.close();
+        }
+        Path scidOut = tempDir.resolve("stale_ep_classic.si5");
+        assertEquals(1, CbhToScid5Converter.convert(cbhPath, scidOut, null),
+                "Classic CBH stale EP game converts cleanly to SCID5");
+    }
+
+    private static byte[] buildClassicSetup28(int epFile, int toMove, int[][] pieces) {
+        Board b = new Board(false);
+        for (int[] p : pieces) {
+            b.setPieceAt(p[0], p[1], p[2]);
+        }
+        b.turn = (toMove != 0) ? CONSTANTS.BLACK : CONSTANTS.WHITE;
+        b.fullmoveNumber = 1;
+        CbhCrypto.RosterState tmp = new CbhCrypto.RosterState();
+        byte[] buf = CbhCrypto.encodeCustomSetup(b, tmp);
+        int flags = (epFile & 0x0F) | ((toMove != 0) ? 0x10 : 0);
+        buf[1] = (byte) flags;
+        return buf;
+    }
+
+    private static void verifyTwoCbhStaleEp(Path tempDir) throws IOException {
+        final int epFileE = 5;
+
+        // 1. Stale White EP (no Black pawn on e5) -> must emit "-".
+        String[] fenOut = new String[1];
+        byte[] payStaleW = wordsToBytes(buildTwoCbgSetupWords(0, epFileE,
+                new int[][]{{4, 0, CONSTANTS.WHITE_KING}, {4, 7, CONSTANTS.BLACK_KING}}));
+        TwoCbhMoveTable.decodeSetup(payStaleW, payStaleW.length, fenOut);
+        assertEquals("-", fenOut[0].split(" ")[3], "2CBG stale W EP must emit '-'");
+        assertEquals("-", new Board(fenOut[0]).getEnPassantSquare(), "2CBG stale W EP Board(fen)");
+
+        // 2. Stale Black EP (no White pawn on e4) -> must emit "-".
+        byte[] payStaleB = wordsToBytes(buildTwoCbgSetupWords(1, epFileE,
+                new int[][]{{4, 0, CONSTANTS.WHITE_KING}, {4, 7, CONSTANTS.BLACK_KING}}));
+        TwoCbhMoveTable.decodeSetup(payStaleB, payStaleB.length, fenOut);
+        assertEquals("-", fenOut[0].split(" ")[3], "2CBG stale B EP must emit '-'");
+        assertEquals("-", new Board(fenOut[0]).getEnPassantSquare(), "2CBG stale B EP Board(fen)");
+
+        // 3. Blocked Black EP target (White pawn on e4, Black Knight on e3) -> must emit "-".
+        byte[] payBlockedB = wordsToBytes(buildTwoCbgSetupWords(1, epFileE, new int[][]{
+            {4, 0, CONSTANTS.WHITE_KING},
+            {4, 7, CONSTANTS.BLACK_KING},
+            {4, 3, CONSTANTS.WHITE_PAWN},
+            {4, 2, CONSTANTS.BLACK_KNIGHT}
+        }));
+        TwoCbhMoveTable.decodeSetup(payBlockedB, payBlockedB.length, fenOut);
+        assertEquals("-", fenOut[0].split(" ")[3], "2CBG blocked e3 EP target must emit '-'");
+        assertEquals("-", new Board(fenOut[0]).getEnPassantSquare(), "2CBG blocked B EP Board(fen)");
+
+        // 4. Valid White EP (Black pawn on e5, e6 empty) -> must emit "e6".
+        byte[] payValidW = wordsToBytes(buildTwoCbgSetupWords(0, epFileE, new int[][]{
+            {4, 0, CONSTANTS.WHITE_KING},
+            {4, 7, CONSTANTS.BLACK_KING},
+            {4, 4, CONSTANTS.BLACK_PAWN}
+        }));
+        TwoCbhMoveTable.decodeSetup(payValidW, payValidW.length, fenOut);
+        assertEquals("e6", fenOut[0].split(" ")[3], "2CBG valid W EP must emit 'e6'");
+        assertEquals("e6", new Board(fenOut[0]).getEnPassantSquare(), "2CBG valid W EP Board(fen)");
+
+        // 5. End-to-end 2CBH load & SCID5 convert with stale EP word in .2cbg.
+        Path dbPath = tempDir.resolve("stale_ep_modern.2cbh");
+        Path cbgPath = tempDir.resolve("stale_ep_modern.2cbg");
+        TwoCbhChessDatabase db = new TwoCbhChessDatabase();
+        db.createNew(dbPath.toString());
+        long cbgOff;
+        try {
+            Game g = buildCustomGame("Stale EP 2CBH", "4k3/8/8/8/8/8/8/4K3 w - - 0 1", new String[]{"e1e2"});
+            GameInfo info = db.appendGame(g);
+            cbgOff = ((TwoCbhGameInfo) info).getCbgOffset();
+        } finally {
+            db.close();
+        }
+        // Setup payload starts at cbgOff + 24; word[4] (byte +8..+9) is epWord.
+        byte[] epBytes = new byte[]{(byte) epFileE, 0};
+        try (FileChannel ch = FileChannel.open(cbgPath, StandardOpenOption.READ, StandardOpenOption.WRITE)) {
+            ch.write(ByteBuffer.wrap(epBytes), cbgOff + 24 + 8);
+        }
+        TwoCbhChessDatabase reopened = new TwoCbhChessDatabase(dbPath.toString());
+        try {
+            reopened.scanGames();
+            Game loaded = reopened.loadGame(reopened.getIndex().get(0));
+            assertEquals("-", loaded.getRootNode().getBoard().getEnPassantSquare(),
+                    "2CBH stale EP game must load without throwing");
+            assertEquals("Ke2", loaded.getRootNode().getVariation(0).getSan(),
+                    "2CBH stale EP game move preserved");
+        } finally {
+            reopened.close();
+        }
+        Path scidOut = tempDir.resolve("stale_ep_modern.si5");
+        assertEquals(1, CbhToScid5Converter.convert(dbPath, scidOut, null),
+                "2CBH stale EP game converts cleanly to SCID5");
+    }
+
+    private static int[] buildTwoCbgSetupWords(int sideToMove, int epWord, int[][] pieces) {
+        Board b = new Board(false);
+        for (int[] p : pieces) {
+            b.setPieceAt(p[0], p[1], p[2]);
+        }
+        b.turn = (sideToMove == 1) ? CONSTANTS.BLACK : CONSTANTS.WHITE;
+        b.fullmoveNumber = 1;
+        int[] words = TwoCbhMoveTable.encodeSetup(b);
+        words[4] = epWord;
+        return words;
+    }
+
+    private static byte[] wordsToBytes(int[] words) {
+        byte[] out = new byte[words.length * 2];
+        for (int i = 0; i < words.length; i++) {
+            out[i * 2] = (byte) (words[i] & 0xFF);
+            out[i * 2 + 1] = (byte) ((words[i] >>> 8) & 0xFF);
+        }
+        return out;
+    }
+
+    // Verify .2cbg encoder emits distinct non-zero capture/EP/promo-capture words and round-trips.
+    private static void verifyTwoCbgCaptureWords(Path tempDir) throws IOException {
+        // 1. Non-pawn piece (White Rook d1->d5 & Black Queen d8->d4): quiet (+0) vs Q/N/B/R/P (+1..+5).
+        int wRookQuiet = encodeFirstMoveWord("4k3/8/8/8/8/8/8/3RK3 w - - 0 1", "d1d5");
+        int wRookCapQ = encodeFirstMoveWord("4k3/8/8/3q4/8/8/8/3RK3 w - - 0 1", "d1d5");
+        int wRookCapN = encodeFirstMoveWord("4k3/8/8/3n4/8/8/8/3RK3 w - - 0 1", "d1d5");
+        int wRookCapB = encodeFirstMoveWord("4k3/8/8/3b4/8/8/8/3RK3 w - - 0 1", "d1d5");
+        int wRookCapR = encodeFirstMoveWord("4k3/8/8/3r4/8/8/8/3RK3 w - - 0 1", "d1d5");
+        int wRookCapP = encodeFirstMoveWord("4k3/8/8/3p4/8/8/8/3RK3 w - - 0 1", "d1d5");
+        assertEquals(wRookQuiet + 1, wRookCapQ, "Rook cap Q word offset");
+        assertEquals(wRookQuiet + 2, wRookCapN, "Rook cap N word offset");
+        assertEquals(wRookQuiet + 3, wRookCapB, "Rook cap B word offset");
+        assertEquals(wRookQuiet + 4, wRookCapR, "Rook cap R word offset");
+        assertEquals(wRookQuiet + 5, wRookCapP, "Rook cap P word offset");
+
+        int bQueenQuiet = encodeFirstMoveWord("3qk3/8/8/8/8/8/8/4K3 b - - 0 1", "d8d4");
+        int bQueenCapP = encodeFirstMoveWord("3qk3/8/8/8/3P4/8/8/4K3 b - - 0 1", "d8d4");
+        assertEquals(bQueenQuiet + 5, bQueenCapP, "Black queen cap P word offset");
+
+        // 2. White Pawn on non-EP rank (e4xd5): Q(+0)..P(+4) and rank 5 (e5xd6): Q(+0)..P(+4), EP(+5).
+        int wNonEpCapQ = encodeFirstMoveWord("7k/8/8/3q4/4P3/8/8/4K3 w - - 0 1", "e4d5");
+        int wNonEpCapP = encodeFirstMoveWord("7k/8/8/3p4/4P3/8/8/4K3 w - - 0 1", "e4d5");
+        assertEquals(wNonEpCapQ + 4, wNonEpCapP, "White pawn non-EP cap P offset");
+
+        int wPawnCapQ = encodeFirstMoveWord("7k/8/3q4/4P3/8/8/8/4K3 w - - 0 1", "e5d6");
+        int wPawnCapN = encodeFirstMoveWord("7k/8/3n4/4P3/8/8/8/4K3 w - - 0 1", "e5d6");
+        int wPawnCapB = encodeFirstMoveWord("7k/8/3b4/4P3/8/8/8/4K3 w - - 0 1", "e5d6");
+        int wPawnCapR = encodeFirstMoveWord("7k/8/3r4/4P3/8/8/8/4K3 w - - 0 1", "e5d6");
+        int wPawnCapP = encodeFirstMoveWord("7k/8/3p4/4P3/8/8/8/4K3 w - - 0 1", "e5d6");
+        int wPawnEp = encodeFirstMoveWord("7k/8/8/3pP3/8/8/8/4K3 w - d6 0 1", "e5d6");
+        assertEquals(wPawnCapQ + 1, wPawnCapN, "White pawn rank-5 cap N offset");
+        assertEquals(wPawnCapQ + 2, wPawnCapB, "White pawn rank-5 cap B offset");
+        assertEquals(wPawnCapQ + 3, wPawnCapR, "White pawn rank-5 cap R offset");
+        assertEquals(wPawnCapQ + 4, wPawnCapP, "White pawn rank-5 cap P offset");
+        assertEquals(wPawnCapQ + 5, wPawnEp, "White pawn EP must emit dedicated non-zero EP slot (+5)");
+
+        // 3. Black Pawn on rank 4 (f4xe3): Q(+0), N(+1), B(+2), R(+3), P(+4), EP(+5).
+        int bPawnCapQ = encodeFirstMoveWord("4k3/8/8/8/5p2/4Q3/8/7K b - - 0 1", "f4e3");
+        int bPawnCapP = encodeFirstMoveWord("4k3/8/8/8/5p2/4P3/8/7K b - - 0 1", "f4e3");
+        int bPawnEp = encodeFirstMoveWord("4k3/8/8/8/4Pp2/8/8/7K b - e3 0 1", "f4e3");
+        assertEquals(bPawnCapQ + 4, bPawnCapP, "Black pawn rank-4 cap P offset");
+        assertEquals(bPawnCapQ + 5, bPawnEp, "Black pawn EP must emit dedicated non-zero EP slot (+5)");
+
+        // 4. White & Black Pawn capture promotion: Q(+0), N(+4), B(+8), R(+12).
+        int wPromoCapQQ = encodeFirstMoveWord("5q1k/4P3/8/8/8/8/8/4K3 w - - 0 1", "e7f8q");
+        int wPromoCapNQ = encodeFirstMoveWord("5n1k/4P3/8/8/8/8/8/4K3 w - - 0 1", "e7f8q");
+        int wPromoCapBQ = encodeFirstMoveWord("5b1k/4P3/8/8/8/8/8/4K3 w - - 0 1", "e7f8q");
+        int wPromoCapRQ = encodeFirstMoveWord("5r1k/4P3/8/8/8/8/8/4K3 w - - 0 1", "e7f8q");
+        int wPromoCapRN = encodeFirstMoveWord("5r1k/4P3/8/8/8/8/8/4K3 w - - 0 1", "e7f8n");
+        assertEquals(wPromoCapQQ + 4, wPromoCapNQ, "Promo cap N stride +4");
+        assertEquals(wPromoCapQQ + 8, wPromoCapBQ, "Promo cap B stride +8");
+        assertEquals(wPromoCapQQ + 12, wPromoCapRQ, "Promo cap R stride +12");
+        assertEquals(wPromoCapRQ + 3, wPromoCapRN, "Promo cap R underpromo N offset +3");
+
+        int bPromoCapQQ = encodeFirstMoveWord("4k3/8/8/8/8/8/3p4/2Q4K b - - 0 1", "d2c1q");
+        int bPromoCapRN = encodeFirstMoveWord("4k3/8/8/8/8/8/3p4/2R4K b - - 0 1", "d2c1n");
+        assertEquals(bPromoCapQQ + 15, bPromoCapRN, "Black promo cap R underpromo N offset +15");
+
+        // 5. Full 2CBH write + reopen + SCID5 round-trip exercising piece cap, pawn cap, EP, promo cap.
+        Game rtGame = buildCustomGame(
+                "Capture Words RT",
+                "4rq1k/3P4/8/3pP3/3np3/8/5P2/3R1K2 w - d6 0 1",
+                new String[]{"e5d6", "f8f7", "f2f4", "e4f3", "d1d4", "f3f2", "d7e8n", "f7e8", "f1f2"}
+        );
+        ArrayList<String> expectedSans = collectMainlineSans(rtGame);
+        Path dbPath = tempDir.resolve("capture_words_rt.2cbh");
+        TwoCbhChessDatabase db = new TwoCbhChessDatabase();
+        db.createNew(dbPath.toString());
+        try {
+            db.appendGame(rtGame);
+        } finally {
+            db.close();
+        }
+        TwoCbhChessDatabase reopened = new TwoCbhChessDatabase(dbPath.toString());
+        try {
+            reopened.scanGames();
+            Game loaded = reopened.loadGame(reopened.getIndex().get(0));
+            assertEquals(expectedSans, collectMainlineSans(loaded), "2CBH capture/EP/promo round-trip SANs");
+        } finally {
+            reopened.close();
+        }
+        Path scidOut = tempDir.resolve("capture_words_rt.si5");
+        assertEquals(1, CbhToScid5Converter.convert(dbPath, scidOut, null), "2CBH capture/EP/promo converts to SCID5");
+        assertRoundTripEquivalent(dbPath, scidOut, "2CBH capture/EP/promo -> SCID5");
+    }
+
+    private static int encodeFirstMoveWord(String fen, String uci) throws IOException {
+        Game g = buildCustomGame("WordProbe", fen, new String[]{uci});
+        TwoCbhMoveEncoder.EncodeResult enc = TwoCbhMoveEncoder.encode(g);
+        byte[] block = enc.twoCbgBlock;
+        int payloadOff = 24;
+        int wordCount = (block.length - payloadOff) / 2;
+        int wIdx = 2; // skip 0x0001, 0xFFFB/0xFFFC
+        if (CbCommon.readU16LE(block, payloadOff + 2) == 0xFFFB) {
+            wIdx = 5;
+            while (wIdx < wordCount) {
+                int w = CbCommon.readU16LE(block, payloadOff + wIdx * 2);
+                wIdx++;
+                if (w == 0xFFFC) {
+                    break;
+                }
+            }
+        }
+        assertTrue(wIdx < wordCount, "Encoded block missing first move word for " + uci);
+        return CbCommon.readU16LE(block, payloadOff + wIdx * 2);
+    }
 
     private static String normalizeSpaces(String s) {
         return s.replaceAll("\\s+", " ").trim();

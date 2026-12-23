@@ -161,12 +161,17 @@ final class TwoCbhMoveEncoder {
         int toSq64 = (ty << 3) | tx;
         int piece = board.getPieceAt(fx, fy);
         int pieceType = piece & 0x07;
+        int targetPiece = board.getPieceAt(tx, ty);
+        int capturedType = CONSTANTS.EMPTY;
+        if (targetPiece != CONSTANTS.EMPTY && targetPiece != CONSTANTS.FRINGE) {
+            capturedType = targetPiece & 0x07;
+        }
         int color = (board.turn == CONSTANTS.BLACK) ? 1 : 0;
         boolean isCastleK = (pieceType == CONSTANTS.KING) && (fy == ty) && (fx == 4 && tx == 6);
         boolean isCastleQ = (pieceType == CONSTANTS.KING) && (fy == ty) && (fx == 4 && tx == 2);
 
         int word = TwoCbhMoveTable.encodeMoveWord(
-                color, pieceType, fromSq64, toSq64, m.promotionPiece, isCastleK, isCastleQ);
+                color, pieceType, fromSq64, toSq64, m.promotionPiece, capturedType, isCastleK, isCastleQ);
         if (word <= 0) {
             throw new IOException("Move cannot be encoded in 2CBH move table: " + m.getUci());
         }

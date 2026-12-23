@@ -79,6 +79,11 @@ final class CbhCrypto {
     private static final int PROMO_CODE_BISHOP = 2;
     private static final int PROMO_CODE_KNIGHT = 3;
 
+    private static final int EP_WHITE_TARGET_RANK = 5;
+    private static final int EP_WHITE_PAWN_RANK = 4;
+    private static final int EP_BLACK_TARGET_RANK = 2;
+    private static final int EP_BLACK_PAWN_RANK = 3;
+
     private static final int[] KNIGHT_DELTAS = {
         2, 1, 1, 2, -1, 2, -2, 1, -2, -1, -1, -2, 1, -2, 2, -1
     };
@@ -694,14 +699,9 @@ final class CbhCrypto {
                 sb.append(castles);
             }
             sb.append(' ');
-            if (epFile >= 1 && epFile <= 8) {
+            if (isValidEpFile(epFile)) {
                 char epCol = (char) ('a' + (epFile - 1));
-                char epRank;
-                if (toMove == 0) {
-                    epRank = '6';
-                } else {
-                    epRank = '3';
-                }
+                char epRank = (toMove == 0) ? '6' : '3';
                 sb.append(epCol).append(epRank);
             } else {
                 sb.append('-');
@@ -713,6 +713,22 @@ final class CbhCrypto {
                 sb.append(fullmove);
             }
             return sb.toString();
+        }
+
+        // Guard against stale CBH setup EP bytes that would produce an inconsistent FEN.
+        private boolean isValidEpFile(int epFile) {
+            if (epFile < 1 || epFile > 8) {
+                return false;
+            }
+            int file = epFile - 1;
+            if (toMove == 0) {
+                int targetSq = (EP_WHITE_TARGET_RANK << 3) | file;
+                int pawnSq = (EP_WHITE_PAWN_RANK << 3) | file;
+                return board[targetSq] == CONSTANTS.EMPTY && board[pawnSq] == CONSTANTS.BLACK_PAWN;
+            }
+            int targetSq = (EP_BLACK_TARGET_RANK << 3) | file;
+            int pawnSq = (EP_BLACK_PAWN_RANK << 3) | file;
+            return board[targetSq] == CONSTANTS.EMPTY && board[pawnSq] == CONSTANTS.WHITE_PAWN;
         }
     }
 
