@@ -557,6 +557,11 @@ public class SearchPattern {
         if ((info.getFlags() & Scid5GameInfo.FLAG_CUSTOM_START) != 0) {
             return true;
         }
+        // Home-pawn and final-material signatures describe the mainline only;
+        // games with variations may reach the target inside a side line.
+        if (info.getVariationRating() > 0) {
+            return true;
+        }
 
         if (signaturesDirty) {
             computeSignatures();

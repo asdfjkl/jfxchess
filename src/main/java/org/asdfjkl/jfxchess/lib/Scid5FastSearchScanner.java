@@ -34,6 +34,11 @@ public class Scid5FastSearchScanner {
         TRACK_HISTORY
     }
 
+    private enum CastleSide {
+        KINGSIDE,
+        QUEENSIDE
+    }
+
     private final int[] targetPieces = new int[64];
     private final int searchTurn;
     private final boolean searchPosition;
@@ -67,7 +72,27 @@ public class Scid5FastSearchScanner {
         CONSTANTS.WHITE_PAWN    // 6 = PAWN (0x01)
     };
 
+    private static final int BOARD_SQUARES = 64;
     private static final int MAX_VAR_DEPTH = 64;
+    private static final int COMMON_TAG_MIN = 241;
+    private static final int COMMON_TAG_MAX = 250;
+    private static final int MOVE_NULL = 0;
+    private static final int MOVE_KING_MAX = 8;
+    private static final int MOVE_CASTLE_Q = 9;
+    private static final int MOVE_CASTLE_K = 10;
+    private static final int QUEEN_DIAG_OFFSET = 64;
+    private static final int SQ_A1 = 0;
+    private static final int SQ_C1 = 2;
+    private static final int SQ_D1 = 3;
+    private static final int SQ_F1 = 5;
+    private static final int SQ_G1 = 6;
+    private static final int SQ_H1 = 7;
+    private static final int SQ_A8 = 56;
+    private static final int SQ_C8 = 58;
+    private static final int SQ_D8 = 59;
+    private static final int SQ_F8 = 61;
+    private static final int SQ_G8 = 62;
+    private static final int SQ_H8 = 63;
     private static final int TOKEN_NAG = 11;
     private static final int TOKEN_VAR_START = 13;
     private static final int TOKEN_VAR_END = 14;
@@ -188,6 +213,9 @@ public class Scid5FastSearchScanner {
     }
 
     boolean scanGame(Scid5BlockReader reader, Scid5GameInfo info) {
+        if (reader == null || info == null) {
+            return false;
+        }
         int length = info.getSg5Length();
         if (length <= 0) {
             return false;
@@ -206,7 +234,19 @@ public class Scid5FastSearchScanner {
         return scan(sg5, offset, dataSize, VariationMode.TRACK_HISTORY);
     }
 
+    // Isolate per-game decode errors so one corrupt .sg5 record never aborts a chunk.
     boolean scan(byte[] sg5, int offset, int dataSize, VariationMode mode) {
+        if (sg5 == null || offset < 0 || dataSize <= 0 || offset > sg5.length - dataSize) {
+            return false;
+        }
+        try {
+            return scanStream(sg5, offset, dataSize, mode);
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    private boolean scanStream(byte[] sg5, int offset, int dataSize, VariationMode mode) {
         boolean trackHistory = (mode == VariationMode.TRACK_HISTORY);
         int pos = offset;
         int end = offset + dataSize;
@@ -217,19 +257,33 @@ public class Scid5FastSearchScanner {
             if (b == 0) {
                 break;
             }
-            if (b >= 241 && b <= 250) {
+            if (b >= COMMON_TAG_MIN && b <= COMMON_TAG_MAX) {
+                if (pos >= end) {
+                    return false;
+                }
                 int valLen = sg5[pos++] & 0xFF;
+                if (valLen > end - pos) {
+                    return false;
+                }
                 pos += valLen;
             } else {
                 int nameLen = b;
+                if (nameLen >= end - pos) {
+                    return false;
+                }
                 pos += nameLen;
                 int valLen = sg5[pos++] & 0xFF;
+                if (valLen > end - pos) {
+                    return false;
+                }
                 pos += valLen;
             }
         }
 
         // 2. Start board section
-        if (pos >= end) return false;
+        if (pos >= end) {
+            return false;
+        }
         int startFlags = sg5[pos++] & 0xFF;
         boolean standardStart = (startFlags & 1) == 0;
         int curWhiteHomePawns = 0xFF;
@@ -240,6 +294,9 @@ public class Scid5FastSearchScanner {
             int fenStart = pos;
             while (pos < end && sg5[pos] != 0) {
                 pos++;
+            }
+            if (pos >= end) {
+                return false;
             }
             String fen = new String(sg5, fenStart, pos - fenStart, StandardCharsets.US_ASCII);
             pos++; // skip null char
@@ -270,11 +327,14 @@ public class Scid5FastSearchScanner {
             // equal 0x0D/0x0E/0x0F) and nested '(' / ')' stay aligned on overflow.
             if (pieceNum == 0 && moveCode >= TOKEN_NAG) {
                 if (moveCode == TOKEN_NAG) {
+                    if (pos >= end) {
+                        return false;
+                    }
                     pos++; // skip NAG byte
                 } else if (moveCode == TOKEN_VAR_START) {
                     // Fallback if .si5 variationRating was stale/0 on a game with variations.
                     if (!trackHistory) {
-                        return scan(sg5, offset, dataSize, VariationMode.TRACK_HISTORY);
+                        return scanStream(sg5, offset, dataSize, VariationMode.TRACK_HISTORY);
                     }
                     // Save current and parent positions, then rewind one ply to branch parent.
                     if (varDepth < MAX_VAR_DEPTH) {
@@ -310,35 +370,62 @@ public class Scid5FastSearchScanner {
 
             int from = -1;
             int to = -1;
+            int toMove = scidPos.toMove;
 
             if (pieceNum == 0) {
-                if (moveCode == 0) {
+                if (moveCode == MOVE_NULL) {
                     // Null move
-                    scidPos.toMove = 1 - scidPos.toMove;
-                } else if (moveCode <= 8) {
+                    scidPos.toMove = 1 - toMove;
+                } else if (moveCode <= MOVE_KING_MAX) {
                     // King step
-                    from = scidPos.list[scidPos.toMove][0];
+                    if (scidPos.count[toMove] <= 0) {
+                        return false;
+                    }
+                    from = scidPos.list[toMove][0];
                     to = from + KING_DIFFS[moveCode];
+                    if (!canApplyMove(from, to, toMove)) {
+                        return false;
+                    }
                     scidPos.doMove(from, to, ScidPosition.EMPTY, false, false);
-                } else if (moveCode == 9) {
+                } else if (moveCode == MOVE_CASTLE_Q) {
                     // Queenside Castle (O-O-O)
-                    from = scidPos.list[scidPos.toMove][0];
-                    to = (scidPos.toMove == ScidPosition.WHITE) ? 2 : 58;
+                    if (scidPos.count[toMove] <= 0) {
+                        return false;
+                    }
+                    from = scidPos.list[toMove][0];
+                    to = (toMove == ScidPosition.WHITE) ? SQ_C1 : SQ_C8;
+                    if (!canCastle(toMove, from, to, CastleSide.QUEENSIDE)) {
+                        return false;
+                    }
                     scidPos.doMove(from, to, ScidPosition.EMPTY, false, true);
-                } else if (moveCode == 10) {
+                } else if (moveCode == MOVE_CASTLE_K) {
                     // Kingside Castle (O-O)
-                    from = scidPos.list[scidPos.toMove][0];
-                    to = (scidPos.toMove == ScidPosition.WHITE) ? 6 : 62;
+                    if (scidPos.count[toMove] <= 0) {
+                        return false;
+                    }
+                    from = scidPos.list[toMove][0];
+                    to = (toMove == ScidPosition.WHITE) ? SQ_G1 : SQ_G8;
+                    if (!canCastle(toMove, from, to, CastleSide.KINGSIDE)) {
+                        return false;
+                    }
                     scidPos.doMove(from, to, ScidPosition.EMPTY, true, false);
                 }
             } else {
-                from = scidPos.list[scidPos.toMove][pieceNum];
+                if (pieceNum >= scidPos.count[toMove]) {
+                    return false;
+                }
+                from = scidPos.list[toMove][pieceNum];
+                if (!isValidSq(from)) {
+                    return false;
+                }
                 int pieceType = scidPos.board[from];
                 int promo = ScidPosition.EMPTY;
 
                 switch (pieceType) {
                     case ScidPosition.PAWN -> {
-                        to = (scidPos.toMove == ScidPosition.WHITE) ? (from + PAWN_SQDIFF[moveCode]) : (from - PAWN_SQDIFF[moveCode]);
+                        to = (toMove == ScidPosition.WHITE)
+                                ? (from + PAWN_SQDIFF[moveCode])
+                                : (from - PAWN_SQDIFF[moveCode]);
                         promo = PAWN_PROMO[moveCode];
                     }
                     case ScidPosition.BISHOP -> {
@@ -351,8 +438,11 @@ public class Scid5FastSearchScanner {
                     }
                     case ScidPosition.QUEEN -> {
                         if (moveCode == (from & 7)) {
+                            if (pos >= end) {
+                                return false;
+                            }
                             int b2 = sg5[pos++] & 0xFF;
-                            to = b2 - 64;
+                            to = b2 - QUEEN_DIAG_OFFSET;
                         } else if (moveCode >= 8) {
                             to = ((moveCode - 8) << 3) | (from & 7);
                         } else {
@@ -366,8 +456,14 @@ public class Scid5FastSearchScanner {
                             to = (from & ~7) | moveCode;
                         }
                     }
+                    default -> {
+                        return false;
+                    }
                 }
 
+                if (!canApplyMove(from, to, toMove)) {
+                    return false;
+                }
                 scidPos.doMove(from, to, promo, false, false);
             }
 
@@ -408,5 +504,74 @@ public class Scid5FastSearchScanner {
         }
 
         return false;
+    }
+
+    private static boolean isValidSq(int sq) {
+        return sq >= 0 && sq < BOARD_SQUARES;
+    }
+
+    private boolean canApplyMove(int from, int to, int toMove) {
+        if (!isValidSq(from) || !isValidSq(to) || from == to) {
+            return false;
+        }
+        int movingPiece = scidPos.board[from];
+        if (movingPiece == ScidPosition.EMPTY || scidPos.color[from] != toMove) {
+            return false;
+        }
+        int movingIdx = scidPos.listPos[from];
+        if (movingIdx < 0 || movingIdx >= scidPos.count[toMove]) {
+            return false;
+        }
+
+        int capturedSq = to;
+        if (movingPiece == ScidPosition.PAWN
+                && scidPos.board[to] == ScidPosition.EMPTY
+                && (from & 7) != (to & 7)) {
+            capturedSq = (toMove == ScidPosition.WHITE) ? (to - 8) : (to + 8);
+            if (!isValidSq(capturedSq)) {
+                return false;
+            }
+        }
+
+        if (scidPos.board[capturedSq] != ScidPosition.EMPTY) {
+            int enemy = 1 - toMove;
+            if (scidPos.color[capturedSq] != enemy) {
+                return false;
+            }
+            int capturedIdx = scidPos.listPos[capturedSq];
+            if (capturedIdx < 0 || capturedIdx >= scidPos.count[enemy]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean canCastle(int toMove, int from, int to, CastleSide side) {
+        if (!isValidSq(from) || !isValidSq(to)) {
+            return false;
+        }
+        if (scidPos.board[from] != ScidPosition.KING || scidPos.color[from] != toMove) {
+            return false;
+        }
+        int rookFrom;
+        int rookTo;
+        if (side == CastleSide.KINGSIDE) {
+            rookFrom = (toMove == ScidPosition.WHITE) ? SQ_H1 : SQ_H8;
+            rookTo = (toMove == ScidPosition.WHITE) ? SQ_F1 : SQ_F8;
+        } else {
+            rookFrom = (toMove == ScidPosition.WHITE) ? SQ_A1 : SQ_A8;
+            rookTo = (toMove == ScidPosition.WHITE) ? SQ_D1 : SQ_D8;
+        }
+        if (scidPos.board[rookFrom] != ScidPosition.ROOK || scidPos.color[rookFrom] != toMove) {
+            return false;
+        }
+        int rookIdx = scidPos.listPos[rookFrom];
+        if (rookIdx < 0 || rookIdx >= scidPos.count[toMove]) {
+            return false;
+        }
+        if (scidPos.board[to] != ScidPosition.EMPTY && to != from && to != rookFrom) {
+            return false;
+        }
+        return scidPos.board[rookTo] == ScidPosition.EMPTY || rookTo == from || rookTo == rookFrom;
     }
 }
