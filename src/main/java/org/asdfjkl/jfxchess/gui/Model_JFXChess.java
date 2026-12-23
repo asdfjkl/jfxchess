@@ -32,6 +32,7 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.prefs.Preferences;
 
@@ -70,6 +71,19 @@ public class Model_JFXChess {
     private static final String DEFAULT_PREFS_NODE = "/org/asdfjkl/jfxchess";
     private static final String PREFS_NODE_PROPERTY = "jfxchess.prefs.node";
     private static final int DEFAULT_DB_SIDEBAR_WIDTH = 420;
+    private static final String OS_NAME_PROPERTY = "os.name";
+    private static final String OS_WIN = "win";
+    private static final String OS_LINUX = "linux";
+    private static final String OS_MAC = "mac";
+    private static final String ENGINE_DIR = "engine";
+    private static final String BOOK_DIR = "book";
+    private static final String EXT_BOOK_FILENAME = "extbook.bin";
+    private static final String STOCKFISH_WIN = "stockfish.exe";
+    private static final String STOCKFISH_LINUX = "stockfish_x64";
+    private static final String STOCKFISH_MAC = "stockfish";
+    private static final String BOT_ENGINE_WIN = "stockfish5.exe";
+    private static final String BOT_ENGINE_LINUX = "stockfish5_x64";
+    private static final String BOT_ENGINE_MAC = "stockfish5";
 
     private GameSession gameSession;
     private Workspace workspace;
@@ -190,9 +204,13 @@ private boolean shortcutsEnabled = true;
         selectedPlayEngine = botEngines.get(0); // set benny as default
 
         extBookPath = getExtBookPath();
-        File fileExtBookPath = new File(extBookPath);
-        if (fileExtBookPath.exists()) {
-            extBook.loadBook(fileExtBookPath);
+        if (extBookPath != null && !extBookPath.isBlank()) {
+            File fileExtBookPath = new File(extBookPath);
+            if (fileExtBookPath.exists()) {
+                extBook.loadBook(fileExtBookPath);
+            } else {
+                extBookPath = "";
+            }
         } else {
             extBookPath = "";
         }
@@ -252,70 +270,43 @@ private boolean shortcutsEnabled = true;
         }
     }
 
-    private String getStockfishPath() {
-
-        // currently redundant, but let's keep it here if we
-        // have different packaging requirements in the future
+    // Resolve bundled engine binary relative to the JAR directory for the current OS.
+    private String resolveEnginePath(String winName, String linuxName, String macName) {
         Path jarDir = getJarPath();
-        String os = System.getProperty("os.name").toLowerCase();
-        if(os.contains("win")) {
-            if (jarDir != null) {
-                Path engineBinary = jarDir.resolve("engine").resolve("stockfish.exe");
-                return engineBinary.toString();
-            }
+        if (jarDir == null) {
+            return "";
         }
-        if(os.contains("linux")) {
-            Path engineBinary = null;
-            if (jarDir != null) {
-                engineBinary = jarDir.resolve("engine").resolve("stockfish_x64");
-                return engineBinary.toString();
-            }
+
+        String os = System.getProperty(OS_NAME_PROPERTY, "").toLowerCase(Locale.ROOT);
+        if (os.contains(OS_WIN)) {
+            return jarDir.resolve(ENGINE_DIR).resolve(winName).toString();
         }
-        return null;
+        if (os.contains(OS_LINUX)) {
+            return jarDir.resolve(ENGINE_DIR).resolve(linuxName).toString();
+        }
+        if (os.contains(OS_MAC)) {
+            return jarDir.resolve(ENGINE_DIR).resolve(macName).toString();
+        }
+
+        return "";
+    }
+
+    private String getStockfishPath() {
+        return resolveEnginePath(STOCKFISH_WIN, STOCKFISH_LINUX, STOCKFISH_MAC);
     }
 
     private String getBotEnginePath() {
-
-        // currently redundant, but let's keep it here if we
-        // have different packaging requirements in the future
-        Path jarDir = getJarPath();
-        String os = System.getProperty("os.name").toLowerCase();
-        if(os.contains("win")) {
-            if (jarDir != null) {
-                Path engineBinary = jarDir.resolve("engine").resolve("stockfish5.exe");
-                return engineBinary.toString();
-            }
-        }
-        if(os.contains("linux")) {
-            Path engineBinary = null;
-            if (jarDir != null) {
-                engineBinary = jarDir.resolve("engine").resolve("stockfish5_x64");
-                return engineBinary.toString();
-            }
-        }
-        return null;
-
+        return resolveEnginePath(BOT_ENGINE_WIN, BOT_ENGINE_LINUX, BOT_ENGINE_MAC);
     }
 
+    // Resolve bundled opening book path relative to the JAR directory regardless of OS.
     public String getExtBookPath() {
-
         Path jarDir = getJarPath();
-        String os = System.getProperty("os.name").toLowerCase();
-        if(os.contains("win")) {
-            Path extBookBinary = null;
-            if (jarDir != null) {
-                extBookBinary = jarDir.resolve("book").resolve("extbook.bin");
-                return extBookBinary.toString();
-            }
+        if (jarDir == null) {
+            return "";
         }
-        if(os.contains("linux")) {
-            Path extBookBinary = null;
-            if (jarDir != null) {
-                extBookBinary = jarDir.resolve("book").resolve("extbook.bin");
-                return extBookBinary.toString();
-            }
-        }
-        return null;
+
+        return jarDir.resolve(BOOK_DIR).resolve(EXT_BOOK_FILENAME).toString();
     }
 
     public void setLookAndFeel(String lookAndFeel) {
@@ -1220,13 +1211,15 @@ private boolean shortcutsEnabled = true;
 
             // path of opening book
             String savedBookPath = prefs.get("EXT_BOOK_PATH_FILE", getExtBookPath());
-            File savedBookFile = new File(savedBookPath);
-            if (savedBookFile.exists()) {
-                String absPath = savedBookFile.getAbsolutePath();
-                if (!extBook.readFile || !absPath.equals(extBookPath)) {
-                    extBook.loadBook(savedBookFile);
+            if (savedBookPath != null && !savedBookPath.isBlank()) {
+                File savedBookFile = new File(savedBookPath);
+                if (savedBookFile.exists()) {
+                    String absPath = savedBookFile.getAbsolutePath();
+                    if (!extBook.readFile || !absPath.equals(extBookPath)) {
+                        extBook.loadBook(savedBookFile);
+                    }
+                    extBookPath = absPath;
                 }
-                extBookPath = absPath;
             }
 
             fontSizeMoveView = prefs.getInt("FONT_SIZE_MOVES", 12);

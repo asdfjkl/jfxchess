@@ -64,6 +64,9 @@ import java.util.prefs.Preferences;
 public final class TestGuiAndEngineRegressions {
 
     private static final String PREFS_NODE_PROPERTY = "jfxchess.prefs.node";
+    private static final String OS_NAME_PROPERTY = "os.name";
+    private static final String MAC_OS_NAME = "Mac OS X";
+    private static final String UNKNOWN_OS_NAME = "FreeBSD";
     private static final long MAX_MISSING_ENGINE_MS = 400L;
 
     private TestGuiAndEngineRegressions() {
@@ -649,6 +652,29 @@ public final class TestGuiAndEngineRegressions {
                     "Excessive vertical divider ratio clamped");
             assertTrue(recovered.getLastOpenedDirPath() == null, "Missing lastOpenDir ignored");
             assertTrue(recovered.getActiveDatabase() == null, "Missing DB handled cleanly");
+
+            // 5. Regression C05: restorePreferencesAndSessions tolerates null/blank book paths
+            rawPrefs.remove("EXT_BOOK_PATH_FILE");
+            Model_JFXChess nullJarRestore = new Model_JFXChess() {
+                @Override
+                public Path getJarPath() {
+                    return null;
+                }
+            };
+            nullJarRestore.setWorkspace(new Workspace());
+            nullJarRestore.restorePreferencesAndSessions();
+            assertEquals("", nullJarRestore.getExtBookPath(), "Null jarPath book path stays empty after restore");
+
+            Model_JFXChess nullBookRestore = new Model_JFXChess() {
+                @Override
+                public String getExtBookPath() {
+                    return null;
+                }
+            };
+            nullBookRestore.setWorkspace(new Workspace());
+            nullBookRestore.restorePreferencesAndSessions();
+            rawPrefs.put("EXT_BOOK_PATH_FILE", "   ");
+            nullBookRestore.restorePreferencesAndSessions();
         } catch (IOException e) {
             throw new AssertionError("preferencesPersistenceAndUpgradeTest failed", e);
         } finally {
@@ -731,6 +757,61 @@ public final class TestGuiAndEngineRegressions {
             for (String piece : pieces) {
                 String path = "pieces/" + style + "/" + piece;
                 assertTrue(cl.getResource(path) != null, "Missing piece SVG: " + path);
+            }
+        }
+
+        // 3. Regression C05: macOS, unknown OS, and null getJarPath() startup path resolution
+        String origOs = System.getProperty(OS_NAME_PROPERTY);
+        try {
+            System.setProperty(OS_NAME_PROPERTY, MAC_OS_NAME);
+            Model_JFXChess macModel = new Model_JFXChess();
+            String macBookPath = macModel.getExtBookPath();
+            String macEnginePath = macModel.activeEngine.getPath();
+            String macBotPath = macModel.botEngines.get(0).getPath();
+
+            assertTrue(macBookPath != null, "macOS extBookPath must never be null");
+            assertTrue(macEnginePath != null, "macOS stockfish path must never be null");
+            assertTrue(macBotPath != null, "macOS bot engine path must never be null");
+
+            if (macModel.getJarPath() != null) {
+                assertTrue(macBookPath.endsWith(Path.of("book", "extbook.bin").toString()),
+                        "macOS extBookPath resolves book/extbook.bin: " + macBookPath);
+                assertTrue(macEnginePath.endsWith(Path.of("engine", "stockfish").toString()),
+                        "macOS stockfish path resolves engine/stockfish: " + macEnginePath);
+                assertTrue(macBotPath.endsWith(Path.of("engine", "stockfish5").toString()),
+                        "macOS bot engine path resolves engine/stockfish5: " + macBotPath);
+            }
+
+            System.setProperty(OS_NAME_PROPERTY, UNKNOWN_OS_NAME);
+            Model_JFXChess unknownOsModel = new Model_JFXChess();
+            assertTrue(unknownOsModel.getExtBookPath() != null,
+                    "Unknown OS extBookPath must never be null");
+            if (unknownOsModel.getJarPath() != null) {
+                assertTrue(unknownOsModel.getExtBookPath().endsWith(Path.of("book", "extbook.bin").toString()),
+                        "Unknown OS extBookPath still resolves book/extbook.bin");
+            }
+            assertEquals("", unknownOsModel.activeEngine.getPath(),
+                    "Unknown OS stockfish path falls back to empty string");
+            assertEquals("", unknownOsModel.botEngines.get(0).getPath(),
+                    "Unknown OS bot engine path falls back to empty string");
+
+            Model_JFXChess nullJarModel = new Model_JFXChess() {
+                @Override
+                public Path getJarPath() {
+                    return null;
+                }
+            };
+            assertEquals("", nullJarModel.getExtBookPath(),
+                    "Null getJarPath() extBookPath returns empty string");
+            assertEquals("", nullJarModel.activeEngine.getPath(),
+                    "Null getJarPath() stockfish path returns empty string");
+            assertEquals("", nullJarModel.botEngines.get(0).getPath(),
+                    "Null getJarPath() bot engine path returns empty string");
+        } finally {
+            if (origOs == null) {
+                System.clearProperty(OS_NAME_PROPERTY);
+            } else {
+                System.setProperty(OS_NAME_PROPERTY, origOs);
             }
         }
     }
