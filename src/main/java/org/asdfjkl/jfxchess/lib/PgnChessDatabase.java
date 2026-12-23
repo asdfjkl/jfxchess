@@ -338,7 +338,10 @@ public class PgnChessDatabase implements ChessDatabase {
                             newEntry.markValid();
 
                             entries.add(newEntry);
-                            fingerprints.put(newEntry.getId(), headerSignature(newEntry));
+                            String sourceFp = pgnSource.fingerprints.get(srcPgn.getId());
+                            if (sourceFp != null) {
+                                fingerprints.put(newEntry.getId(), sourceFp);
+                            }
                             importedEntries.add(newEntry);
                         }
                     }
@@ -348,6 +351,15 @@ public class PgnChessDatabase implements ChessDatabase {
                     }
                 }
                 out.flush();
+            }
+
+            // Compute full-content fingerprints for entries missing from the source cache.
+            for (GameInfo imported : importedEntries) {
+                if (!(imported instanceof PgnGameInfo pgnImported)
+                        || fingerprints.containsKey(pgnImported.getId())) {
+                    continue;
+                }
+                fingerprints.put(pgnImported.getId(), fingerprint(pgnImported));
             }
         } else {
             PgnPrinter printer = new PgnPrinter();
