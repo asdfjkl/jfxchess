@@ -42,6 +42,7 @@ public class View_MainFrame extends JFrame
     private final Workspace workspace;
 
     private static final int RAIL_ICON_SIZE_BASE = 16;
+    private static final String DEFAULT_FONT_KEY = "defaultFont";
 
     private BrowserTabBar browserTabBar;
     private JPanel tabContentPanel;
@@ -776,16 +777,15 @@ public class View_MainFrame extends JFrame
 
     private void setLookAndFeel(String lafClass) {
 
-        if(lafClass.equals("system.default")) {
-            lafClass = UIManager.getSystemLookAndFeelClassName();
-        }
-
-        // clear custom default font when switching to non-FlatLaf LaF
-        if( !(UIManager.getLookAndFeel() instanceof FlatLaf) )
-            UIManager.put( "defaultFont", null );
+        String resolvedLaf = Model_JFXChess.resolveLafClassName(lafClass);
 
         try {
-            UIManager.setLookAndFeel(lafClass);
+            UIManager.setLookAndFeel(resolvedLaf);
+
+            // Clear custom default font after switching to a non-FlatLaf LaF.
+            if (!(UIManager.getLookAndFeel() instanceof FlatLaf)) {
+                UIManager.put(DEFAULT_FONT_KEY, null);
+            }
 
             SwingUtilities.updateComponentTreeUI(this);
             if (sidebarHost != null) {

@@ -18,6 +18,7 @@
 
 package org.asdfjkl.jfxchess.gui;
 
+import com.formdev.flatlaf.FlatLaf;
 import org.asdfjkl.jfxchess.lib.AppVersion;
 import org.asdfjkl.jfxchess.lib.Board;
 import org.asdfjkl.jfxchess.lib.BoardMarkupColor;
@@ -36,10 +37,13 @@ import javax.swing.JCheckBox;
 import javax.swing.JMenu;
 import javax.swing.JMenuItem;
 import javax.swing.JPopupMenu;
+import javax.swing.LookAndFeel;
 import javax.swing.SwingUtilities;
+import javax.swing.UIManager;
 import javax.swing.event.HyperlinkEvent;
 import java.awt.Component;
 import java.awt.Container;
+import java.awt.Font;
 import java.awt.GraphicsEnvironment;
 import java.awt.event.InputEvent;
 import java.awt.event.MouseEvent;
@@ -67,6 +71,7 @@ public final class TestGuiAndEngineRegressions {
     private static final String OS_NAME_PROPERTY = "os.name";
     private static final String MAC_OS_NAME = "Mac OS X";
     private static final String UNKNOWN_OS_NAME = "FreeBSD";
+    private static final String DEFAULT_FONT_KEY = "defaultFont";
     private static final long MAX_MISSING_ENGINE_MS = 400L;
 
     private TestGuiAndEngineRegressions() {
@@ -79,6 +84,7 @@ public final class TestGuiAndEngineRegressions {
         moveAnnotationsAndSetupDialogTest();
         preferencesPersistenceAndUpgradeTest();
         pasteParsingAndResourceIntegrityTest();
+        lookAndFeelResolutionTest();
         System.out.println("TestGuiAndEngineRegressions: ALL PASSED");
     }
 
@@ -814,6 +820,125 @@ public final class TestGuiAndEngineRegressions {
                 System.setProperty(OS_NAME_PROPERTY, origOs);
             }
         }
+    }
+
+    public static void lookAndFeelResolutionTest() {
+        System.out.println("TEST: LaF resolution (THEME_SYSTEM) and FlatLaf defaultFont reset order (H15)");
+
+        LookAndFeel originalLaf = UIManager.getLookAndFeel();
+        Object originalDefaultFont = UIManager.get(DEFAULT_FONT_KEY);
+
+        try {
+            String expectedSystemLaf = UIManager.getSystemLookAndFeelClassName();
+            String resolvedSystemLaf = Model_JFXChess.resolveLafClassName(Model_JFXChess.THEME_SYSTEM);
+            assertEquals(expectedSystemLaf, resolvedSystemLaf,
+                    "THEME_SYSTEM must resolve to system LookAndFeel class name");
+            assertEquals(Model_JFXChess.THEME_FLATLAF_INTELLIJ,
+                    Model_JFXChess.resolveLafClassName(null),
+                    "Null LaF must resolve to THEME_FLATLAF_INTELLIJ");
+            assertEquals(Model_JFXChess.THEME_FLATLAF_INTELLIJ,
+                    Model_JFXChess.resolveLafClassName("   "),
+                    "Blank LaF must resolve to THEME_FLATLAF_INTELLIJ");
+            assertEquals(Model_JFXChess.THEME_METAL,
+                    Model_JFXChess.resolveLafClassName(Model_JFXChess.THEME_METAL),
+                    "Explicit LaF class name must pass through unchanged");
+
+            // Confirm literal "system.default" fails directly while resolved class name succeeds.
+            boolean literalFailed = false;
+            try {
+                UIManager.setLookAndFeel(Model_JFXChess.THEME_SYSTEM);
+            } catch (ClassNotFoundException expected) {
+                literalFailed = true;
+            }
+            assertTrue(literalFailed, "Literal THEME_SYSTEM must fail directly in UIManager.setLookAndFeel");
+
+            UIManager.setLookAndFeel(resolvedSystemLaf);
+            assertEquals(expectedSystemLaf, UIManager.getLookAndFeel().getClass().getName(),
+                    "Resolved THEME_SYSTEM must install cleanly in UIManager");
+
+            verifyMainFrameLafReset();
+        } catch (AssertionError ae) {
+            throw ae;
+        } catch (Exception e) {
+            throw new AssertionError("lookAndFeelResolutionTest failed", e);
+        } finally {
+            try {
+                if (originalLaf != null) {
+                    UIManager.setLookAndFeel(originalLaf);
+                }
+            } catch (Exception ignored) {
+            }
+            UIManager.put(DEFAULT_FONT_KEY, originalDefaultFont);
+        }
+    }
+
+    private static void verifyMainFrameLafReset() throws Exception {
+        if (GraphicsEnvironment.isHeadless()) {
+            return;
+        }
+
+        SwingUtilities.invokeAndWait(() -> {
+            Model_JFXChess model = new Model_JFXChess();
+            Workspace ws = new Workspace();
+            model.setWorkspace(ws);
+            GameSession session = model.openGameInNewSession(model.getGame());
+            View_MainFrame frame = null;
+
+            try {
+                UIManager.setLookAndFeel(Model_JFXChess.THEME_FLATLAF_INTELLIJ);
+                Font customFont = new Font(Font.SANS_SERIF, Font.PLAIN, 15);
+                UIManager.put(DEFAULT_FONT_KEY, customFont);
+
+                frame = new View_MainFrame(model);
+
+                // FlatLaf -> FlatLaf keeps defaultFont intact.
+                model.setLookAndFeel(Model_JFXChess.THEME_FLATLAF_DARK);
+                assertTrue(UIManager.getLookAndFeel() instanceof FlatLaf,
+                        "Switching to FlatDarkLaf must activate FlatLaf");
+                assertEquals(customFont, UIManager.get(DEFAULT_FONT_KEY),
+                        "Switching between FlatLaf themes must preserve defaultFont");
+
+                // FlatLaf -> non-FlatLaf must clear defaultFont AFTER switching LaF.
+                model.setLookAndFeel(Model_JFXChess.THEME_METAL);
+                assertTrue(!(UIManager.getLookAndFeel() instanceof FlatLaf),
+                        "Switching to Metal must deactivate FlatLaf");
+                assertEquals(null, UIManager.get(DEFAULT_FONT_KEY),
+                        "Switching from FlatLaf to non-FlatLaf must clear defaultFont");
+
+                // non-FlatLaf -> FlatLaf must NOT clear defaultFont based on old LaF.
+                UIManager.put(DEFAULT_FONT_KEY, customFont);
+                model.setLookAndFeel(Model_JFXChess.THEME_FLATLAF_INTELLIJ);
+                assertTrue(UIManager.getLookAndFeel() instanceof FlatLaf,
+                        "Switching back to FlatIntelliJLaf must activate FlatLaf");
+                assertEquals(customFont, UIManager.get(DEFAULT_FONT_KEY),
+                        "Switching from non-FlatLaf to FlatLaf must not clear defaultFont");
+
+                // Switching to THEME_SYSTEM and null via View_MainFrame must succeed cleanly.
+                model.setLookAndFeel(Model_JFXChess.THEME_SYSTEM);
+                assertEquals(UIManager.getSystemLookAndFeelClassName(),
+                        UIManager.getLookAndFeel().getClass().getName(),
+                        "View_MainFrame must resolve THEME_SYSTEM to system LaF");
+                if (!(UIManager.getLookAndFeel() instanceof FlatLaf)) {
+                    assertEquals(null, UIManager.get(DEFAULT_FONT_KEY),
+                            "Switching to non-FlatLaf system LaF must clear defaultFont");
+                }
+
+                model.setLookAndFeel(null);
+                assertEquals(Model_JFXChess.THEME_FLATLAF_INTELLIJ,
+                        UIManager.getLookAndFeel().getClass().getName(),
+                        "Null LaF must resolve to default FlatIntelliJLaf");
+            } catch (AssertionError ae) {
+                throw ae;
+            } catch (Exception ex) {
+                throw new AssertionError("View_MainFrame LaF switch test failed", ex);
+            } finally {
+                model.setShortcutsEnabled(false);
+                if (frame != null) {
+                    frame.dispose();
+                }
+                session.close();
+            }
+        });
     }
 
     private static void assertGameOverResult(Model_JFXChess model,

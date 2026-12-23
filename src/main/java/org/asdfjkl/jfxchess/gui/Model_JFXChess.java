@@ -309,6 +309,17 @@ private boolean shortcutsEnabled = true;
         return jarDir.resolve(BOOK_DIR).resolve(EXT_BOOK_FILENAME).toString();
     }
 
+    // Resolve saved theme ids (such as system.default) to a Swing LookAndFeel class name.
+    static String resolveLafClassName(String laf) {
+        if (laf == null || laf.isBlank()) {
+            return THEME_FLATLAF_INTELLIJ;
+        }
+        if (THEME_SYSTEM.equals(laf)) {
+            return UIManager.getSystemLookAndFeelClassName();
+        }
+        return laf;
+    }
+
     public void setLookAndFeel(String lookAndFeel) {
         this.lookAndFeel = lookAndFeel;
         pcs.firePropertyChange("switchLaf", "stuff", this.lookAndFeel);
