@@ -4171,9 +4171,30 @@ public class TestCases {
             if (!"Epsilon".equals(targetPgnDb.loadGame(targetPgnDb.getIndex().get(2)).getHeader("White"))) {
                 throw new AssertionError("Expected Epsilon in 3rd game of targetPgnDb");
             }
+
+            // Verify PGN->PGN imported games store full-content fingerprints and keep UUIDs across mutations.
+            GameInfo initialTargetEntry = targetPgnDb.getIndex().get(0);
+            UUID importedAlphaId = targetPgnDb.getIndex().get(1).getId();
+            UUID importedEpsilonId = targetPgnDb.getIndex().get(2).getId();
+
+            targetPgnDb.deleteGame(initialTargetEntry);
+            if (targetPgnDb.getIndex().size() != 2) {
+                throw new AssertionError("Expected 2 games in targetPgnDb after delete, got " + targetPgnDb.getIndex().size());
+            }
+            if (!importedAlphaId.equals(targetPgnDb.getIndex().get(0).getId())) {
+                throw new AssertionError("Imported Alpha game lost its UUID after deleting another game");
+            }
+            if (!importedEpsilonId.equals(targetPgnDb.getIndex().get(1).getId())) {
+                throw new AssertionError("Imported Epsilon game lost its UUID after deleting another game");
+            }
+
             targetPgnDb.scanGames();
-            if (targetPgnDb.getIndex().size() != 3) {
-                throw new AssertionError("Expected 3 games in targetPgnDb after re-scan, got " + targetPgnDb.getIndex().size());
+            if (targetPgnDb.getIndex().size() != 2) {
+                throw new AssertionError("Expected 2 games in targetPgnDb after re-scan, got " + targetPgnDb.getIndex().size());
+            }
+            if (!importedAlphaId.equals(targetPgnDb.getIndex().get(0).getId())
+                    || !importedEpsilonId.equals(targetPgnDb.getIndex().get(1).getId())) {
+                throw new AssertionError("Imported games lost their UUIDs after re-scan");
             }
 
             // 2. PGN -> SCID5 (streaming encode)
