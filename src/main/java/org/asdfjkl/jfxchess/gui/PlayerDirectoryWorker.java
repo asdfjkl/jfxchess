@@ -23,6 +23,7 @@ import org.asdfjkl.jfxchess.lib.PlayerDirectory;
 import org.asdfjkl.jfxchess.lib.ProgressListener;
 
 import javax.swing.JOptionPane;
+import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
 import java.awt.Component;
 import java.util.function.Consumer;
@@ -65,6 +66,11 @@ public class PlayerDirectoryWorker extends SwingWorker<PlayerDirectory, Void> {
 
     @Override
     protected void done() {
+        // Defer callbacks so queued state=DONE disposes DialogProgress first.
+        SwingUtilities.invokeLater(this::finishOnEdt);
+    }
+
+    private void finishOnEdt() {
         if (isCancelled()) {
             return;
         }

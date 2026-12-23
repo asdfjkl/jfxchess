@@ -49,7 +49,7 @@ public class Scid5ChessDatabase implements ChessDatabase {
     private static final Scid5GameInfo[] EMPTY_SNAPSHOT = new Scid5GameInfo[0];
     private static final int PHASE1_MIN_CHUNK = 2048;
     private static final int PHASE2_MIN_CHUNK = 64;
-    private static final int PHASE1_CANCEL_STRIDE = 1024;
+    private static final int PHASE1_CANCEL_STRIDE = 256;
     private static final int PHASE2_CANCEL_STRIDE = 64;
     private static final int PHASE1_PROGRESS_PCT = 30;
     private static final int HEADER_MIN_CHUNK = 5000;
@@ -1756,6 +1756,9 @@ public class Scid5ChessDatabase implements ChessDatabase {
 
         ArrayList<PlayerSummary> rows = new ArrayList<>();
         for (int id = 0; id < playerCount; id++) {
+            if ((id % PHASE1_CANCEL_STRIDE) == 0 && isCancelled(listener)) {
+                return new PlayerDirectory(revision, List.of());
+            }
             if (counts[id] <= 0) {
                 continue;
             }

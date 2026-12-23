@@ -20,34 +20,38 @@ package org.asdfjkl.jfxchess.gui;
 
 import javax.swing.*;
 import java.awt.*;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
 
 public class DialogProgress extends JDialog {
 
-    private final JProgressBar progressBar = new JProgressBar(0, 100);
-    private final JButton cancelButton = new JButton("Cancel");
+    private static final int PROGRESS_MIN = 0;
+    private static final int PROGRESS_MAX = 100;
+    private static final String CANCEL_LABEL = "Cancel";
+    private static final String CANCELLING_TEXT = "Cancelling...";
+    private static final String PROP_PROGRESS = "progress";
+    private static final String PROP_STATE = "state";
 
-    public DialogProgress(JFrame parent, SwingWorker worker, String windowTitle) {
+    private final JProgressBar progressBar = new JProgressBar(PROGRESS_MIN, PROGRESS_MAX);
+    private final JButton cancelButton = new JButton(CANCEL_LABEL);
+    private final SwingWorker<?, ?> worker;
+    private boolean workerDone;
+    private boolean cancelRequested;
+
+    public DialogProgress(JFrame parent, SwingWorker<?, ?> worker, String windowTitle) {
         super(parent, windowTitle, true);
+        this.worker = worker;
 
         initUI();
         bindWorker(worker);
-
-        cancelButton.addActionListener(e -> {
-            worker.cancel(true);
-            dispose();
-        });
     }
 
-    public DialogProgress(Window parent, SwingWorker worker, String windowTitle) {
+    public DialogProgress(Window parent, SwingWorker<?, ?> worker, String windowTitle) {
         super(parent, windowTitle, ModalityType.APPLICATION_MODAL);
+        this.worker = worker;
 
         initUI();
         bindWorker(worker);
-
-        cancelButton.addActionListener(e -> {
-            worker.cancel(true);
-            dispose();
-        });
     }
 
     private void initUI() {
@@ -74,8 +78,8 @@ public class DialogProgress extends JDialog {
         // ---- Button panel (Windows-style centered button) ----
         JPanel buttonPanel = new JPanel(new FlowLayout(FlowLayout.CENTER));
         cancelButton.setPreferredSize(new Dimension(90, 26)); // small fixed width
+        cancelButton.addActionListener(e -> requestCancel());
         buttonPanel.add(cancelButton);
-
 
         // subtle top separator like native dialogs
         buttonPanel.setBorder(BorderFactory.createCompoundBorder(
@@ -91,27 +95,65 @@ public class DialogProgress extends JDialog {
         setLocationRelativeTo(getParent());
     }
 
-    private void bindWorker(SwingWorker worker) {
+    private void bindWorker(SwingWorker<?, ?> targetWorker) {
         setDefaultCloseOperation(JDialog.DO_NOTHING_ON_CLOSE);
-        addWindowListener(new java.awt.event.WindowAdapter() {
+        addWindowListener(new WindowAdapter() {
             @Override
-            public void windowClosing(java.awt.event.WindowEvent e) {
-                worker.cancel(true);
-                dispose();
+            public void windowClosing(WindowEvent e) {
+                requestCancel();
             }
         });
-        worker.addPropertyChangeListener(evt -> {
-            switch (evt.getPropertyName()) {
-                case "progress":
-                    progressBar.setValue((Integer) evt.getNewValue());
-                    break;
 
-                case "state":
-                    if (evt.getNewValue() == SwingWorker.StateValue.DONE) {
-                        dispose();
-                    }
-                    break;
+        if (targetWorker == null || targetWorker.isDone()) {
+            workerDone = true;
+            dispose();
+            return;
+        }
+
+        targetWorker.addPropertyChangeListener(evt -> {
+            if (PROP_PROGRESS.equals(evt.getPropertyName())) {
+                progressBar.setValue((Integer) evt.getNewValue());
+            } else if (PROP_STATE.equals(evt.getPropertyName())) {
+                if (evt.getNewValue() == SwingWorker.StateValue.DONE) {
+                    workerDone = true;
+                    dispose();
+                }
             }
         });
+    }
+
+    @Override
+    public void setVisible(boolean visible) {
+        // Avoid blocking modally forever if the worker already finished before show.
+        if (visible && (workerDone || worker == null || worker.isDone())) {
+            workerDone = true;
+            dispose();
+            return;
+        }
+        super.setVisible(visible);
+    }
+
+    // Cancel cooperatively without interrupting shared FileChannels; dispose on state=DONE.
+    private void requestCancel() {
+        if (cancelRequested) {
+            return;
+        }
+        cancelRequested = true;
+        cancelButton.setEnabled(false);
+        progressBar.setString(CANCELLING_TEXT);
+
+        if (workerDone || worker == null) {
+            dispose();
+            return;
+        }
+
+        boolean wasPending = (worker.getState() == SwingWorker.StateValue.PENDING);
+        worker.cancel(false);
+
+        // A worker cancelled before starting never enters call() or fires state=DONE.
+        if (wasPending) {
+            workerDone = true;
+            dispose();
+        }
     }
 }
