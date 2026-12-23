@@ -1,5 +1,5 @@
 /* JFXChess - A Chess Graphical User Interface
- * Copyright (C) 2026 Dominik Klein
+ * Copyright (C) 2020-2026 Dominik Klein
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -37,6 +37,17 @@ public class ScidPosition {
 
     public static final int WHITE = 0;
     public static final int BLACK = 1;
+
+    private static final int BOARD_SQUARES = 64;
+    private static final int MAX_PIECES = 16;
+    private static final int SQ_A1 = 0;
+    private static final int SQ_D1 = 3;
+    private static final int SQ_F1 = 5;
+    private static final int SQ_H1 = 7;
+    private static final int SQ_A8 = 56;
+    private static final int SQ_D8 = 59;
+    private static final int SQ_F8 = 61;
+    private static final int SQ_H8 = 63;
 
     public int[] board = new int[64];
     public int[] color = new int[64];
@@ -85,6 +96,9 @@ public class ScidPosition {
     }
 
     public void addPiece(int type, int sq, int c) {
+        if (type == EMPTY || !isValidSq(sq) || (c != WHITE && c != BLACK) || count[c] >= MAX_PIECES) {
+            return;
+        }
         if (type == KING) {
             if (count[c] > 0) {
                 int oldSq = list[c][0];
@@ -140,34 +154,62 @@ public class ScidPosition {
     }
 
     public void doMove(int from, int to, int promo, boolean isCastleK, boolean isCastleQ) {
-        int movingPiece = board[from];
+        if (!isValidSq(from) || !isValidSq(to)) {
+            return;
+        }
         int c = toMove;
+        if (c != WHITE && c != BLACK) {
+            return;
+        }
         int enemy = 1 - c;
+        int movingPiece = board[from];
         int pieceNum = listPos[from];
+        if (movingPiece == EMPTY || color[from] != c || pieceNum < 0 || pieceNum >= count[c] || pieceNum >= MAX_PIECES) {
+            return;
+        }
 
-        if (isCastleK) {
-            int rookFrom = (c == WHITE) ? 7 : 63;
-            int rookTo = (c == WHITE) ? 5 : 61;
+        if (isCastleK || isCastleQ) {
+            if (pieceNum != 0 || movingPiece != KING) {
+                return;
+            }
+            int rookFrom;
+            int rookTo;
+            if (isCastleK) {
+                rookFrom = (c == WHITE) ? SQ_H1 : SQ_H8;
+                rookTo = (c == WHITE) ? SQ_F1 : SQ_F8;
+            } else {
+                rookFrom = (c == WHITE) ? SQ_A1 : SQ_A8;
+                rookTo = (c == WHITE) ? SQ_D1 : SQ_D8;
+            }
             int rookIdx = listPos[rookFrom];
-            board[from] = EMPTY; color[from] = -1; listPos[from] = -1;
-            board[rookFrom] = EMPTY; color[rookFrom] = -1; listPos[rookFrom] = -1;
+            if (board[rookFrom] != ROOK || color[rookFrom] != c || rookIdx < 0 || rookIdx >= count[c] || rookIdx >= MAX_PIECES) {
+                return;
+            }
+            if ((board[to] != EMPTY && to != from && to != rookFrom)
+                    || (board[rookTo] != EMPTY && rookTo != from && rookTo != rookFrom)) {
+                return;
+            }
 
-            board[to] = KING; color[to] = c; list[c][0] = to; listPos[to] = 0;
-            board[rookTo] = ROOK; color[rookTo] = c; list[c][rookIdx] = rookTo; listPos[rookTo] = rookIdx;
+            board[from] = EMPTY;
+            color[from] = -1;
+            listPos[from] = -1;
+            board[rookFrom] = EMPTY;
+            color[rookFrom] = -1;
+            listPos[rookFrom] = -1;
+
+            board[to] = KING;
+            color[to] = c;
+            list[c][0] = to;
+            listPos[to] = 0;
+            board[rookTo] = ROOK;
+            color[rookTo] = c;
+            list[c][rookIdx] = rookTo;
+            listPos[rookTo] = rookIdx;
             toMove = enemy;
             return;
         }
 
-        if (isCastleQ) {
-            int rookFrom = (c == WHITE) ? 0 : 56;
-            int rookTo = (c == WHITE) ? 3 : 59;
-            int rookIdx = listPos[rookFrom];
-            board[from] = EMPTY; color[from] = -1; listPos[from] = -1;
-            board[rookFrom] = EMPTY; color[rookFrom] = -1; listPos[rookFrom] = -1;
-
-            board[to] = KING; color[to] = c; list[c][0] = to; listPos[to] = 0;
-            board[rookTo] = ROOK; color[rookTo] = c; list[c][rookIdx] = rookTo; listPos[rookTo] = rookIdx;
-            toMove = enemy;
+        if (from == to) {
             return;
         }
 
@@ -176,13 +218,22 @@ public class ScidPosition {
         if (movingPiece == PAWN && board[to] == EMPTY && (from & 7) != (to & 7)) {
             // En passant capture
             capturedSq = (c == WHITE) ? (to - 8) : (to + 8);
+            if (!isValidSq(capturedSq)) {
+                return;
+            }
         }
 
         if (board[capturedSq] != EMPTY) {
             int capturedNum = listPos[capturedSq];
+            if (color[capturedSq] != enemy || capturedNum < 0 || capturedNum >= count[enemy]
+                    || capturedNum >= MAX_PIECES || count[enemy] <= 0 || count[enemy] > MAX_PIECES) {
+                return;
+            }
             count[enemy]--;
             int lastSq = list[enemy][count[enemy]];
-            listPos[lastSq] = capturedNum;
+            if (isValidSq(lastSq)) {
+                listPos[lastSq] = capturedNum;
+            }
             list[enemy][capturedNum] = lastSq;
             board[capturedSq] = EMPTY;
             color[capturedSq] = -1;
@@ -200,6 +251,10 @@ public class ScidPosition {
         listPos[to] = pieceNum;
 
         toMove = enemy;
+    }
+
+    private static boolean isValidSq(int sq) {
+        return sq >= 0 && sq < BOARD_SQUARES;
     }
 
     public void copyFrom(ScidPosition other) {

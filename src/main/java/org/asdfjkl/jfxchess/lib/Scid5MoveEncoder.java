@@ -1,5 +1,5 @@
 /* JFXChess - A Chess Graphical User Interface
- * Copyright (C) 2026 Dominik Klein
+ * Copyright (C) 2020-2026 Dominik Klein
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -511,6 +511,13 @@ public class Scid5MoveEncoder {
      * binary blobs and index metadata without creating intermediate {@link Game} ASTs.
      */
     public static class Scid5StreamEncoder implements PgnGameConsumer {
+        private static final String HEADER_FEN = "FEN";
+        private static final String HEADER_RESULT = "Result";
+        private static final String RESULT_WHITE_WINS = "1-0";
+        private static final String RESULT_BLACK_WINS = "0-1";
+        private static final String RESULT_DRAW = "1/2-1/2";
+        private static final String RESULT_UNDEF = "*";
+
         private final Map<String, String> headers = new HashMap<>();
         private final ByteArrayOutputStream tagsStream = new ByteArrayOutputStream();
         private final ByteArrayOutputStream movesStream = new ByteArrayOutputStream();
@@ -560,24 +567,32 @@ public class Scid5MoveEncoder {
 
         @Override
         public boolean onGameStart(Board rootBoard) {
+            // Trust the validated rootBoard from PgnReader; never re-apply an
+            // unvalidated [FEN] header when PgnReader fell back to startpos.
             if (rootBoard != null && !rootBoard.isInitialPosition()) {
                 hasCustomStart = true;
                 customFen = rootBoard.fen();
-            } else {
-                String fenHeader = headers.get("FEN");
-                if (fenHeader != null && !fenHeader.isBlank() && !fenHeader.trim().startsWith("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq")) {
-                    hasCustomStart = true;
-                    customFen = fenHeader.trim();
-                } else if ("1".equals(headers.get("SetUp")) || "1".equals(headers.get("Setup"))) {
-                    hasCustomStart = true;
-                    customFen = (rootBoard != null) ? rootBoard.fen() : null;
+            } else if (rootBoard == null) {
+                String fenHeader = headers.get(HEADER_FEN);
+                if (fenHeader != null && !fenHeader.isBlank()) {
+                    try {
+                        Board parsed = new Board(fenHeader.trim());
+                        if (!parsed.isInitialPosition()) {
+                            hasCustomStart = true;
+                            customFen = parsed.fen();
+                        }
+                    } catch (IllegalArgumentException ignored) {
+                        // Keep standard starting position when FEN is invalid.
+                    }
                 }
             }
 
-            if (hasCustomStart) {
+            if (hasCustomStart && customFen != null) {
                 flagsHolder[0] |= Scid5GameInfo.FLAG_CUSTOM_START;
                 scidPos.setupFen(customFen);
             } else {
+                hasCustomStart = false;
+                customFen = null;
                 scidPos.stdStart();
             }
             prevScidPos.copyFrom(scidPos);
@@ -631,7 +646,25 @@ public class Scid5MoveEncoder {
 
         @Override
         public void onResult(int res) {
-            // result is handled via header
+            // Preserve explicit Result headers; populate from movetext if absent or "*".
+            String existing = headers.get(HEADER_RESULT);
+            if (existing != null && !existing.isBlank() && !RESULT_UNDEF.equals(existing.trim())) {
+                return;
+            }
+            String mapped = formatResult(res);
+            if (mapped != null) {
+                headers.put(HEADER_RESULT, mapped);
+            }
+        }
+
+        private static String formatResult(int res) {
+            return switch (res) {
+                case CONSTANTS.RES_WHITE_WINS -> RESULT_WHITE_WINS;
+                case CONSTANTS.RES_BLACK_WINS -> RESULT_BLACK_WINS;
+                case CONSTANTS.RES_DRAW -> RESULT_DRAW;
+                case CONSTANTS.RES_UNDEF -> RESULT_UNDEF;
+                default -> null;
+            };
         }
 
         @Override

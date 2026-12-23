@@ -1,5 +1,5 @@
 /* JFXChess - A Chess Graphical User Interface
- * Copyright (C) 2026 Dominik Klein
+ * Copyright (C) 2020-2026 Dominik Klein
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -38,6 +38,15 @@ public class Scid5Namebase {
     public static final int NAME_SITE = 2;
     public static final int NAME_ROUND = 3;
     public static final int NAME_INFO = 4;
+
+    private static final int VARINT_MAX_SHIFT = 64;
+    private static final int VARINT_LAST_SHIFT = 63;
+    private static final int VARINT_STEP = 7;
+    private static final int VARINT_VALUE_MASK = 0x7F;
+    private static final int VARINT_CONT_BIT = 0x80;
+    private static final int VARINT_LAST_OVERFLOW = 0x7E;
+    private static final int TYPE_MASK = 0x07;
+    private static final int LENGTH_SHIFT = 3;
 
     private final ArrayList<String> players = new ArrayList<>();
     private final ArrayList<String> events = new ArrayList<>();
@@ -91,30 +100,53 @@ public class Scid5Namebase {
         }
         byte[] bytes = Files.readAllBytes(sn5Path);
         int pos = 0;
-        while (pos < bytes.length) {
-            long v = 0;
-            int shift = 0;
+        try {
             while (pos < bytes.length) {
-                int b = bytes[pos++] & 0xFF;
-                v |= ((long) (b & 0x7F)) << shift;
-                if ((b & 0x80) == 0) break;
-                shift += 7;
-            }
-            int type = (int) (v & 0x07);
-            int len = (int) (v >>> 3);
-            if (pos + len > bytes.length) {
-                break;
-            }
-            String str = new String(bytes, pos, len, StandardCharsets.UTF_8);
-            pos += len;
+                long v = 0;
+                int shift = 0;
+                boolean varintDone = false;
+                while (pos < bytes.length) {
+                    if (shift >= VARINT_MAX_SHIFT) {
+                        throw new IOException("Malformed SCID5 namebase varint at offset " + pos);
+                    }
+                    int b = bytes[pos++] & 0xFF;
+                    if (shift == VARINT_LAST_SHIFT && (b & VARINT_LAST_OVERFLOW) != 0) {
+                        throw new IOException("Overflowing SCID5 namebase varint at offset " + (pos - 1));
+                    }
+                    v |= ((long) (b & VARINT_VALUE_MASK)) << shift;
+                    if ((b & VARINT_CONT_BIT) == 0) {
+                        varintDone = true;
+                        break;
+                    }
+                    shift += VARINT_STEP;
+                }
+                if (!varintDone) {
+                    throw new IOException("Truncated SCID5 namebase varint at offset " + pos);
+                }
 
-            switch (type) {
-                case NAME_PLAYER -> players.add(str);
-                case NAME_EVENT -> events.add(str);
-                case NAME_SITE -> sites.add(str);
-                case NAME_ROUND -> rounds.add(str);
-                case NAME_INFO -> parseDbInfo(str);
+                int type = (int) (v & TYPE_MASK);
+                long rawLen = v >>> LENGTH_SHIFT;
+                if (rawLen > bytes.length - pos) {
+                    throw new IOException("Truncated SCID5 namebase entry at offset " + pos);
+                }
+                int len = (int) rawLen;
+                if (len < 0 || len > bytes.length - pos) {
+                    throw new IOException("Invalid SCID5 namebase entry length: " + len);
+                }
+                String str = new String(bytes, pos, len, StandardCharsets.UTF_8);
+                pos += len;
+
+                switch (type) {
+                    case NAME_PLAYER -> players.add(str);
+                    case NAME_EVENT -> events.add(str);
+                    case NAME_SITE -> sites.add(str);
+                    case NAME_ROUND -> rounds.add(str);
+                    case NAME_INFO -> parseDbInfo(str);
+                }
             }
+        } catch (IOException e) {
+            clear();
+            throw e;
         }
     }
 
