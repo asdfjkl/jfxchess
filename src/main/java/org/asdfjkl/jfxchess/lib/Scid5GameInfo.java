@@ -177,27 +177,56 @@ public class Scid5GameInfo extends GameInfo {
         return new String(b);
     }
 
+    private static final int DATE_MAX_PARTS = 3;
+    private static final int DATE_MAX_YEAR = 2047;
+    private static final int DATE_MAX_MONTH = 12;
+    private static final int DATE_MAX_DAY = 31;
+    private static final int DATE_YEAR_SHIFT = 9;
+    private static final int DATE_MONTH_SHIFT = 5;
+    private static final char DATE_UNKNOWN_CHAR = '?';
+
+    // Pack YYYY.MM.DD (including partial dates like 2026.05.??) into 20 bits.
     public static int encodeDate(String dateStr) {
-        if (dateStr == null || dateStr.isBlank() || dateStr.contains("?")) {
-            if (dateStr != null && dateStr.length() >= 4) {
-                try {
-                    int y = Integer.parseInt(dateStr.substring(0, 4));
-                    return (y & 0x7FF) << 9;
-                } catch (NumberFormatException ignored) {}
-            }
+        if (dateStr == null || dateStr.isBlank()) {
             return 0;
         }
-        String[] parts = dateStr.replace('-', '.').split("\\.");
-        int year = 0;
-        int month = 0;
-        int day = 0;
-        try {
-            if (parts.length > 0 && !parts[0].isBlank()) year = Integer.parseInt(parts[0]);
-            if (parts.length > 1 && !parts[1].isBlank()) month = Integer.parseInt(parts[1]);
-            if (parts.length > 2 && !parts[2].isBlank()) day = Integer.parseInt(parts[2]);
-        } catch (NumberFormatException ignored) {}
 
-        return ((year & 0x7FF) << 9) | ((month & 0x0F) << 5) | (day & 0x1F);
+        // Accept ISO dash separators only when no PGN dot separator is present.
+        String normalized = dateStr.trim();
+        if (normalized.indexOf('.') < 0 && !normalized.startsWith("-")) {
+            normalized = normalized.replace('-', '.');
+        }
+
+        String[] parts = normalized.split("\\.", DATE_MAX_PARTS);
+        int year = parseDatePart(parts[0], DATE_MAX_YEAR);
+        int month = (parts.length > 1) ? parseDatePart(parts[1], DATE_MAX_MONTH) : 0;
+        int day = (parts.length > 2) ? parseDatePart(parts[2], DATE_MAX_DAY) : 0;
+
+        return (year << DATE_YEAR_SHIFT) | (month << DATE_MONTH_SHIFT) | day;
+    }
+
+    private static int parseDatePart(String raw, int maxValue) {
+        if (raw == null) {
+            return 0;
+        }
+
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty() || trimmed.indexOf(DATE_UNKNOWN_CHAR) >= 0) {
+            return 0;
+        }
+
+        int value = 0;
+        for (int i = 0; i < trimmed.length(); i++) {
+            char ch = trimmed.charAt(i);
+            if (ch < '0' || ch > '9') {
+                return 0;
+            }
+            value = value * 10 + (ch - '0');
+            if (value > maxValue) {
+                return 0;
+            }
+        }
+        return value;
     }
 
     private static final int ECO_SUB_SLOTS = 131;
@@ -380,9 +409,7 @@ public class Scid5GameInfo extends GameInfo {
 
     public void setWhiteEloVal(int whiteEloVal) {
         this.whiteEloVal = whiteEloVal;
-        if (whiteEloVal > 0) {
-            super.setWhiteElo(cachedElo(whiteEloVal));
-        }
+        super.setWhiteElo(whiteEloVal > 0 ? cachedElo(whiteEloVal) : "");
     }
 
     public int getBlackEloVal() {
@@ -391,9 +418,7 @@ public class Scid5GameInfo extends GameInfo {
 
     public void setBlackEloVal(int blackEloVal) {
         this.blackEloVal = blackEloVal;
-        if (blackEloVal > 0) {
-            super.setBlackElo(cachedElo(blackEloVal));
-        }
+        super.setBlackElo(blackEloVal > 0 ? cachedElo(blackEloVal) : "");
     }
 
     public int getWhiteRatingType() {
