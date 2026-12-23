@@ -3727,10 +3727,125 @@ public class TestCases {
             }
 
             db.close();
+
+            // 6. Verify replaceGame() clears storedLineCode for position search
+            verifyStoredLineReset(scidFile);
+
             System.out.println("testing SCID5 search ... pass");
         } catch (IOException e) {
             throw new RuntimeException(e);
         }
+    }
+
+    private void verifyStoredLineReset(String sampleSi5Path) throws IOException {
+        final String si5Ext = ".si5";
+        final String copyBase = "copy";
+        final String oldMoves = "1. e4 e5 2. Nf3 Nc6 3. Bb5";
+        final String newMoves = "1. d4 d5 2. c4";
+        final String[] scidExts = {si5Ext, ".sn5", ".sg5"};
+
+        Path srcSi5 = Path.of(sampleSi5Path).toAbsolutePath().normalize();
+        Path srcDir = srcSi5.getParent();
+        String fileName = srcSi5.getFileName().toString();
+        String stem = fileName.substring(0, fileName.length() - si5Ext.length());
+
+        Path tempDir = Files.createTempDirectory("scid5_stored_line_reset_");
+        Path tempSi5 = tempDir.resolve(copyBase + si5Ext);
+
+        Scid5ChessDatabase db = new Scid5ChessDatabase();
+        Scid5ChessDatabase reopened = new Scid5ChessDatabase();
+        try {
+            for (String ext : scidExts) {
+                Files.copy(srcDir.resolve(stem + ext), tempDir.resolve(copyBase + ext));
+            }
+
+            db.open(tempSi5.toString());
+            db.scanGames();
+
+            SearchPattern oldOpeningPattern = buildExactPosPattern(playMoves(oldMoves));
+            SearchPattern newOpeningPattern = buildExactPosPattern(playMoves(newMoves));
+
+            // Find a Ruy Lopez game with a non-zero storedLineCode to replace.
+            db.search(oldOpeningPattern);
+            Scid5GameInfo target = null;
+            for (GameInfo hit : db.getSearchResults()) {
+                Scid5GameInfo candidate = (Scid5GameInfo) hit;
+                if (candidate.getStoredLineCode() != 0) {
+                    target = candidate;
+                    break;
+                }
+            }
+            if (target == null) {
+                throw new RuntimeException("Expected a Ruy Lopez game with non-zero storedLineCode in sample_db");
+            }
+
+            UUID targetId = target.getId();
+            int targetGameNumber = target.getGameNumber();
+
+            db.search(newOpeningPattern);
+            if (containsGameId(db.getSearchResults(), targetId)) {
+                throw new RuntimeException("Target game unexpectedly matched " + newMoves + " before replaceGame()");
+            }
+
+            Game replacement = new PgnReader().readGame(
+                    "[Event \"StoredLine Reset Test\"]\n"
+                    + "[White \"White\"]\n"
+                    + "[Black \"Black\"]\n"
+                    + "[Result \"*\"]\n\n"
+                    + newMoves + " *\n"
+            );
+            db.replaceGame(replacement, target);
+
+            if (target.getStoredLineCode() != 0) {
+                throw new RuntimeException("Expected storedLineCode == 0 in memory after replaceGame(), got: "
+                        + target.getStoredLineCode());
+            }
+
+            db.search(oldOpeningPattern);
+            if (containsGameId(db.getSearchResults(), targetId)) {
+                throw new RuntimeException("Old opening search falsely matched replaced game before reopen");
+            }
+
+            db.search(newOpeningPattern);
+            if (!containsGameId(db.getSearchResults(), targetId)) {
+                throw new RuntimeException("New opening search (" + newMoves + ") missed replaced game before reopen");
+            }
+
+            db.close();
+
+            // Reopen from disk to ensure cleared storedLineCode persisted in .si5.
+            reopened.open(tempSi5.toString());
+            reopened.scanGames();
+
+            Scid5GameInfo reloaded = (Scid5GameInfo) reopened.getIndex().get(targetGameNumber);
+            if (reloaded.getStoredLineCode() != 0) {
+                throw new RuntimeException("Expected storedLineCode == 0 on disk after reopen, got: "
+                        + reloaded.getStoredLineCode());
+            }
+
+            reopened.search(oldOpeningPattern);
+            if (containsGameId(reopened.getSearchResults(), targetId)) {
+                throw new RuntimeException("Old opening search falsely matched replaced game after reopen");
+            }
+
+            reopened.search(newOpeningPattern);
+            if (!containsGameId(reopened.getSearchResults(), targetId)) {
+                throw new RuntimeException("New opening search (" + newMoves + ") missed replaced game after reopen");
+            }
+        } finally {
+            closeQuietly(db);
+            closeQuietly(reopened);
+            deleteDirQuietly(tempDir);
+        }
+    }
+
+    private static boolean containsGameId(List<GameInfo> results, UUID targetId) {
+        for (GameInfo info : results) {
+            if (targetId.equals(info.getId())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public void gameTreeVariationManipulationTest() {
