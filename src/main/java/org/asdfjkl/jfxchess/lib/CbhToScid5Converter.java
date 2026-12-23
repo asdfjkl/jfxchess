@@ -544,7 +544,7 @@ public final class CbhToScid5Converter {
         final byte[] hpData = new byte[8];
         long currentSg5Offset = 0L;
 
-        long writeGame(
+        boolean writeGame(
                 Arena arena,
                 boolean customStart,
                 String customFen,
@@ -633,6 +633,11 @@ public final class CbhToScid5Converter {
             }
 
             int dataSize = fullBlobBuf.len;
+            if (dataSize > Scid5Index.MAX_SG5_GAME_SIZE) {
+                System.err.println("SCID5 converter: skipping oversized game ("
+                        + dataSize + " bytes > " + Scid5Index.MAX_SG5_GAME_SIZE + ")");
+                return false;
+            }
             long currentBlock = currentSg5Offset / SG5_BLOCK_SIZE;
             long endBlock = (currentSg5Offset + dataSize - 1) / SG5_BLOCK_SIZE;
             long actualOffset = currentSg5Offset;
@@ -685,7 +690,7 @@ public final class CbhToScid5Converter {
                     scidEcoCode
             );
             si5Out.write(si5Record, 0, Scid5Index.INDEX_ENTRY_SIZE);
-            return currentSg5Offset;
+            return true;
         }
 
         private void writeCommonExtraTag(int commonCode, String val) {
@@ -716,6 +721,10 @@ public final class CbhToScid5Converter {
                 int homePawnCount,
                 int scidResultCode,
                 int ecoCode) {
+            if (dataSize < 0 || dataSize > Scid5Index.MAX_SG5_GAME_SIZE) {
+                throw new IllegalArgumentException(
+                        "SCID5 sg5Length out of 17-bit range: " + dataSize);
+            }
             si5Wrapper.clear();
             int w0 = ((commentRating & 0x0F) << 28) | (whiteId & 0x0FFFFFFF);
             int w1 = ((variationRating & 0x0F) << 28) | (blackId & 0x0FFFFFFF);
@@ -1457,7 +1466,7 @@ public final class CbhToScid5Converter {
                         srcStr = sources[srcId];
                     }
 
-                    emitter.writeGame(
+                    if (emitter.writeGame(
                             arena,
                             customStart,
                             customFen,
@@ -1475,8 +1484,9 @@ public final class CbhToScid5Converter {
                             srcStr,
                             sg5Out,
                             si5Out
-                    );
-                    convertedCount++;
+                    )) {
+                        convertedCount++;
+                    }
                 }
 
                 if (listener != null && totalRecords > 0) {
@@ -1856,7 +1866,7 @@ public final class CbhToScid5Converter {
                         }
                     }
 
-                    emitter.writeGame(
+                    if (emitter.writeGame(
                             arena,
                             customStart,
                             customFen,
@@ -1874,8 +1884,9 @@ public final class CbhToScid5Converter {
                             srcStr,
                             sg5Out,
                             si5Out
-                    );
-                    convertedCount++;
+                    )) {
+                        convertedCount++;
+                    }
                 }
 
                 if (listener != null && totalRecords > 0) {

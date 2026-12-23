@@ -1,5 +1,5 @@
 /* JFXChess - A Chess Graphical User Interface
- * Copyright (C) 2026 Dominik Klein
+ * Copyright (C) 2020-2026 Dominik Klein
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -30,6 +30,8 @@ import java.util.ArrayList;
 public class Scid5Index {
 
     public static final int INDEX_ENTRY_SIZE = 56;
+    // 17-bit sg5Length field in .si5 limits each game blob to 131,071 bytes.
+    static final int MAX_SG5_GAME_SIZE = 131071;
 
     public static ArrayList<Scid5GameInfo> readAll(Path si5Path, Scid5Namebase namebase, ProgressListener listener)
             throws IOException {
@@ -162,6 +164,12 @@ public class Scid5Index {
     }
 
     public static void encodeEntry(Scid5GameInfo info, ByteBuffer buf) {
+        int len = info.getSg5Length();
+        if (len < 0 || len > MAX_SG5_GAME_SIZE) {
+            throw new IllegalArgumentException(
+                    "SCID5 sg5Length out of 17-bit range (0.." + MAX_SG5_GAME_SIZE + "): " + len);
+        }
+
         int w0 = pack(info.getCommentRating(), 4, info.getWhiteId());
         int w1 = pack(info.getVariationRating(), 4, info.getBlackId());
         int w2 = pack(info.getNagRating(), 4, info.getEventId());
@@ -170,7 +178,7 @@ public class Scid5Index {
         int w5 = pack(info.getWhiteEloVal(), 12, info.getGameDatePacked());
         int w6 = pack(info.getBlackEloVal(), 12, info.getEventDatePacked());
         int w7 = pack(info.getHalfMoves(), 10, info.getFlags());
-        int w8 = pack(info.getSg5Length(), 17, (int) (info.getSg5Offset() >>> 32));
+        int w8 = pack(len, 17, (int) (info.getSg5Offset() >>> 32));
         int w9 = (int) info.getSg5Offset();
         int w10 = pack(info.getStoredLineCode(), 8, info.getFinalMatSig());
 

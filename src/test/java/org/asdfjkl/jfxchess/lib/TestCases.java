@@ -3499,6 +3499,9 @@ public class TestCases {
             // 8. Verify stale pre-rescan GameInfo resolves to canonical live entries.
             verifyScid5StaleBinding(tempDir);
 
+            // 9. Verify 17-bit MAX_SG5_GAME_SIZE (131,071) enforcement across SCID5 and converter.
+            verifyScid5MaxGameSize(tempDir);
+
             // Clean up temporary files
             Files.deleteIfExists(si5);
             Files.deleteIfExists(sn5);
@@ -3636,6 +3639,230 @@ public class TestCases {
             Files.deleteIfExists(si5);
             Files.deleteIfExists(sn5);
             Files.deleteIfExists(sg5);
+        }
+    }
+
+    private void verifyScid5MaxGameSize(Path tempDir) throws IOException {
+        final int maxSg5Size = Scid5Index.MAX_SG5_GAME_SIZE;
+
+        // 1. Verify Scid5Index.encodeEntry() rejects negative and > 131,071 sg5Length.
+        Scid5GameInfo negInfo = new Scid5GameInfo(0);
+        negInfo.setSg5Length(-1);
+        boolean negRejected = false;
+        try {
+            Scid5Index.encodeEntryToBytes(negInfo);
+        } catch (IllegalArgumentException expected) {
+            negRejected = true;
+        }
+        if (!negRejected) {
+            throw new RuntimeException("Scid5Index.encodeEntry() must reject negative sg5Length");
+        }
+
+        Scid5GameInfo overInfo = new Scid5GameInfo(0);
+        overInfo.setSg5Length(maxSg5Size + 1);
+        boolean overRejected = false;
+        try {
+            Scid5Index.encodeEntryToBytes(overInfo);
+        } catch (IllegalArgumentException expected) {
+            overRejected = true;
+        }
+        if (!overRejected) {
+            throw new RuntimeException("Scid5Index.encodeEntry() must reject sg5Length > 131,071");
+        }
+
+        Scid5GameInfo maxInfo = new Scid5GameInfo(0);
+        maxInfo.setSg5Length(maxSg5Size);
+        byte[] encodedMax = Scid5Index.encodeEntryToBytes(maxInfo);
+        Scid5GameInfo decodedMax = Scid5Index.decodeEntry(
+                ByteBuffer.wrap(encodedMax).order(java.nio.ByteOrder.LITTLE_ENDIAN), 0, null);
+        if (decodedMax.getSg5Length() != maxSg5Size) {
+            throw new RuntimeException("Expected 131,071 sg5Length round-trip, got: " + decodedMax.getSg5Length());
+        }
+
+        // Compute exact blob overhead for a 1-move commented game to test 131,071 vs 131,072 boundaries.
+        Game probe = makeSyncTestGame("Boundary", "WhiteP", "BlackP", "1-0", "e2e4");
+        probe.getEndNode().setComment("a");
+        int overhead = Scid5MoveEncoder.encode(probe).dataSize - 1;
+
+        Game exactMaxGame = makeSyncTestGame("ExactMax", "WhiteP", "BlackP", "1-0", "e2e4");
+        exactMaxGame.getEndNode().setComment("a".repeat(maxSg5Size - overhead));
+        if (Scid5MoveEncoder.encode(exactMaxGame).dataSize != maxSg5Size) {
+            throw new RuntimeException("Expected exact max blob size of " + maxSg5Size);
+        }
+
+        Game exactOverflowGame = makeSyncTestGame("ExactOverflow", "WhiteP", "BlackP", "1-0", "e2e4");
+        exactOverflowGame.getEndNode().setComment("b".repeat(maxSg5Size + 1 - overhead));
+        if (Scid5MoveEncoder.encode(exactOverflowGame).dataSize != maxSg5Size + 1) {
+            throw new RuntimeException("Expected exact overflow blob size of " + (maxSg5Size + 1));
+        }
+
+        Game oversizedGame = makeSyncTestGame("TooBig", "OversizedWhite", "OversizedBlack", "1-0", "e2e4");
+        oversizedGame.getEndNode().setComment("c".repeat(maxSg5Size + 500));
+
+        // 2. Verify Scid5ChessDatabase appendGame(), replaceGame(), and importGames() reject oversized games
+        //    before touching .si5 or .sg5, and allow exact max size (131,071).
+        Path baseDb = tempDir.resolve("max_size_db");
+        String baseName = baseDb.toString();
+        Path si5 = Path.of(baseName + ".si5");
+        Path sn5 = Path.of(baseName + ".sn5");
+        Path sg5 = Path.of(baseName + ".sg5");
+        Path oversizedPgn = tempDir.resolve("oversized_src.pgn");
+
+        Scid5ChessDatabase db = new Scid5ChessDatabase();
+        PgnChessDatabase pgnSrc = new PgnChessDatabase();
+        try {
+            db.createNew(baseName);
+            Game baseline = makeSyncTestGame("Baseline", "Kasparov", "Karpov", "1-0", "e2e4");
+            baseline.getEndNode().setComment("Normal comment");
+            GameInfo baseInfo = db.appendGame(baseline);
+
+            long si5SizeBefore = Files.size(si5);
+            long sg5SizeBefore = Files.size(sg5);
+
+            // appendGame() with exact 131,072-byte blob (silent 17-bit wrap-to-0 case) must throw IOException.
+            boolean appendExactFailed = false;
+            try {
+                db.appendGame(exactOverflowGame);
+            } catch (IOException expected) {
+                appendExactFailed = true;
+            }
+            if (!appendExactFailed) {
+                throw new RuntimeException("appendGame() must throw IOException for 131,072-byte blob");
+            }
+
+            // appendGame() with > 131,071-byte comment must throw IOException and leave .si5/.sg5 untouched.
+            boolean appendLargeFailed = false;
+            try {
+                db.appendGame(oversizedGame);
+            } catch (IOException expected) {
+                appendLargeFailed = true;
+            }
+            if (!appendLargeFailed) {
+                throw new RuntimeException("appendGame() must throw IOException for oversized comment");
+            }
+            if (Files.size(si5) != si5SizeBefore || Files.size(sg5) != sg5SizeBefore || db.getIndex().size() != 1) {
+                throw new RuntimeException("Rejected appendGame() mutated .si5/.sg5 or index");
+            }
+
+            // replaceGame() with oversized game must throw IOException and leave .si5/.sg5 untouched.
+            boolean replaceFailed = false;
+            try {
+                db.replaceGame(oversizedGame, baseInfo);
+            } catch (IOException expected) {
+                replaceFailed = true;
+            }
+            if (!replaceFailed) {
+                throw new RuntimeException("replaceGame() must throw IOException for oversized game");
+            }
+            if (Files.size(si5) != si5SizeBefore || Files.size(sg5) != sg5SizeBefore) {
+                throw new RuntimeException("Rejected replaceGame() mutated .si5/.sg5");
+            }
+
+            // importGames() from PGN with oversized game must throw IOException and leave .si5/.sg5 untouched.
+            pgnSrc.createNew(oversizedPgn.toString());
+            pgnSrc.appendGame(oversizedGame);
+            boolean importFailed = false;
+            try {
+                db.importGames(pgnSrc, pgnSrc.getIndex(), null);
+            } catch (IOException expected) {
+                importFailed = true;
+            }
+            if (!importFailed) {
+                throw new RuntimeException("importGames() must throw IOException for oversized game");
+            }
+            if (Files.size(si5) != si5SizeBefore || Files.size(sg5) != sg5SizeBefore || db.getIndex().size() != 1) {
+                throw new RuntimeException("Rejected importGames() mutated .si5/.sg5 or index");
+            }
+
+            // Exact max size (131,071 bytes) must succeed and persist cleanly.
+            db.appendGame(exactMaxGame);
+            db.close();
+
+            // Reopen from disk and confirm existing entries are completely intact.
+            Scid5ChessDatabase reopened = new Scid5ChessDatabase(baseName + ".si5");
+            try {
+                reopened.scanGames();
+                if (reopened.getIndex().size() != 2) {
+                    throw new RuntimeException("Expected 2 games on reopen, got: " + reopened.getIndex().size());
+                }
+                Game reloaded0 = reopened.loadGame(0);
+                if (!"Baseline".equals(reloaded0.getHeader("Event"))
+                        || !"Normal comment".equals(reloaded0.getEndNode().getComment())) {
+                    throw new RuntimeException("Existing game 0 corrupted after rejected oversized writes");
+                }
+                Game reloaded1 = reopened.loadGame(1);
+                if (!"ExactMax".equals(reloaded1.getHeader("Event"))
+                        || reloaded1.getEndNode().getComment().length() != maxSg5Size - overhead) {
+                    throw new RuntimeException("Exact-max (131,071 byte) game did not round-trip intact");
+                }
+            } finally {
+                reopened.close();
+            }
+        } finally {
+            pgnSrc.close();
+            db.close();
+            Files.deleteIfExists(si5);
+            Files.deleteIfExists(sn5);
+            Files.deleteIfExists(sg5);
+            Files.deleteIfExists(oversizedPgn);
+        }
+
+        // 3. Verify CbhToScid5Converter skips oversized games with a warning and keeps surrounding games intact.
+        Path src2cbh = tempDir.resolve("conv_oversized.2cbh");
+        Path outSi5 = tempDir.resolve("conv_oversized_out.si5");
+        String src2Base = src2cbh.toString().substring(0, src2cbh.toString().length() - 5);
+        String outBase = outSi5.toString().substring(0, outSi5.toString().length() - 4);
+        TwoCbhChessDatabase twoCbh = new TwoCbhChessDatabase();
+        try {
+            twoCbh.createNew(src2cbh.toString());
+            twoCbh.appendGame(makeSyncTestGame("BeforeSkip", "Alpha", "Beta", "1-0", "e2e4"));
+            twoCbh.appendGame(oversizedGame);
+            twoCbh.appendGame(makeSyncTestGame("AfterSkip", "Gamma", "Delta", "0-1", "d2d4"));
+            twoCbh.close();
+
+            PrintStream origErr = System.err;
+            ByteArrayOutputStream errBuf = new ByteArrayOutputStream();
+            int written;
+            try {
+                System.setErr(new PrintStream(errBuf, true, StandardCharsets.UTF_8));
+                written = CbhToScid5Converter.convert(src2cbh, outSi5, null);
+            } finally {
+                System.setErr(origErr);
+            }
+
+            if (written != 2) {
+                throw new RuntimeException("Expected converter to write 2 valid games and skip 1 oversized, got: " + written);
+            }
+            String errText = errBuf.toString(StandardCharsets.UTF_8);
+            if (errText.isBlank()) {
+                throw new RuntimeException("Expected converter to log a warning to System.err when skipping oversized game");
+            }
+            if (Files.size(Path.of(outBase + ".sg5")) > maxSg5Size) {
+                throw new RuntimeException("Converter wrote bogus 128 KB pad or oversized blob to .sg5");
+            }
+
+            Scid5ChessDatabase converted = new Scid5ChessDatabase(outSi5.toString());
+            try {
+                converted.scanGames();
+                if (converted.getIndex().size() != 2) {
+                    throw new RuntimeException("Expected 2 games in converted SCID5 DB, got: " + converted.getIndex().size());
+                }
+                if (!"BeforeSkip".equals(converted.loadGame(0).getHeader("Event"))
+                        || !"AfterSkip".equals(converted.loadGame(1).getHeader("Event"))) {
+                    throw new RuntimeException("Converted SCID5 games corrupted around skipped oversized game");
+                }
+            } finally {
+                converted.close();
+            }
+        } finally {
+            twoCbh.close();
+            Files.deleteIfExists(Path.of(src2Base + ".2cbh"));
+            Files.deleteIfExists(Path.of(src2Base + ".2cbg"));
+            Files.deleteIfExists(Path.of(src2Base + ".2cba"));
+            Files.deleteIfExists(Path.of(src2Base + ".2lid"));
+            Files.deleteIfExists(Path.of(outBase + ".si5"));
+            Files.deleteIfExists(Path.of(outBase + ".sn5"));
+            Files.deleteIfExists(Path.of(outBase + ".sg5"));
         }
     }
 
