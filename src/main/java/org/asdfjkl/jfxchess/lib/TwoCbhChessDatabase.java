@@ -468,16 +468,54 @@ public class TwoCbhChessDatabase implements ChessDatabase {
         if (info == null) {
             throw new IllegalArgumentException("GameInfo cannot be null");
         }
-        TwoCbhGameInfo tgi;
-        if (info instanceof TwoCbhGameInfo t) {
-            tgi = t;
-        } else {
-            tgi = findEntryById(info.getId());
-            if (tgi == null) {
-                throw new IOException("Game not found in 2CBH database: " + info.getId());
+        // Resolve the canonical live entry so stale caller copies cannot read old offsets.
+        TwoCbhGameInfo tgi = findEntryById(info.getId());
+        if (tgi == null) {
+            throw new IOException("Game not found in 2CBH database: " + info.getId());
+        }
+        return loadEntry(tgi);
+    }
+
+    @Override
+    public void forEachGame(List<GameInfo> games,
+                            GameVisitor visitor,
+                            ProgressListener listener) throws IOException {
+        Objects.requireNonNull(games, "games");
+        Objects.requireNonNull(visitor, "visitor");
+        if (!open) {
+            throw new IOException("2CBH database is not open");
+        }
+        int total = games.size();
+        if (total == 0) {
+            if (listener != null) {
+                listener.onProgress(100);
             }
+            return;
         }
 
+        int lastPct = -1;
+        for (int i = 0; i < total; i++) {
+            if (listener != null && listener.isCancelled()) {
+                return;
+            }
+            GameInfo info = games.get(i);
+            TwoCbhGameInfo tgi = (info != null) ? findEntryById(info.getId()) : null;
+            if (tgi == null) {
+                throw new IOException("Game not found in 2CBH database: "
+                        + (info != null ? info.getId() : null));
+            }
+            visitor.visit(tgi, loadEntry(tgi));
+            if (listener != null) {
+                int pct = (int) (((long) (i + 1) * 100L) / total);
+                if (pct != lastPct) {
+                    lastPct = pct;
+                    listener.onProgress(pct);
+                }
+            }
+        }
+    }
+
+    private Game loadEntry(TwoCbhGameInfo tgi) throws IOException {
         Game game = new Game();
         game.setHeader("Event", tgi.getEvent());
         game.setHeader("Site", tgi.getSite());
@@ -546,6 +584,32 @@ public class TwoCbhChessDatabase implements ChessDatabase {
 
     private TwoCbhGameInfo findEntryById(UUID id) {
         if (id == null) {
+            return null;
+        }
+        // Fast O(1) / O(log N) lookup for canonical (0, rawIndex) UUIDs; entries stay sorted by rawIndex.
+        long lsb = id.getLeastSignificantBits();
+        if (id.getMostSignificantBits() == 0L && lsb >= 0L && lsb <= Integer.MAX_VALUE) {
+            int targetRaw = (int) lsb;
+            if (targetRaw < entries.size()) {
+                TwoCbhGameInfo direct = entries.get(targetRaw);
+                if (direct.getRawIndex() == targetRaw && id.equals(direct.getId())) {
+                    return direct;
+                }
+            }
+            int lo = 0;
+            int hi = Math.min(entries.size() - 1, targetRaw);
+            while (lo <= hi) {
+                int mid = (lo + hi) >>> 1;
+                TwoCbhGameInfo candidate = entries.get(mid);
+                int midRaw = candidate.getRawIndex();
+                if (midRaw < targetRaw) {
+                    lo = mid + 1;
+                } else if (midRaw > targetRaw) {
+                    hi = mid - 1;
+                } else {
+                    return candidate;
+                }
+            }
             return null;
         }
         for (TwoCbhGameInfo entry : entries) {
@@ -993,7 +1057,10 @@ public class TwoCbhChessDatabase implements ChessDatabase {
                         break;
                     }
                     GameInfo info = gamesToImport.get(i);
-                    if (info instanceof TwoCbhGameInfo srcInfo && srcCbgCh != null && srcInfo.getCbgOffset() >= 0L) {
+                    TwoCbhGameInfo srcInfo = (info != null)
+                            ? srcTwo.findEntryById(info.getId())
+                            : null;
+                    if (srcInfo != null && srcCbgCh != null && srcInfo.getCbgOffset() >= 0L) {
                         byte[] rawCbg = readRawMagicBlock(srcCbgCh, srcInfo.getCbgOffset());
                         if (rawCbg != null) {
                             int whiteId = namebase.findOrAddPlayer(srcInfo.getWhite());
@@ -1123,12 +1190,8 @@ public class TwoCbhChessDatabase implements ChessDatabase {
         ensureWritable();
         ensureAnnotatorFallbackChecked();
 
-        TwoCbhGameInfo target;
-        if (currentGameInfo instanceof TwoCbhGameInfo tgi && entries.contains(tgi)) {
-            target = tgi;
-        } else {
-            target = findEntryById(currentGameInfo.getId());
-        }
+        // Resolve the canonical live entry so stale handles cannot mutate detached copies.
+        TwoCbhGameInfo target = findEntryById(currentGameInfo.getId());
         if (target == null) {
             throw new IllegalArgumentException("Game not found in 2CBH database: " + currentGameInfo.getId());
         }
@@ -1208,12 +1271,7 @@ public class TwoCbhChessDatabase implements ChessDatabase {
         Objects.requireNonNull(info, "info");
         ensureWritable();
 
-        TwoCbhGameInfo target;
-        if (info instanceof TwoCbhGameInfo tgi && entries.contains(tgi)) {
-            target = tgi;
-        } else {
-            target = findEntryById(info.getId());
-        }
+        TwoCbhGameInfo target = findEntryById(info.getId());
         if (target == null) {
             throw new IllegalArgumentException("Game not found in 2CBH database: " + info.getId());
         }
@@ -1259,12 +1317,7 @@ public class TwoCbhChessDatabase implements ChessDatabase {
             if (info == null) {
                 continue;
             }
-            TwoCbhGameInfo target;
-            if (info instanceof TwoCbhGameInfo tgi && entries.contains(tgi)) {
-                target = tgi;
-            } else {
-                target = findEntryById(info.getId());
-            }
+            TwoCbhGameInfo target = findEntryById(info.getId());
             if (target == null) {
                 throw new IllegalArgumentException("Game not found in 2CBH database: " + info.getId());
             }

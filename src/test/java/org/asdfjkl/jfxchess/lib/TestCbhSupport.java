@@ -579,6 +579,13 @@ public final class TestCbhSupport {
                 mixedReopened.close();
             }
 
+            // 9. Verify stale pre-rescan GameInfo resolves to canonical live entries
+            verifyStaleBinding(
+                    tempDir.resolve("stale_binding.cbh"),
+                    tempDir.resolve("stale_import.cbh"),
+                    "CBH"
+            );
+
             System.out.println("  cbhWriteOperationsAndRoundTripTest PASSED.");
         } catch (IOException e) {
             throw new RuntimeException(e);
@@ -692,12 +699,160 @@ public final class TestCbhSupport {
                 legacyReopened.close();
             }
 
+            // 8. Verify stale pre-rescan GameInfo resolves to canonical live entries
+            verifyStaleBinding(
+                    tempDir.resolve("stale_binding.2cbh"),
+                    tempDir.resolve("stale_import.2cbh"),
+                    "2CBH"
+            );
+
             System.out.println("  twoCbhWriteOperationsAndRoundTripTest PASSED.");
         } catch (IOException e) {
             throw new RuntimeException(e);
         } finally {
             deleteDirRecursive(tempDir);
         }
+    }
+
+    private static void verifyStaleBinding(Path dbPath, Path importDstPath, String label) throws IOException {
+        final String updatedEvent0 = label + " Event 0 Updated";
+        final String updatedEvent1 = label + " Event 1 Updated";
+        final String updatedEvent2 = label + " Event 2 Updated";
+        final String updatedResult0 = "0-1";
+
+        ChessDatabase db = ChessDatabase.createDatabase(dbPath.toString());
+        try {
+            ArrayList<ChessDatabaseEvent> events = new ArrayList<>();
+            db.addListener(events::add);
+
+            db.appendGame(buildSmallGame("Event 0", "AlphaSite", "2026.01.01", "1", "Alpha, A", "Beta, B", "1-0"));
+            db.appendGame(buildSmallGame("Event 1", "GammaSite", "2026.01.02", "2", "Gamma, G", "Delta, D", "0-1"));
+            db.appendGame(buildSmallGame("Event 2", "EpsSite", "2026.01.03", "3", "Epsilon, E", "Zeta, Z", "1/2-1/2"));
+
+            // Hold pre-rescan handles before scanGames() allocates fresh index entries.
+            GameInfo oldInfo0 = db.getIndex().get(0);
+            GameInfo oldInfo1 = db.getIndex().get(1);
+            GameInfo oldInfo2 = db.getIndex().get(2);
+            long oldOffset0 = extractCbgOffset(oldInfo0);
+
+            db.scanGames();
+            GameInfo liveBeforeReplace = db.getIndex().get(0);
+            assertTrue(liveBeforeReplace != oldInfo0, label + " scanGames must allocate new GameInfo");
+            assertEquals(oldInfo0.getId(), liveBeforeReplace.getId(), label + " scanGames preserves UUID");
+
+            // Replace Game 0 with a larger game via stale handle so cbgOffset shifts.
+            Game updated0 = buildRichStandardGame("2CBH".equals(label));
+            updated0.setHeader("Event", updatedEvent0);
+            updated0.setHeader("Result", updatedResult0);
+            updated0.setResult(CONSTANTS.RES_BLACK_WINS);
+            db.replaceGame(updated0, oldInfo0);
+
+            GameInfo liveAfterReplace = db.getIndex().get(0);
+            assertEquals(updatedEvent0, liveAfterReplace.getEvent(), label + " live index Event updated via stale replace");
+            assertEquals(updatedResult0, liveAfterReplace.getResult(), label + " live index Result updated via stale replace");
+            assertTrue(extractCbgOffset(liveAfterReplace) != oldOffset0,
+                    label + " live index cbgOffset updated after larger replace");
+
+            ChessDatabaseEvent replaceEvent = events.get(events.size() - 1);
+            assertEquals(ChessDatabaseEvent.Type.GAME_REPLACED, replaceEvent.getType(), label + " GAME_REPLACED");
+            assertTrue(replaceEvent.getAffectedGames().get(0) == liveAfterReplace,
+                    label + " GAME_REPLACED must publish canonical live entry");
+
+            // Verify loadGame() returns updated game for both live and stale handles.
+            Game loadedLive0 = db.loadGame(liveAfterReplace);
+            Game loadedStale0 = db.loadGame(oldInfo0);
+            assertEquals(updatedEvent0, loadedLive0.getHeader("Event"), label + " loadGame(live) Event");
+            assertEquals(updatedEvent0, loadedStale0.getHeader("Event"), label + " loadGame(stale) Event");
+            assertTrue(loadedStale0.getEndNode().getSan().contains("=N"),
+                    label + " loadGame(stale) must decode updated moves");
+
+            // Verify forEachGame() passes canonical live GameInfo and updated Game.
+            ArrayList<GameInfo> visitedInfos = new ArrayList<>();
+            ArrayList<String> visitedEvents = new ArrayList<>();
+            db.forEachGame(List.of(oldInfo0), (visitedInfo, visitedGame) -> {
+                visitedInfos.add(visitedInfo);
+                visitedEvents.add(visitedInfo.getEvent() + "|" + visitedGame.getHeader("Event"));
+            }, null);
+            assertEquals(1, visitedInfos.size(), label + " forEachGame visited count");
+            assertTrue(visitedInfos.get(0) == liveAfterReplace,
+                    label + " forEachGame must pass canonical live GameInfo");
+            assertEquals(updatedEvent0 + "|" + updatedEvent0, visitedEvents.get(0),
+                    label + " forEachGame resolved stale handle");
+
+            // Verify same-format importGames() resolves stale source handles to live entries.
+            ChessDatabase importDst = ChessDatabase.createDatabase(importDstPath.toString());
+            try {
+                importDst.importGames(db, List.of(oldInfo0), null);
+                assertEquals(1, importDst.getIndex().size(), label + " stale import count");
+                assertEquals(updatedEvent0, importDst.getIndex().get(0).getEvent(),
+                        label + " stale import copies updated Event");
+                assertTrue(importDst.loadGame(importDst.getIndex().get(0)).getEndNode().getSan().contains("=N"),
+                        label + " stale import copies updated moves");
+            } finally {
+                importDst.close();
+            }
+
+            // Update Game 1 via live entry, then delete via stale handle; event must reference live entry.
+            Game updated1 = buildSmallGame(updatedEvent1, "GammaSite", "2026.02.02", "2", "Gamma, G", "Delta, D", "1-0");
+            db.replaceGame(updated1, db.getIndex().get(1));
+            GameInfo liveBeforeDelete1 = db.getIndex().get(1);
+            db.deleteGame(oldInfo1);
+            assertEquals(2, db.getIndex().size(), label + " active games after stale deleteGame");
+
+            ChessDatabaseEvent delEvent1 = events.get(events.size() - 1);
+            assertEquals(ChessDatabaseEvent.Type.GAME_DELETED, delEvent1.getType(), label + " GAME_DELETED");
+            assertTrue(delEvent1.getAffectedGames().get(0) == liveBeforeDelete1,
+                    label + " deleteGame must publish canonical live entry");
+            assertEquals(updatedEvent1, delEvent1.getAffectedGames().get(0).getEvent(),
+                    label + " deleteGame event preserves updated live Event");
+
+            // Deleted game cannot be loaded via stale handle.
+            boolean deletedLoadThrew = false;
+            try {
+                db.loadGame(oldInfo1);
+            } catch (IOException expected) {
+                deletedLoadThrew = true;
+            }
+            assertTrue(deletedLoadThrew, label + " loadGame on deleted stale handle must throw IOException");
+
+            // Update Game 2 (now at index 1 with rawIndex 2 -> sparse lookup), then delete via stale deleteGames().
+            Game updated2 = buildSmallGame(updatedEvent2, "EpsSite", "2026.03.03", "3", "Epsilon, E", "Zeta, Z", "1-0");
+            db.replaceGame(updated2, db.getIndex().get(1));
+            assertEquals(updatedEvent2, db.loadGame(oldInfo2).getHeader("Event"),
+                    label + " sparse lookup resolves stale handle after prior deletion");
+            GameInfo liveBeforeDelete2 = db.getIndex().get(1);
+            db.deleteGames(List.of(oldInfo2), null);
+            assertEquals(1, db.getIndex().size(), label + " active games after stale deleteGames");
+
+            ChessDatabaseEvent delEvent2 = events.get(events.size() - 1);
+            assertEquals(ChessDatabaseEvent.Type.GAME_DELETED, delEvent2.getType(), label + " batch GAME_DELETED");
+            assertTrue(delEvent2.getAffectedGames().get(0) == liveBeforeDelete2,
+                    label + " deleteGames must publish canonical live entry");
+        } finally {
+            db.close();
+        }
+
+        // Reopen from disk to confirm all stale-handle mutations persisted cleanly.
+        ChessDatabase reopened = ChessDatabase.openDatabase(dbPath.toString());
+        try {
+            reopened.scanGames();
+            assertEquals(1, reopened.getIndex().size(), label + " reopened active count");
+            assertEquals(updatedEvent0, reopened.getIndex().get(0).getEvent(), label + " reopened Event");
+            assertTrue(reopened.loadGame(reopened.getIndex().get(0)).getEndNode().getSan().contains("=N"),
+                    label + " reopened moves persisted");
+        } finally {
+            reopened.close();
+        }
+    }
+
+    private static long extractCbgOffset(GameInfo info) {
+        if (info instanceof CbhGameInfo cgi) {
+            return cgi.getCbgOffset();
+        }
+        if (info instanceof TwoCbhGameInfo tgi) {
+            return tgi.getCbgOffset();
+        }
+        throw new IllegalArgumentException("Unexpected GameInfo type: " + info);
     }
 
     public static void cbhAndTwoCbhCrossFormatImportTest() {
