@@ -23,6 +23,8 @@ import org.asdfjkl.jfxchess.lib.PlayerSide;
 
 import javax.swing.ImageIcon;
 import javax.swing.JFrame;
+import javax.swing.JOptionPane;
+import javax.swing.WindowConstants;
 import java.awt.BorderLayout;
 import java.awt.Dimension;
 import java.awt.Image;
@@ -46,9 +48,12 @@ public class Frame_PlayerReport extends JFrame {
     private static final int DEFAULT_HEIGHT = 740;
     private static final int MIN_WIDTH = 660;
     private static final int MIN_HEIGHT = 480;
+    private static final String CLOSE_PROMPT_TITLE = "Unsaved Player Report";
+    private static final String CLOSE_PROMPT_MESSAGE = "Save report before closing?";
 
     private final PlayerReport report;
     private final View_PlayerReport view;
+    private final Controller_Report controller;
     private SaveState saveState;
     private Path savedPath;
 
@@ -61,6 +66,7 @@ public class Frame_PlayerReport extends JFrame {
         this.report = Objects.requireNonNull(report, "report");
         this.saveState = Objects.requireNonNull(initialState, "initialState");
         this.savedPath = initialPath;
+        this.controller = controller;
 
         this.view = new View_PlayerReport(report, new View_PlayerReport.ActionHandler() {
             @Override
@@ -86,7 +92,7 @@ public class Frame_PlayerReport extends JFrame {
 
         initIcons();
         updateWindowTitle();
-        setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
+        setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
         setLayout(new BorderLayout());
         add(view, BorderLayout.CENTER);
         setSize(HighDPIHelper.scaleUI(DEFAULT_WIDTH), HighDPIHelper.scaleUI(DEFAULT_HEIGHT));
@@ -96,6 +102,11 @@ public class Frame_PlayerReport extends JFrame {
         }
 
         addWindowListener(new WindowAdapter() {
+            @Override
+            public void windowClosing(WindowEvent e) {
+                handleWindowClosing();
+            }
+
             @Override
             public void windowClosed(WindowEvent e) {
                 if (onClosed != null) {
@@ -126,6 +137,33 @@ public class Frame_PlayerReport extends JFrame {
     private void updateWindowTitle() {
         String suffix = (saveState == SaveState.UNSAVED) ? " *" : "";
         setTitle("Player Report - " + report.getPlayerName() + suffix);
+    }
+
+    // Guard against discarding an unsaved report when closing the window directly.
+    private void handleWindowClosing() {
+        if (!isUnsaved()) {
+            dispose();
+            return;
+        }
+
+        int choice = JOptionPane.showConfirmDialog(
+                this,
+                CLOSE_PROMPT_MESSAGE,
+                CLOSE_PROMPT_TITLE,
+                JOptionPane.YES_NO_CANCEL_OPTION,
+                JOptionPane.QUESTION_MESSAGE
+        );
+
+        if (choice == JOptionPane.YES_OPTION) {
+            if (controller != null && controller.saveReport(this)) {
+                dispose();
+            }
+            return;
+        }
+
+        if (choice == JOptionPane.NO_OPTION) {
+            dispose();
+        }
     }
 
     private void initIcons() {

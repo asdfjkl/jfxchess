@@ -327,7 +327,10 @@ public class Controller_Report {
             if (choice == JOptionPane.YES_OPTION) {
                 for (Frame_PlayerReport frame : unsaved) {
                     frame.toFront();
-                    saveReport(frame);
+                    // Abort exit before disposing any frames if Save is cancelled or fails.
+                    if (!saveReport(frame)) {
+                        return false;
+                    }
                 }
             }
         }

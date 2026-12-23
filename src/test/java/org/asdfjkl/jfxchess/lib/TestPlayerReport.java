@@ -20,6 +20,7 @@ package org.asdfjkl.jfxchess.lib;
 
 import org.asdfjkl.jfxchess.gui.Controller_Pgn;
 import org.asdfjkl.jfxchess.gui.Controller_Report;
+import org.asdfjkl.jfxchess.gui.Frame_PlayerReport;
 import org.asdfjkl.jfxchess.gui.Model_JFXChess;
 import org.asdfjkl.jfxchess.gui.ReportDocxExporter;
 import org.asdfjkl.jfxchess.gui.ReportPdfExporter;
@@ -28,15 +29,23 @@ import org.asdfjkl.jfxchess.gui.View_PlayerReport;
 import org.openpdf.text.pdf.PdfReader;
 
 import javax.swing.JButton;
+import javax.swing.JDialog;
 import javax.swing.JMenuItem;
+import javax.swing.JOptionPane;
 import javax.swing.JPopupMenu;
 import javax.swing.SwingUtilities;
+import javax.swing.Timer;
+import javax.swing.WindowConstants;
 import javax.xml.parsers.DocumentBuilderFactory;
 import java.awt.Component;
 import java.awt.Container;
+import java.awt.GraphicsEnvironment;
+import java.awt.Window;
+import java.awt.event.WindowEvent;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -46,6 +55,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -66,6 +76,25 @@ public final class TestPlayerReport {
     private static final int SN5_VARINT_MASK = 0x7F;
     private static final int SN5_VARINT_CONT = 0x80;
 
+    private static final int DIALOG_POLL_MS = 15;
+    private static final long DIALOG_TIMEOUT_MS = 5000L;
+    private static final String CLOSE_DIALOG_TITLE = "Unsaved Player Report";
+    private static final String CLOSE_DIALOG_MSG = "Save report before closing?";
+    private static final String EXIT_DIALOG_TITLE = "Unsaved Player Reports";
+
+    private enum PromptReply {
+        YES,
+        NO,
+        CANCEL,
+        CLOSED
+    }
+
+    private enum SaveOutcome {
+        SUCCEED,
+        FAIL,
+        SUCCEED_ONCE
+    }
+
     private TestPlayerReport() {
     }
 
@@ -79,6 +108,7 @@ public final class TestPlayerReport {
         simpleJsonApiTest();
         docxAndPdfExportTest();
         guiContextMenuAndViewTest();
+        unsavedReportCloseGuardTest();
     }
 
     public static void statsAndMathTest() {
@@ -939,6 +969,378 @@ public final class TestPlayerReport {
             } else if (c instanceof Container child) {
                 collectButtonLabels(child, out);
             }
+        }
+    }
+
+    // Verify unsaved report state, DO_NOTHING_ON_CLOSE window guard, and confirmExit abort on save failure.
+    public static void unsavedReportCloseGuardTest() {
+        System.out.println("Testing unsaved report close guard & Controller_Report.confirmExit()...");
+        if (GraphicsEnvironment.isHeadless()) {
+            System.out.println("  unsavedReportCloseGuardTest SKIPPED (headless environment).");
+            return;
+        }
+
+        Path tempDir = null;
+        try {
+            tempDir = Files.createTempDirectory("jfxchess_pr_close_");
+            Path pgnPath = tempDir.resolve("close_guard.pgn");
+            Files.writeString(pgnPath,
+                    "[Event \"Guard\"]\n[Date \"2025.03.01\"]\n[White \"Guard, Alice\"]\n[Black \"Guard, Bob\"]\n"
+                            + "[Result \"1-0\"]\n[WhiteElo \"2200\"]\n[BlackElo \"2150\"]\n\n1. e4 e5 1-0\n",
+                    StandardCharsets.UTF_8);
+
+            PlayerReport report;
+            PgnChessDatabase db = new PgnChessDatabase(pgnPath.toString());
+            try {
+                db.scanGames();
+                PlayerSummary target = db.playerFromGame(db.getIndex().get(0), PlayerSide.WHITE);
+                report = PlayerReportBuilder.build(db, List.of(target), 40, 2026, null);
+            } finally {
+                db.close();
+            }
+
+            Path savedPath = tempDir.resolve("guard_alice.jpr.json");
+            List<Frame_PlayerReport> created = new ArrayList<>();
+            try {
+                Model_JFXChess[] modelRef = new Model_JFXChess[1];
+                StubReportController[] ctrlRef = new StubReportController[1];
+
+                // 1. Default close op and unsaved/saved state transitions.
+                runOnEdt(() -> {
+                    modelRef[0] = new Model_JFXChess();
+                    ctrlRef[0] = new StubReportController(modelRef[0], savedPath);
+
+                    Frame_PlayerReport stateFrame = new Frame_PlayerReport(
+                            null, report, Frame_PlayerReport.SaveState.UNSAVED, null, ctrlRef[0], null);
+                    created.add(stateFrame);
+                    assertEquals(WindowConstants.DO_NOTHING_ON_CLOSE, stateFrame.getDefaultCloseOperation(),
+                            "Frame_PlayerReport must use DO_NOTHING_ON_CLOSE");
+                    assertTrue(stateFrame.isUnsaved(), "New UNSAVED frame must report isUnsaved=true");
+                    assertTrue(stateFrame.getSavedPath() == null, "Unsaved frame savedPath must be null");
+                    assertTrue(stateFrame.getTitle().endsWith(" *"), "Unsaved title must carry '*' marker");
+
+                    stateFrame.markSaved(savedPath);
+                    assertTrue(!stateFrame.isUnsaved(), "markSaved must clear unsaved flag");
+                    assertEquals(savedPath, stateFrame.getSavedPath(), "markSaved must store target path");
+                    assertTrue(!stateFrame.getTitle().endsWith(" *"), "Saved title must drop '*' marker");
+                });
+
+                StubReportController ctrl = ctrlRef[0];
+
+                // 2. Saved frame closes immediately on WINDOW_CLOSING without prompting.
+                AtomicInteger savedCloseCalls = new AtomicInteger(0);
+                Frame_PlayerReport[] savedFrameRef = new Frame_PlayerReport[1];
+                runOnEdt(() -> {
+                    savedFrameRef[0] = new Frame_PlayerReport(
+                            null, report, Frame_PlayerReport.SaveState.SAVED, savedPath, ctrl,
+                            f -> savedCloseCalls.incrementAndGet());
+                    created.add(savedFrameRef[0]);
+                    savedFrameRef[0].pack();
+                    savedFrameRef[0].dispatchEvent(new WindowEvent(savedFrameRef[0], WindowEvent.WINDOW_CLOSING));
+                });
+                flushEdt();
+                runOnEdt(() -> {
+                    assertTrue(!savedFrameRef[0].isDisplayable(), "Saved frame must dispose on close");
+                    assertEquals(1, savedCloseCalls.get(), "Saved frame close must invoke onClosed");
+                    assertEquals(0, ctrl.saveCalls, "Saved frame close must not invoke saveReport");
+                });
+
+                // 3. Unsaved frame close: CANCEL, CLOSED, YES+fail keep frame open; YES+ok disposes.
+                AtomicInteger unsavedCloseCalls = new AtomicInteger(0);
+                Frame_PlayerReport[] unsavedFrameRef = new Frame_PlayerReport[1];
+                runOnEdt(() -> {
+                    unsavedFrameRef[0] = new Frame_PlayerReport(
+                            null, report, Frame_PlayerReport.SaveState.UNSAVED, null, ctrl,
+                            f -> unsavedCloseCalls.incrementAndGet());
+                    created.add(unsavedFrameRef[0]);
+                    unsavedFrameRef[0].pack();
+
+                    runDialogPrompt(CLOSE_DIALOG_TITLE, CLOSE_DIALOG_MSG, PromptReply.CANCEL, () ->
+                            unsavedFrameRef[0].dispatchEvent(
+                                    new WindowEvent(unsavedFrameRef[0], WindowEvent.WINDOW_CLOSING)));
+                });
+                flushEdt();
+                runOnEdt(() -> {
+                    assertTrue(unsavedFrameRef[0].isDisplayable(), "CANCEL must keep unsaved frame open");
+                    assertEquals(0, ctrl.saveCalls, "CANCEL must not invoke saveReport");
+                    assertEquals(0, unsavedCloseCalls.get(), "CANCEL must not invoke onClosed");
+
+                    runDialogPrompt(CLOSE_DIALOG_TITLE, CLOSE_DIALOG_MSG, PromptReply.CLOSED, () ->
+                            unsavedFrameRef[0].dispatchEvent(
+                                    new WindowEvent(unsavedFrameRef[0], WindowEvent.WINDOW_CLOSING)));
+                });
+                flushEdt();
+                runOnEdt(() -> {
+                    assertTrue(unsavedFrameRef[0].isDisplayable(), "CLOSED must keep unsaved frame open");
+                    assertEquals(0, ctrl.saveCalls, "CLOSED must not invoke saveReport");
+
+                    ctrl.outcome = SaveOutcome.FAIL;
+                    runDialogPrompt(CLOSE_DIALOG_TITLE, CLOSE_DIALOG_MSG, PromptReply.YES, () ->
+                            unsavedFrameRef[0].dispatchEvent(
+                                    new WindowEvent(unsavedFrameRef[0], WindowEvent.WINDOW_CLOSING)));
+                });
+                flushEdt();
+                runOnEdt(() -> {
+                    assertEquals(1, ctrl.saveCalls, "YES must invoke saveReport");
+                    assertTrue(unsavedFrameRef[0].isDisplayable(), "Failed/cancelled save must keep frame open");
+                    assertTrue(unsavedFrameRef[0].isUnsaved(), "Failed/cancelled save must leave frame unsaved");
+                    assertEquals(0, unsavedCloseCalls.get(), "Failed/cancelled save must not invoke onClosed");
+
+                    ctrl.outcome = SaveOutcome.SUCCEED;
+                    runDialogPrompt(CLOSE_DIALOG_TITLE, CLOSE_DIALOG_MSG, PromptReply.YES, () ->
+                            unsavedFrameRef[0].dispatchEvent(
+                                    new WindowEvent(unsavedFrameRef[0], WindowEvent.WINDOW_CLOSING)));
+                });
+                flushEdt();
+                runOnEdt(() -> {
+                    assertEquals(2, ctrl.saveCalls, "Second YES must invoke saveReport");
+                    assertTrue(!unsavedFrameRef[0].isDisplayable(), "Successful save must dispose frame");
+                    assertTrue(!unsavedFrameRef[0].isUnsaved(), "Successful save must mark frame saved");
+                    assertEquals(1, unsavedCloseCalls.get(), "Disposed frame must invoke onClosed");
+                });
+
+                // 4. Unsaved frame close: NO disposes directly without saving.
+                AtomicInteger discardCloseCalls = new AtomicInteger(0);
+                Frame_PlayerReport[] discardFrameRef = new Frame_PlayerReport[1];
+                runOnEdt(() -> {
+                    discardFrameRef[0] = new Frame_PlayerReport(
+                            null, report, Frame_PlayerReport.SaveState.UNSAVED, null, ctrl,
+                            f -> discardCloseCalls.incrementAndGet());
+                    created.add(discardFrameRef[0]);
+                    discardFrameRef[0].pack();
+
+                    ctrl.saveCalls = 0;
+                    runDialogPrompt(CLOSE_DIALOG_TITLE, CLOSE_DIALOG_MSG, PromptReply.NO, () ->
+                            discardFrameRef[0].dispatchEvent(
+                                    new WindowEvent(discardFrameRef[0], WindowEvent.WINDOW_CLOSING)));
+                });
+                flushEdt();
+                runOnEdt(() -> {
+                    assertTrue(!discardFrameRef[0].isDisplayable(), "NO must dispose unsaved frame");
+                    assertEquals(0, ctrl.saveCalls, "NO must not invoke saveReport");
+                    assertEquals(1, discardCloseCalls.get(), "NO disposal must invoke onClosed");
+                });
+
+                // 5. Controller_Report.confirmExit(): abort exit without disposing if any save fails.
+                List<Frame_PlayerReport> openFrames = openFramesOf(ctrl);
+                Frame_PlayerReport[] exitFrames = new Frame_PlayerReport[3];
+                runOnEdt(() -> {
+                    exitFrames[0] = new Frame_PlayerReport(
+                            null, report, Frame_PlayerReport.SaveState.UNSAVED, null, ctrl, openFrames::remove);
+                    exitFrames[1] = new Frame_PlayerReport(
+                            null, report, Frame_PlayerReport.SaveState.UNSAVED, null, ctrl, openFrames::remove);
+                    exitFrames[2] = new Frame_PlayerReport(
+                            null, report, Frame_PlayerReport.SaveState.SAVED, savedPath, ctrl, openFrames::remove);
+                    for (Frame_PlayerReport f : exitFrames) {
+                        created.add(f);
+                        f.pack();
+                        openFrames.add(f);
+                    }
+
+                    // 1st unsaved saves, 2nd fails -> confirmExit must abort and dispose zero frames.
+                    ctrl.saveCalls = 0;
+                    ctrl.outcome = SaveOutcome.SUCCEED_ONCE;
+                    boolean[] exitResult = new boolean[1];
+                    runDialogPrompt(EXIT_DIALOG_TITLE, null, PromptReply.YES, () ->
+                            exitResult[0] = ctrl.confirmExit(null));
+                    assertTrue(!exitResult[0], "confirmExit must return false when saveReport returns false");
+                    assertEquals(2, ctrl.saveCalls, "confirmExit must attempt saving until first failure");
+                    assertTrue(!exitFrames[0].isUnsaved(), "First saved report must stay marked saved");
+                    assertTrue(exitFrames[1].isUnsaved(), "Failed report must remain unsaved");
+                    assertTrue(exitFrames[0].isDisplayable(), "Abort must not dispose first report");
+                    assertTrue(exitFrames[1].isDisplayable(), "Abort must not dispose failed report");
+                    assertTrue(exitFrames[2].isDisplayable(), "Abort must not dispose saved report");
+                    assertEquals(3, openFrames.size(), "Abort must preserve openFrames list");
+
+                    // Retry confirmExit with YES + success -> saves remaining unsaved frame and disposes all.
+                    ctrl.saveCalls = 0;
+                    ctrl.outcome = SaveOutcome.SUCCEED;
+                    runDialogPrompt(EXIT_DIALOG_TITLE, null, PromptReply.YES, () ->
+                            exitResult[0] = ctrl.confirmExit(null));
+                    assertTrue(exitResult[0], "confirmExit must return true when all saves succeed");
+                    assertEquals(1, ctrl.saveCalls, "Only still-unsaved frame must be saved on retry");
+                    assertTrue(!exitFrames[0].isDisplayable(), "All open frames must be disposed on exit");
+                    assertTrue(!exitFrames[1].isDisplayable(), "Saved report must be disposed on exit");
+                    assertTrue(!exitFrames[2].isDisplayable(), "Already-saved report must be disposed on exit");
+                    assertEquals(0, openFrames.size(), "openFrames must be cleared on exit");
+
+                    // confirmExit with CANCEL/CLOSED aborts exit; NO discards unsaved frame without saving.
+                    Frame_PlayerReport exitDiscard = new Frame_PlayerReport(
+                            null, report, Frame_PlayerReport.SaveState.UNSAVED, null, ctrl, openFrames::remove);
+                    created.add(exitDiscard);
+                    exitDiscard.pack();
+                    openFrames.add(exitDiscard);
+
+                    ctrl.saveCalls = 0;
+                    runDialogPrompt(EXIT_DIALOG_TITLE, null, PromptReply.CANCEL, () ->
+                            exitResult[0] = ctrl.confirmExit(null));
+                    assertTrue(!exitResult[0], "confirmExit CANCEL must abort app exit");
+                    assertEquals(0, ctrl.saveCalls, "confirmExit CANCEL must not invoke saveReport");
+                    assertTrue(exitDiscard.isDisplayable(), "confirmExit CANCEL must keep frame open");
+
+                    runDialogPrompt(EXIT_DIALOG_TITLE, null, PromptReply.CLOSED, () ->
+                            exitResult[0] = ctrl.confirmExit(null));
+                    assertTrue(!exitResult[0], "confirmExit CLOSED must abort app exit");
+                    assertEquals(0, ctrl.saveCalls, "confirmExit CLOSED must not invoke saveReport");
+                    assertTrue(exitDiscard.isDisplayable(), "confirmExit CLOSED must keep frame open");
+
+                    runDialogPrompt(EXIT_DIALOG_TITLE, null, PromptReply.NO, () ->
+                            exitResult[0] = ctrl.confirmExit(null));
+                    assertTrue(exitResult[0], "confirmExit NO must allow app exit");
+                    assertEquals(0, ctrl.saveCalls, "confirmExit NO must not invoke saveReport");
+                    assertTrue(!exitDiscard.isDisplayable(), "confirmExit NO must dispose open frames");
+                });
+            } finally {
+                runOnEdt(() -> {
+                    for (Frame_PlayerReport frame : created) {
+                        disposeIfAlive(frame);
+                    }
+                });
+            }
+            System.out.println("  unsavedReportCloseGuardTest PASSED.");
+        } catch (Exception e) {
+            if (e instanceof RuntimeException re) {
+                throw re;
+            }
+            throw new RuntimeException(e);
+        } finally {
+            deleteDir(tempDir);
+        }
+    }
+
+    private static void runOnEdt(Runnable action) throws Exception {
+        Throwable[] error = new Throwable[1];
+        SwingUtilities.invokeAndWait(() -> {
+            try {
+                action.run();
+            } catch (Throwable t) {
+                error[0] = t;
+            }
+        });
+        if (error[0] != null) {
+            throw new AssertionError("EDT assertion failed", error[0]);
+        }
+    }
+
+    private static void flushEdt() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+        });
+    }
+
+    private static final class StubReportController extends Controller_Report {
+
+        private final Path saveTarget;
+        private SaveOutcome outcome = SaveOutcome.SUCCEED;
+        private int saveCalls = 0;
+
+        private StubReportController(Model_JFXChess model, Path saveTarget) {
+            super(model);
+            this.saveTarget = saveTarget;
+        }
+
+        @Override
+        public boolean saveReport(Frame_PlayerReport frame) {
+            saveCalls++;
+            if (outcome == SaveOutcome.FAIL) {
+                return false;
+            }
+            if (outcome == SaveOutcome.SUCCEED_ONCE) {
+                outcome = SaveOutcome.FAIL;
+            }
+            frame.markSaved(saveTarget);
+            return true;
+        }
+    }
+
+    private static void runDialogPrompt(String expectedTitle,
+                                        String expectedMsg,
+                                        PromptReply reply,
+                                        Runnable action) {
+        long deadline = System.currentTimeMillis() + DIALOG_TIMEOUT_MS;
+        boolean[] handled = new boolean[1];
+        Throwable[] dialogError = new Throwable[1];
+
+        Timer responder = new Timer(DIALOG_POLL_MS, null);
+        responder.addActionListener(e -> {
+            for (Window w : Window.getWindows()) {
+                if (!(w instanceof JDialog dlg) || !dlg.isShowing()
+                        || !expectedTitle.equals(dlg.getTitle())) {
+                    continue;
+                }
+                JOptionPane pane = findOptionPane(dlg);
+                if (pane == null) {
+                    continue;
+                }
+                if (expectedMsg != null && !expectedMsg.equals(String.valueOf(pane.getMessage()))) {
+                    dialogError[0] = new AssertionError(
+                            "Unexpected dialog message: '" + pane.getMessage()
+                                    + "', expected: '" + expectedMsg + "'");
+                }
+                handled[0] = true;
+                responder.stop();
+                applyPromptReply(dlg, pane, reply);
+                return;
+            }
+            if (System.currentTimeMillis() > deadline) {
+                dialogError[0] = new AssertionError("Timed out waiting for dialog: " + expectedTitle);
+                responder.stop();
+            }
+        });
+        responder.start();
+
+        try {
+            action.run();
+        } finally {
+            responder.stop();
+        }
+
+        if (dialogError[0] != null) {
+            throw new AssertionError("Dialog prompt verification failed", dialogError[0]);
+        }
+        assertTrue(handled[0], "Expected confirmation dialog was not shown: " + expectedTitle);
+    }
+
+    private static void applyPromptReply(JDialog dlg, JOptionPane pane, PromptReply reply) {
+        if (reply == PromptReply.YES) {
+            pane.setValue(JOptionPane.YES_OPTION);
+            return;
+        }
+        if (reply == PromptReply.NO) {
+            pane.setValue(JOptionPane.NO_OPTION);
+            return;
+        }
+        if (reply == PromptReply.CANCEL) {
+            pane.setValue(JOptionPane.CANCEL_OPTION);
+            return;
+        }
+        dlg.dispatchEvent(new WindowEvent(dlg, WindowEvent.WINDOW_CLOSING));
+    }
+
+    private static JOptionPane findOptionPane(Container root) {
+        for (Component comp : root.getComponents()) {
+            if (comp instanceof JOptionPane pane) {
+                return pane;
+            }
+            if (comp instanceof Container child) {
+                JOptionPane found = findOptionPane(child);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Frame_PlayerReport> openFramesOf(Controller_Report controller) throws Exception {
+        Field field = Controller_Report.class.getDeclaredField("openFrames");
+        field.setAccessible(true);
+        return (List<Frame_PlayerReport>) field.get(controller);
+    }
+
+    private static void disposeIfAlive(Frame_PlayerReport frame) {
+        if (frame != null && frame.isDisplayable()) {
+            frame.dispose();
         }
     }
 
