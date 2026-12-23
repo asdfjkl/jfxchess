@@ -30,6 +30,7 @@ import java.awt.Component;
 import java.awt.Container;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -348,11 +349,53 @@ public final class TestCbhSupport {
             assertTrue(!Files.exists(tempDir.resolve("cancelled_out.sn5")), "Cancelled .sn5 must be deleted");
             assertTrue(!Files.exists(tempDir.resolve("cancelled_out.sg5")), "Cancelled .sg5 must be deleted");
 
+            // 4. Classic .cbg read-length clamp must not truncate >2 GiB file sizes
+            verifyCbgLargeFileReadClamp();
+
             System.out.println("  syntheticCbhAndTwoCbhToScid5RoundTripTest PASSED.");
         } catch (IOException e) {
             throw new RuntimeException(e);
         } finally {
             deleteDirRecursive(tempDir);
+        }
+    }
+
+    // Verify classic .cbg block-read clamping avoids signed 32-bit truncation on >2 GiB files.
+    private static void verifyCbgLargeFileReadClamp() {
+        final long threeGibSize = 3_000_000_000L;
+        final long headerOffset = CbhChessDatabase.CBG_HEADER_SIZE;
+        final long twoGibBoundary = (1L << 31) + headerOffset;
+        final long fourGibBoundary = (1L << 32) + headerOffset;
+        final int blockLen = 4096;
+        final int tailBytes = 500;
+
+        try {
+            Method clamp = CbhToScid5Converter.class.getDeclaredMethod(
+                    "clampBlockReadLen", int.class, long.class, long.class);
+            clamp.setAccessible(true);
+
+            int clampedThreeGib = (int) clamp.invoke(null, blockLen, threeGibSize, headerOffset);
+            assertEquals(blockLen, clampedThreeGib,
+                    ">2 GiB classic .cbg read length must clamp to blockLen without int wrap");
+
+            int clampedTwoGib = (int) clamp.invoke(null, blockLen, twoGibBoundary, headerOffset);
+            assertEquals(blockLen, clampedTwoGib,
+                    "2 GiB boundary .cbg read length must not wrap to Integer.MIN_VALUE");
+
+            int clampedFourGib = (int) clamp.invoke(null, blockLen, fourGibBoundary, headerOffset);
+            assertEquals(blockLen, clampedFourGib,
+                    "4 GiB boundary .cbg read length must not wrap to zero");
+
+            int clampedTail = (int) clamp.invoke(
+                    null, blockLen, threeGibSize, threeGibSize - tailBytes);
+            assertEquals(tailBytes, clampedTail,
+                    "Near-EOF block on >2 GiB .cbg must clamp to remaining bytes");
+
+            int clampedAtEof = (int) clamp.invoke(null, blockLen, threeGibSize, threeGibSize);
+            assertEquals(0, clampedAtEof,
+                    "Offset at EOF must clamp to 0");
+        } catch (ReflectiveOperationException e) {
+            throw new RuntimeException("Failed to invoke CbhToScid5Converter.clampBlockReadLen", e);
         }
     }
 

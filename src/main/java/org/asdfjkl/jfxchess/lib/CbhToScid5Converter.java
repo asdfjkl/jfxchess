@@ -1252,7 +1252,7 @@ public final class CbhToScid5Converter {
                                 if ((h & 0x80000000) == 0) {
                                     int blockLen = h & 0x00FFFFFF;
                                     if (blockLen >= 4 && blockLen <= 16_777_216) {
-                                        int totalRead = Math.min(blockLen, (int) (cbgSize - off));
+                                        int totalRead = clampBlockReadLen(blockLen, cbgSize, off);
                                         byte[] full = new byte[totalRead];
                                         System.arraycopy(hdr4, 0, full, 0, 4);
                                         if (totalRead > 4) {
@@ -1500,6 +1500,14 @@ public final class CbhToScid5Converter {
             si5Out.flush();
         }
         return convertedCount;
+    }
+
+    // Clamp a block read length against remaining 64-bit file bytes without int truncation.
+    private static int clampBlockReadLen(int blockLen, long fileSize, long offset) {
+        if (blockLen <= 0 || offset < 0L || offset >= fileSize) {
+            return 0;
+        }
+        return (int) Math.min((long) blockLen, fileSize - offset);
     }
 
     private static void applyCbaToArena(byte[] data, Arena arena) {
