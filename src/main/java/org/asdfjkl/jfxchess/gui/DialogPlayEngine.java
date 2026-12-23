@@ -28,6 +28,7 @@ public class DialogPlayEngine extends JDialog {
 
     private JList<Engine> engineList;
     private JSlider eloSlider;
+    private JButton okButton;
 
     ArrayList<Engine> uciEngines;
 
@@ -175,19 +176,19 @@ public class DialogPlayEngine extends JDialog {
 
         JPanel buttonPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT));
 
-        JButton ok = new JButton("OK");
+        okButton = new JButton("OK");
         JButton cancel = new JButton("Cancel");
 
-        ok.addActionListener(e -> {
+        okButton.addActionListener(e -> {
             confirmed = true;
         });
 
         cancel.addActionListener(e -> dispose());
-        ok.addActionListener(e -> {
+        okButton.addActionListener(e -> {
             dispose();
         });
 
-        buttonPanel.add(ok);
+        buttonPanel.add(okButton);
         buttonPanel.add(cancel);
 
         add(buttonPanel, BorderLayout.SOUTH);
@@ -209,9 +210,16 @@ public class DialogPlayEngine extends JDialog {
 
     private void updateOpponent(int index) {
 
+        // Ctrl+click deselection yields -1: nothing to play against
+        if (index < 0 || index >= uciEngines.size()) {
+            okButton.setEnabled(false);
+            return;
+        }
+        okButton.setEnabled(true);
+
         selectedEngineIdx = index;
-        Engine selectedEngine = engineList.getSelectedValue();
-        if(!selectedEngine.supportsMultiPV()) {
+        Engine selectedEngine = uciEngines.get(index);
+        if(!selectedEngine.supportsUciLimitStrength()) {
             eloSlider.setEnabled(false);
         } else {
             eloSlider.setEnabled(true);
@@ -219,6 +227,9 @@ public class DialogPlayEngine extends JDialog {
             eloSlider.setMaximum(selectedEngine.getMaxUciElo());
             eloSlider.setValue(selectedEngine.getUciElo());
         }
+
+        // Slider listener fires only on change; sync Elo without dragging
+        elo = selectedEngine.getUciElo();
     }
 
     public boolean getPlayerColor() {
