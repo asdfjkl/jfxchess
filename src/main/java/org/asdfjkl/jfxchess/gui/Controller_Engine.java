@@ -35,20 +35,23 @@ import java.util.IdentityHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 public class Controller_Engine implements PropertyChangeListener {
 
     private static final String PROP_SESSION_ADDED = "sessionAdded";
     private static final String PROP_SESSION_REMOVED = "sessionRemoved";
     private static final String PROP_ENGINE_INFO_FROM_THREAD = "engineInfoFromThread";
+    private static final String PREFIX_INFO = "INFO";
+    private static final String PREFIX_BESTMOVE_PIPE = "BESTMOVE|";
     private static final String CMD_STOP = "stop";
     private static final String CMD_ISREADY = "isready";
     private static final String UCI_NO_MOVE = "(none)";
     private static final String UCI_NULL_MOVE = "0000";
     private static final int MIN_BESTMOVE_FIELDS = 2;
     private static final int FULL_BESTMOVE_FIELDS = 7;
+    private static final int MS_PER_SECOND = 1000;
 
     private final Model_JFXChess model;
     private final Set<EngineSession> registeredEngineSessions = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -101,15 +104,51 @@ public class Controller_Engine implements PropertyChangeListener {
         if (engineSession == null || registeredEngineSessions.contains(engineSession)) {
             return;
         }
-        PropertyChangeListener listener = evt -> {
-            if (PROP_ENGINE_INFO_FROM_THREAD.equals(evt.getPropertyName())) {
-                handleNewEngineInfo(session, (String) evt.getNewValue());
-            }
-        };
+        PropertyChangeListener listener = createEngineListener(session, engineSession);
         registeredEngineSessions.add(engineSession);
         trackedSessionEngines.put(session, engineSession);
         engineSessionListeners.put(engineSession, listener);
         engineSession.addPropertyChangeListener(listener);
+    }
+
+    // Marshal off-EDT engine events onto the Swing EDT; coalesce INFO, never drop BESTMOVE.
+    private PropertyChangeListener createEngineListener(GameSession session, EngineSession engineSession) {
+        AtomicReference<String> pendingInfo = new AtomicReference<>();
+        AtomicBoolean infoScheduled = new AtomicBoolean(false);
+        Runnable drainInfo = () -> {
+            infoScheduled.set(false);
+            String latest = pendingInfo.getAndSet(null);
+            if (latest == null || engineSession.isShutdownRequested()) {
+                return;
+            }
+            handleNewEngineInfo(session, latest);
+        };
+
+        return evt -> {
+            if (!PROP_ENGINE_INFO_FROM_THREAD.equals(evt.getPropertyName())) {
+                return;
+            }
+            Object newValue = evt.getNewValue();
+            if (!(newValue instanceof String payload)) {
+                return;
+            }
+            if (SwingUtilities.isEventDispatchThread()) {
+                handleNewEngineInfo(session, payload);
+                return;
+            }
+            if (payload.startsWith(PREFIX_INFO)) {
+                pendingInfo.set(payload);
+                if (infoScheduled.compareAndSet(false, true)) {
+                    SwingUtilities.invokeLater(drainInfo);
+                }
+                return;
+            }
+            SwingUtilities.invokeLater(() -> {
+                if (!engineSession.isShutdownRequested()) {
+                    handleNewEngineInfo(session, payload);
+                }
+            });
+        };
     }
 
     private void detachSessionEngineListener(GameSession session) {
@@ -190,6 +229,7 @@ public class Controller_Engine implements PropertyChangeListener {
         if (session == null) {
             return;
         }
+        session.cancelPendingBookMove();
         // Avoid spawning an EngineSession just to stop an already idle tab.
         if (!trackedSessionEngines.containsKey(session)
                 && session.getMode() == Model_JFXChess.MODE_ENTER_MOVES) {
@@ -376,6 +416,9 @@ public class Controller_Engine implements PropertyChangeListener {
     }
 
     public void sendNewPosition(GameSession session, String s) {
+        if (session != null) {
+            session.cancelPendingBookMove();
+        }
         sendCommand(session, CMD_STOP);
         sendCommand(session, CMD_ISREADY);
         sendCommand(session, s);
@@ -802,6 +845,7 @@ public class Controller_Engine implements PropertyChangeListener {
         if (session == null) {
             return;
         }
+        session.cancelPendingBookMove();
         // first check if we can apply a bookmove
         long zobrist = session.getGame().getCurrentNode().getBoard().getZobrist();
         boolean maxDepthReached = false;
@@ -838,17 +882,15 @@ public class Controller_Engine implements PropertyChangeListener {
 
         String bookMove = model.extBook.getRandomMove(zobrist);
         if ((bookMove != null) && (!maxDepthReached)) {
-            // don't execute the book move immediately; we want to
-            // create the illusion of the computer thinking about his move
-            CompletableFuture.delayedExecutor(
-                    ((long) session.getComputerThinkTimeSecs() * 1000),
-                    TimeUnit.MILLISECONDS
-            ).execute(() -> handleBestMove(session, "BESTMOVE|" + bookMove + "|" + zobrist));
-
+            // Delay book move on the Swing EDT so board/UI mutations stay thread-safe.
+            long rawDelayMs = (long) session.getComputerThinkTimeSecs() * MS_PER_SECOND;
+            int delayMs = (int) Math.max(0L, Math.min(rawDelayMs, Integer.MAX_VALUE));
+            String bestmove = PREFIX_BESTMOVE_PIPE + bookMove + "|" + zobrist;
+            session.scheduleBookMove(delayMs, () -> handleBestMove(session, bestmove));
         } else {
             String fen = session.getGame().getUciPositionString();
             sendNewPosition(session, fen);
-            uciGoMoveTime(session, session.getComputerThinkTimeSecs() * 1000);
+            uciGoMoveTime(session, session.getComputerThinkTimeSecs() * MS_PER_SECOND);
         }
         if (session.getMode() == Model_JFXChess.MODE_PLAY_WHITE && session.getGame().getCurrentNode().getBoard().turn == CONSTANTS.BLACK) {
             session.setBlockGui(true);
@@ -1224,6 +1266,7 @@ public class Controller_Engine implements PropertyChangeListener {
         if (session == null) {
             return;
         }
+        session.cancelPendingBookMove();
         int mode = session.getMode();
         Board board = session.getGame().getCurrentNode().getBoard();
         boolean turn = board.turn;

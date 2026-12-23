@@ -25,6 +25,7 @@ import org.asdfjkl.jfxchess.lib.Move;
 import org.asdfjkl.jfxchess.lib.Arrow;
 import org.asdfjkl.jfxchess.lib.ColoredField;
 
+import javax.swing.Timer;
 import java.beans.PropertyChangeListener;
 import java.beans.PropertyChangeSupport;
 import java.util.HashMap;
@@ -42,6 +43,7 @@ public class GameSession {
 
     private Game game;
     private EngineSession engineSession;
+    private Timer pendingBookTimer;
     private boolean dirty;
     private boolean stale;
     private PgnSourceReference pgnSourceReference;
@@ -85,6 +87,7 @@ public class GameSession {
     }
 
     public void setGame(Game game) {
+        cancelPendingBookMove();
         Game oldGame = this.game;
         this.game = Objects.requireNonNull(game, "game");
         boolean wasDirty = dirty;
@@ -102,6 +105,7 @@ public class GameSession {
     }
 
     public boolean applyMove(Move move) {
+        cancelPendingBookMove();
         boolean treeChanged = game.applyMove(move);
         if (treeChanged) {
             markDirty();
@@ -112,27 +116,32 @@ public class GameSession {
     }
 
     public void goToChild(int index) {
+        cancelPendingBookMove();
         game.goToChild(index);
         propertyChangeSupport.firePropertyChange("currentGameNodeChanged", null, null);
     }
 
     public void goToParent() {
+        cancelPendingBookMove();
         game.goToParent();
         propertyChangeSupport.firePropertyChange("currentGameNodeChanged", null, null);
     }
 
     public void goToNode(int nodeId) {
+        cancelPendingBookMove();
         GameNode node = game.findNodeById(nodeId);
         game.setCurrent(node);
         propertyChangeSupport.firePropertyChange("currentGameNodeChanged", null, null);
     }
 
     public void seekToEnd() {
+        cancelPendingBookMove();
         game.goToLeaf();
         propertyChangeSupport.firePropertyChange("currentGameNodeChanged", null, null);
     }
 
     public void seekToBeginning() {
+        cancelPendingBookMove();
         game.goToRoot();
         propertyChangeSupport.firePropertyChange("currentGameNodeChanged", null, null);
     }
@@ -206,7 +215,37 @@ public class GameSession {
         propertyChangeSupport.removePropertyChangeListener(listener);
     }
 
+    // Replace any pending delayed book move with a single-shot Swing Timer on the EDT.
+    synchronized void scheduleBookMove(int delayMs, Runnable action) {
+        Objects.requireNonNull(action, "action");
+        cancelPendingBookMove();
+        int safeDelay = Math.max(0, delayMs);
+        Timer[] holder = new Timer[1];
+        Timer timer = new Timer(safeDelay, evt -> {
+            synchronized (GameSession.this) {
+                if (pendingBookTimer != holder[0]) {
+                    return;
+                }
+                pendingBookTimer = null;
+            }
+            action.run();
+        });
+        timer.setRepeats(false);
+        holder[0] = timer;
+        pendingBookTimer = timer;
+        timer.start();
+    }
+
+    // Stop and clear any delayed book move timer pending for this session.
+    synchronized void cancelPendingBookMove() {
+        if (pendingBookTimer != null) {
+            pendingBookTimer.stop();
+            pendingBookTimer = null;
+        }
+    }
+
     public void close() {
+        cancelPendingBookMove();
         EngineSession toStop;
         synchronized (this) {
             toStop = engineSession;
@@ -221,6 +260,7 @@ public class GameSession {
     }
 
     public void setMode(int mode) {
+        cancelPendingBookMove();
         int oldMode = this.mode;
         this.mode = mode;
         propertyChangeSupport.firePropertyChange("modeChanged", oldMode, mode);
