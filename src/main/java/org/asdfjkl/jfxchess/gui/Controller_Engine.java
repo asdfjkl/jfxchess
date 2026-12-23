@@ -62,6 +62,34 @@ public class Controller_Engine implements PropertyChangeListener {
     private static final String MATE_WHITE_PREFIX = "#";
     private static final String MATE_BLACK_PREFIX = "#-";
     private static final String EVAL_DECIMAL_PATTERN = "0.00";
+    private static final int ENGINE_START_POLL_MS = 10;
+    private static final int ENGINE_START_TIMEOUT_MS = 1500;
+    private static final String HEADER_RESULT = "Result";
+    private static final String RESULT_WHITE_WINS = "1-0";
+    private static final String RESULT_BLACK_WINS = "0-1";
+    private static final String RESULT_DRAW = "1/2-1/2";
+    private static final String MSG_CHECKMATE = "Checkmate";
+    private static final String MSG_STALEMATE = "Stalemate";
+    private static final String MSG_DRAW_THREEFOLD = "Draw (Threefold Repetition)";
+    private static final String MSG_DRAW_INSUFFICIENT = "Draw (Insufficient material for checkmate)";
+    private static final String MSG_ENGINE_START_FAILED =
+            "Could not start engine. Please check the engine binary path.";
+    private static final String TITLE_ENGINE_ERROR = "Engine Error";
+
+    enum StartResult {
+        STARTED,
+        MISSING_BINARY
+    }
+
+    private enum HumanSide {
+        WHITE,
+        BLACK
+    }
+
+    private enum GuiLock {
+        LOCK,
+        UNLOCK
+    }
 
     private enum MateWinner {
         WHITE,
@@ -258,9 +286,9 @@ public class Controller_Engine implements PropertyChangeListener {
         stopEngine(model.getGameSession());
     }
 
-    public void restartEngine(GameSession session, Engine activeEngine) {
+    public StartResult restartEngine(GameSession session, Engine activeEngine) {
         if (session == null || activeEngine == null) {
-            return;
+            return StartResult.MISSING_BINARY;
         }
         session.setActiveEngine(activeEngine);
         ensureSessionEngineListener(session);
@@ -269,23 +297,28 @@ public class Controller_Engine implements PropertyChangeListener {
         // Fail fast if engine binary path is blank or missing on disk (avoids 1.5s UI stall).
         String enginePath = activeEngine.getPath();
         if (enginePath == null || enginePath.isBlank()) {
-            return;
+            return StartResult.MISSING_BINARY;
         }
         File engineFile = new File(enginePath);
         if (engineFile.isAbsolute() && !engineFile.isFile()) {
-            return;
+            return StartResult.MISSING_BINARY;
         }
 
         sendCommand(session, "start " + enginePath);
         int countMs = 0;
         do {
             try {
-                Thread.sleep(10);
-                countMs += 10;
+                Thread.sleep(ENGINE_START_POLL_MS);
+                countMs += ENGINE_START_POLL_MS;
             } catch (InterruptedException e) {
-                e.printStackTrace();
+                Thread.currentThread().interrupt();
+                break;
             }
-        } while (!session.getEngineSession().isEngineRunning() && countMs < 1500);
+        } while (!session.getEngineSession().isEngineRunning() && countMs < ENGINE_START_TIMEOUT_MS);
+
+        if (!session.getEngineSession().isEngineRunning()) {
+            return StartResult.MISSING_BINARY;
+        }
 
         sendCommand(session, "uci");
         for (EngineOption enOpt : activeEngine.options) {
@@ -296,10 +329,11 @@ public class Controller_Engine implements PropertyChangeListener {
         sendCommand(session, "isready");
         sendCommand(session, "ucinewgame");
         sendCommand(session, "isready");
+        return StartResult.STARTED;
     }
 
-    public void restartEngine(Engine activeEngine) {
-        restartEngine(model.getGameSession(), activeEngine);
+    public StartResult restartEngine(Engine activeEngine) {
+        return restartEngine(model.getGameSession(), activeEngine);
     }
 
     public void setMultiPV(GameSession session, int n) {
@@ -467,11 +501,15 @@ public class Controller_Engine implements PropertyChangeListener {
         if (session == null) {
             return;
         }
+        session.setPreviousPlayMode(Model_JFXChess.MODE_ENTER_MOVES);
         stopEngine(session);
         Engine analysisEngine;
         if (session.getActiveEngine() != null && !session.getActiveEngine().isInternal() && !session.getActiveEngine().getName().equals(CONSTANTS.INTERNAL_ENGINE_NAME) && !(session.getActiveEngine() instanceof BotEngine)) {
             analysisEngine = session.getActiveEngine().makeCopy();
         } else {
+            if (model.selectedAnalysisEngine == null) {
+                return;
+            }
             analysisEngine = model.selectedAnalysisEngine.makeCopy();
         }
         if (analysisEngine.supportsUciLimitStrength()) {
@@ -481,13 +519,19 @@ public class Controller_Engine implements PropertyChangeListener {
         if (session == model.getGameSession()) {
             model.activeEngine = analysisEngine;
         }
-        restartEngine(session, analysisEngine);
+        StartResult startResult = restartEngine(session, analysisEngine);
+        if (startResult == StartResult.MISSING_BINARY && model.mainFrameRef != null) {
+            handleMissingEngine(session);
+            return;
+        }
         setMultiPV(session, model.getMultiPv());
         session.setBlockGui(false);
         session.setMode(Model_JFXChess.MODE_ANALYSIS);
-        String fen = session.getGame().getUciPositionString();
-        sendNewPosition(session, fen);
-        uciGoInfinite(session);
+        if (startResult == StartResult.STARTED) {
+            String fen = session.getGame().getUciPositionString();
+            sendNewPosition(session, fen);
+            uciGoInfinite(session);
+        }
     }
 
     public ActionListener startAnalysisMode() {
@@ -736,25 +780,7 @@ public class Controller_Engine implements PropertyChangeListener {
     }
 
     public void activatePlayWhiteMode(GameSession session, Engine engine) {
-        if (session == null || engine == null) {
-            return;
-        }
-        Engine activeEngine = engine.makeCopy();
-        if (!(activeEngine instanceof BotEngine)) {
-            if (activeEngine.supportsUciLimitStrength()) {
-                activeEngine.setUciLimitStrength(true);
-            }
-        }
-        session.setActiveEngine(activeEngine);
-        if (session == model.getGameSession()) {
-            model.activeEngine = activeEngine;
-        }
-        restartEngine(session, activeEngine);
-
-        session.setFlipBoard(false);
-        session.setHumanPlayerColor(CONSTANTS.WHITE);
-        session.setMode(Model_JFXChess.MODE_PLAY_WHITE);
-        model.setDbSidebarState(SidebarState.COLLAPSED);
+        activatePlayMode(session, engine, HumanSide.WHITE);
     }
 
     public void activatePlayBlackMode() {
@@ -762,9 +788,24 @@ public class Controller_Engine implements PropertyChangeListener {
     }
 
     public void activatePlayBlackMode(GameSession session, Engine engine) {
+        activatePlayMode(session, engine, HumanSide.BLACK);
+    }
+
+    // Enter Play White or Play Black mode; query engine only on its turn when binary started.
+    private void activatePlayMode(GameSession session, Engine engine, HumanSide humanSide) {
         if (session == null || engine == null) {
             return;
         }
+        String gameOverMsg = getGameOverMessage(session);
+        if (gameOverMsg != null) {
+            activateEnterMovesMode(session);
+            setSessionBlockGui(session, GuiLock.UNLOCK);
+            if (model.mainFrameRef != null) {
+                JOptionPane.showMessageDialog(model.mainFrameRef, gameOverMsg);
+            }
+            return;
+        }
+
         Engine activeEngine = engine.makeCopy();
         if (!(activeEngine instanceof BotEngine)) {
             if (activeEngine.supportsUciLimitStrength()) {
@@ -775,13 +816,30 @@ public class Controller_Engine implements PropertyChangeListener {
         if (session == model.getGameSession()) {
             model.activeEngine = activeEngine;
         }
-        restartEngine(session, activeEngine);
-        session.setFlipBoard(true);
-        session.setHumanPlayerColor(CONSTANTS.BLACK);
-        session.setMode(Model_JFXChess.MODE_PLAY_BLACK);
-        session.setBlockGui(true);
+
+        StartResult startResult = restartEngine(session, activeEngine);
+        if (startResult == StartResult.MISSING_BINARY && model.mainFrameRef != null) {
+            handleMissingEngine(session);
+            return;
+        }
+
+        boolean humanIsBlack = (humanSide == HumanSide.BLACK);
+        boolean humanColor = humanIsBlack ? CONSTANTS.BLACK : CONSTANTS.WHITE;
+        int playMode = humanIsBlack ? Model_JFXChess.MODE_PLAY_BLACK : Model_JFXChess.MODE_PLAY_WHITE;
+
+        session.setFlipBoard(humanIsBlack);
+        session.setHumanPlayerColor(humanColor);
+        session.setMode(playMode);
         model.setDbSidebarState(SidebarState.COLLAPSED);
-        handleNewBoardPositionModePlay(session);
+
+        Board currentBoard = session.getCurrentBoard();
+        boolean engineTurn = currentBoard != null && currentBoard.turn != humanColor;
+        if (startResult == StartResult.STARTED && engineTurn) {
+            setSessionBlockGui(session, GuiLock.LOCK);
+            handleNewBoardPositionModePlay(session);
+        } else {
+            setSessionBlockGui(session, GuiLock.UNLOCK);
+        }
     }
 
     public void activatePlayoutPositionMode() {
@@ -789,9 +847,19 @@ public class Controller_Engine implements PropertyChangeListener {
     }
 
     public void activatePlayoutPositionMode(GameSession session) {
-        if (session == null) {
+        if (session == null || model.selectedAnalysisEngine == null) {
             return;
         }
+        String gameOverMsg = getGameOverMessage(session);
+        if (gameOverMsg != null) {
+            activateEnterMovesMode(session);
+            setSessionBlockGui(session, GuiLock.UNLOCK);
+            if (model.mainFrameRef != null) {
+                JOptionPane.showMessageDialog(model.mainFrameRef, gameOverMsg);
+            }
+            return;
+        }
+
         Engine activeEngine = model.selectedAnalysisEngine.makeCopy();
         if (activeEngine.supportsUciLimitStrength()) {
             activeEngine.setUciLimitStrength(false);
@@ -800,11 +868,43 @@ public class Controller_Engine implements PropertyChangeListener {
         if (session == model.getGameSession()) {
             model.activeEngine = activeEngine;
         }
-        restartEngine(session, activeEngine);
+
+        StartResult startResult = restartEngine(session, activeEngine);
+        if (startResult == StartResult.MISSING_BINARY && model.mainFrameRef != null) {
+            handleMissingEngine(session);
+            return;
+        }
+
         session.setFlipBoard(false);
         session.setMode(Model_JFXChess.MODE_PLAYOUT_POSITION);
         model.setDbSidebarState(SidebarState.COLLAPSED);
-        handleNewBoardPositionModePlayout(session);
+
+        if (startResult == StartResult.STARTED) {
+            setSessionBlockGui(session, GuiLock.LOCK);
+            handleNewBoardPositionModePlayout(session);
+        } else {
+            setSessionBlockGui(session, GuiLock.UNLOCK);
+        }
+    }
+
+    // Revert to enter-moves mode and show an error dialog when an engine binary cannot start.
+    private void handleMissingEngine(GameSession session) {
+        activateEnterMovesMode(session);
+        setSessionBlockGui(session, GuiLock.UNLOCK);
+        if (model.mainFrameRef != null) {
+            JOptionPane.showMessageDialog(model.mainFrameRef, MSG_ENGINE_START_FAILED,
+                    TITLE_ENGINE_ERROR, JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    // Lock or unlock the target session's GUI, notifying model listeners when it is active.
+    private void setSessionBlockGui(GameSession session, GuiLock lock) {
+        boolean blocked = (lock == GuiLock.LOCK);
+        if (session == model.getGameSession()) {
+            model.setBlockGUI(blocked);
+        } else {
+            session.setBlockGui(blocked);
+        }
     }
 
     public void activateGameAnalysisMode() {
@@ -1310,6 +1410,48 @@ public class Controller_Engine implements PropertyChangeListener {
         handleNewBoardPosition(model.getGameSession());
     }
 
+    // Return a game-over description if the current position is checkmate, stalemate, or draw.
+    private String getGameOverMessage(GameSession session) {
+        if (session == null) {
+            return null;
+        }
+        Board board = session.getCurrentBoard();
+        if (board == null) {
+            return null;
+        }
+        if (board.isCheckmate()) {
+            return MSG_CHECKMATE;
+        }
+        if (board.isStalemate()) {
+            return MSG_STALEMATE;
+        }
+        if (session.getGame().isThreefoldRepetition()) {
+            return MSG_DRAW_THREEFOLD;
+        }
+        if (session.getGame().isInsufficientMaterial()) {
+            return MSG_DRAW_INSUFFICIENT;
+        }
+        return null;
+    }
+
+    // Record numeric result and PGN [Result] header when a play or playout game terminates.
+    private void applyGameOverResult(GameSession session, Board board) {
+        Game game = session.getGame();
+        if (board.isCheckmate()) {
+            // White to move with no legal moves means Black delivered checkmate.
+            if (board.turn == CONSTANTS.WHITE) {
+                game.setResult(CONSTANTS.RES_BLACK_WINS);
+                game.setHeader(HEADER_RESULT, RESULT_BLACK_WINS);
+            } else {
+                game.setResult(CONSTANTS.RES_WHITE_WINS);
+                game.setHeader(HEADER_RESULT, RESULT_WHITE_WINS);
+            }
+            return;
+        }
+        game.setResult(CONSTANTS.RES_DRAW);
+        game.setHeader(HEADER_RESULT, RESULT_DRAW);
+    }
+
     public void handleNewBoardPosition(GameSession session) {
         if (session == null) {
             return;
@@ -1319,76 +1461,35 @@ public class Controller_Engine implements PropertyChangeListener {
         Board board = session.getGame().getCurrentNode().getBoard();
         boolean turn = board.turn;
 
-        boolean isCheckmate = board.isCheckmate();
-        boolean isStalemate = board.isStalemate();
-        boolean isThreefoldRepetition = session.getGame().isThreefoldRepetition();
-        boolean isInsufficientMaterial = session.getGame().isInsufficientMaterial();
-
-        boolean abort = false;
-
-        // first we check if the game is finished due to checkmate, stalemate, three-fold repetition
-        // or insufficient material
-        // if that is the case
-        //      we check if we play against the computer or are in MODE_PLAYOUT_POSITION
-        //         if so, we are going to abort the game and switch to MODE_ENTER_MOVES
-        //      then we check if we play against the computer
-        //         if so, we are going to inform the user
-
-        if ((isCheckmate || isStalemate || isThreefoldRepetition || isInsufficientMaterial)) {
-            if (mode == Model_JFXChess.MODE_PLAY_WHITE || mode == Model_JFXChess.MODE_PLAY_BLACK || mode == Model_JFXChess.MODE_PLAYOUT_POSITION) {
-                abort = true;
-                // always display a result message, also if engines are playing against each other
-                String message = "";
-                if (isCheckmate) {
-                    message = "Checkmate";
-                }
-                if (isStalemate) {
-                    message = "Stalemate";
-                }
-                if (isThreefoldRepetition) {
-                    message = "Draw (Threefold Repetition)";
-                }
-                if (isInsufficientMaterial) {
-                    message = "Draw (Insufficient material for checkmate)";
-                }
-                if (model.mainFrameRef != null) {
-                    JOptionPane.showMessageDialog(model.mainFrameRef, message);
-                }
-            }
-        }
-        if (abort) {
+        String gameOverMsg = getGameOverMessage(session);
+        boolean isPlayOrPlayout = (mode == Model_JFXChess.MODE_PLAY_WHITE
+                || mode == Model_JFXChess.MODE_PLAY_BLACK
+                || mode == Model_JFXChess.MODE_PLAYOUT_POSITION);
+        if (gameOverMsg != null && isPlayOrPlayout) {
             activateEnterMovesMode(session);
-            if (isCheckmate) {
-                // white to move, but cannot: black checkmated
-                if (board.turn == CONSTANTS.WHITE) {
-                    session.getGame().setResult(CONSTANTS.RES_BLACK_WINS);
-                } else {
-                    session.getGame().setResult(CONSTANTS.RES_WHITE_WINS);
-                }
+            applyGameOverResult(session, board);
+            session.markDirty();
+            if (session == model.getGameSession()) {
+                model.markTreeChange();
             }
-            if (isStalemate) {
-                session.getGame().setResult(CONSTANTS.RES_DRAW);
+            if (model.mainFrameRef != null) {
+                JOptionPane.showMessageDialog(model.mainFrameRef, gameOverMsg);
             }
-            if (isThreefoldRepetition) {
-                session.getGame().setResult(CONSTANTS.RES_DRAW);
-            }
-            if (isInsufficientMaterial) {
-                session.getGame().setResult(CONSTANTS.RES_DRAW);
-            }
-        } else {
-            if (mode == Model_JFXChess.MODE_ANALYSIS) {
-                handleNewBoardPositionModeAnalysis(session);
-            }
-            if (mode == Model_JFXChess.MODE_GAME_ANALYSIS) {
-                handleNewBoardPositionModeGameAnalysis(session);
-            }
-            if (mode == Model_JFXChess.MODE_PLAYOUT_POSITION) {
-                handleNewBoardPositionModePlayout(session);
-            }
-            if ((mode == Model_JFXChess.MODE_PLAY_WHITE || mode == Model_JFXChess.MODE_PLAY_BLACK)
-                    && turn != session.getHumanPlayerColor()) {
-                handleNewBoardPositionModePlay(session);
-            }
+            return;
+        }
+
+        if (mode == Model_JFXChess.MODE_ANALYSIS) {
+            handleNewBoardPositionModeAnalysis(session);
+        }
+        if (mode == Model_JFXChess.MODE_GAME_ANALYSIS) {
+            handleNewBoardPositionModeGameAnalysis(session);
+        }
+        if (mode == Model_JFXChess.MODE_PLAYOUT_POSITION) {
+            handleNewBoardPositionModePlayout(session);
+        }
+        if ((mode == Model_JFXChess.MODE_PLAY_WHITE || mode == Model_JFXChess.MODE_PLAY_BLACK)
+                && turn != session.getHumanPlayerColor()) {
+            handleNewBoardPositionModePlay(session);
         }
     }
 

@@ -115,12 +115,21 @@ public final class TestGuiAndEngineRegressions {
     private static final String PROP_ENGINE_INFO_FROM_THREAD = "engineInfoFromThread";
     private static final String FOOLS_MATE_FEN =
             "rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3";
+    private static final String BLACK_MATED_FEN =
+            "rnbqkbnr/ppppp2p/5p2/6pQ/4P3/2N5/PPPP1PPP/R1B1KBNR b KQkq - 1 3";
+    private static final String BLACK_TO_MOVE_FEN =
+            "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1";
+    private static final String HEADER_RESULT = "Result";
+    private static final String RESULT_WHITE_WINS = "1-0";
+    private static final String RESULT_BLACK_WINS = "0-1";
+    private static final String RESULT_DRAW = "1/2-1/2";
 
     private enum DummyMode {
         NO_UCIOK_QUIT("no-uciok-quit"),
         NO_UCIOK_HANG("no-uciok-hang"),
         STDERR_FLOOD("stderr-flood"),
-        MOCK_UCI_BARRIER("mock-uci-barrier");
+        MOCK_UCI_BARRIER("mock-uci-barrier"),
+        MOCK_PLAY_LOG("mock-play-log");
 
         final String arg;
 
@@ -141,6 +150,11 @@ public final class TestGuiAndEngineRegressions {
         if (args.length >= 3 && ARG_DUMMY_ENGINE.equals(args[0])
                 && DummyMode.MOCK_UCI_BARRIER.arg.equals(args[1])) {
             runMockUciBarrier(args[2]);
+            return;
+        }
+        if (args.length >= 3 && ARG_DUMMY_ENGINE.equals(args[0])
+                && DummyMode.MOCK_PLAY_LOG.arg.equals(args[1])) {
+            runMockPlayLog(args[2]);
             return;
         }
         if (args.length >= 2 && ARG_DUMMY_ENGINE.equals(args[0])) {
@@ -514,8 +528,10 @@ public final class TestGuiAndEngineRegressions {
         missingEng.setPath(Path.of("nonexistent_dir", "missing_engine.exe").toAbsolutePath().toString());
 
         long startMs = System.currentTimeMillis();
-        ctrl.restartEngine(fastSession, missingEng);
+        Controller_Engine.StartResult missingRes = ctrl.restartEngine(fastSession, missingEng);
         long elapsedMs = System.currentTimeMillis() - startMs;
+        assertEquals(Controller_Engine.StartResult.MISSING_BINARY, missingRes,
+                "restartEngine on missing binary must return MISSING_BINARY");
         assertTrue(elapsedMs < MAX_MISSING_ENGINE_MS,
                 "restartEngine on missing binary took " + elapsedMs + " ms (expected < " + MAX_MISSING_ENGINE_MS + ")");
 
@@ -557,18 +573,26 @@ public final class TestGuiAndEngineRegressions {
         assertEquals(2, ply3Node.getVariations().size(), "Missed mate must insert PV sideline");
         assertEquals("#-3", ply3Node.getVariation(1).getComment(), "Black missed mate comment #-3");
 
-        // 3. Game-over auto-termination & result assignment in PLAY modes (mainFrameRef == null -> no dialog)
+        // 3. Game-over auto-termination & result assignment in PLAY/PLAYOUT modes (mainFrameRef == null -> no dialog)
         assertGameOverResult(model, ws, ctrl,
-                new Board("rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3"),
-                Model_JFXChess.MODE_PLAY_WHITE, CONSTANTS.RES_BLACK_WINS, "White checkmated -> 0-1");
+                new Board(FOOLS_MATE_FEN),
+                Model_JFXChess.MODE_PLAY_WHITE, CONSTANTS.RES_BLACK_WINS, RESULT_BLACK_WINS,
+                "White checkmated -> 0-1");
+
+        assertGameOverResult(model, ws, ctrl,
+                new Board(BLACK_MATED_FEN),
+                Model_JFXChess.MODE_PLAYOUT_POSITION, CONSTANTS.RES_WHITE_WINS, RESULT_WHITE_WINS,
+                "Black checkmated in playout -> 1-0");
 
         assertGameOverResult(model, ws, ctrl,
                 new Board("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1"),
-                Model_JFXChess.MODE_PLAY_WHITE, CONSTANTS.RES_DRAW, "Stalemate -> draw");
+                Model_JFXChess.MODE_PLAY_WHITE, CONSTANTS.RES_DRAW, RESULT_DRAW,
+                "Stalemate -> draw");
 
         assertGameOverResult(model, ws, ctrl,
                 new Board("4k3/8/8/8/8/8/4N3/4K3 w - - 0 1"),
-                Model_JFXChess.MODE_PLAY_BLACK, CONSTANTS.RES_DRAW, "Insufficient material -> draw");
+                Model_JFXChess.MODE_PLAY_BLACK, CONSTANTS.RES_DRAW, RESULT_DRAW,
+                "Insufficient material -> draw");
 
         // Threefold repetition auto-termination
         Game repSeed = new Game();
@@ -581,10 +605,25 @@ public final class TestGuiAndEngineRegressions {
         Game repGame = repSess.getGame();
         repGame.goToLeaf();
         model.setGameSession(repSess);
+        repSess.markClean();
         repSess.setMode(Model_JFXChess.MODE_PLAY_WHITE);
-        ctrl.handleNewBoardPosition(repSess);
+        AtomicInteger repTreeEvents = new AtomicInteger(0);
+        PropertyChangeListener repTreeListener = evt -> {
+            if ("treeChanged".equals(evt.getPropertyName())) {
+                repTreeEvents.incrementAndGet();
+            }
+        };
+        model.addListener(repTreeListener);
+        try {
+            ctrl.handleNewBoardPosition(repSess);
+        } finally {
+            model.removeListener(repTreeListener);
+        }
         assertEquals(Model_JFXChess.MODE_ENTER_MOVES, repSess.getMode(), "3-fold switches to ENTER_MOVES");
         assertEquals(CONSTANTS.RES_DRAW, repGame.getResult(), "3-fold sets RES_DRAW");
+        assertEquals(RESULT_DRAW, repGame.getHeader(HEADER_RESULT), "3-fold sets [Result] header");
+        assertTrue(repSess.isDirty(), "3-fold game-over must mark session dirty");
+        assertTrue(repTreeEvents.get() >= 1, "3-fold game-over must fire treeChanged");
 
         // 4. Regression T55 (c): bestmove (none), 0000, blank, short, and malformed payloads must not throw
         verifyBestmoveNoneGuards(model, ws, ctrl);
@@ -596,6 +635,10 @@ public final class TestGuiAndEngineRegressions {
         verifyGameAnalysisZeroOnePly(model, ws, ctrl);
         verifyGameAnalysisMateSigns(model, ws, ctrl);
         verifyGameAnalysisTabSwitch(model, ws, ctrl);
+
+        // 7. Regression T58: Play/Playout side-to-move, StartResult, missing binary, close/setGame reset
+        verifyPlayPlayoutAndReset(model, ws, ctrl);
+        verifySessionResetFlags(model, ws, ctrl);
 
         for (GameSession s : new ArrayList<>(ws.getSessions())) {
             s.close();
@@ -903,6 +946,275 @@ public final class TestGuiAndEngineRegressions {
         assertEquals(0, tab2.getCurrentBestEval(), "Tab 2 analysis eval state must remain untouched");
         assertTrue(!tab2.isCurrentMate() && !tab2.isChildMate(),
                 "Tab 2 mate state must remain untouched");
+    }
+
+    // Verify T58: Play White/Black side-to-move, Playout blockGui, missing binary, and already game-over guards.
+    private static void verifyPlayPlayoutAndReset(Model_JFXChess model, Workspace ws, Controller_Engine ctrl) {
+        Path tempDir = null;
+        Engine origSelectedAnalysis = model.selectedAnalysisEngine;
+        List<GameSession> liveSessions = new ArrayList<>();
+        try {
+            tempDir = Files.createTempDirectory("jfxchess_play_t58_");
+
+            // (a) Play White on Black-to-move FEN with live engine -> locks GUI and queries engine.
+            Path logWOnB = tempDir.resolve("play_w_on_b.log");
+            Engine engWOnB = createLiveMockEngine("PlayWOnB", createPlayLogScript(tempDir, "w_on_b", logWOnB));
+            Game gWOnB = new Game();
+            gWOnB.getRootNode().setBoard(new Board(BLACK_TO_MOVE_FEN));
+            GameSession sWOnB = ws.createSession(gWOnB);
+            liveSessions.add(sWOnB);
+            model.setGameSession(sWOnB);
+
+            Controller_Engine.StartResult liveRes = ctrl.restartEngine(sWOnB, engWOnB);
+            assertEquals(Controller_Engine.StartResult.STARTED, liveRes,
+                    "restartEngine on live engine binary must return STARTED");
+            ctrl.stopEngine(sWOnB);
+
+            Path logWOnB2 = tempDir.resolve("play_w_on_b2.log");
+            Engine engWOnB2 = createLiveMockEngine("PlayWOnB2", createPlayLogScript(tempDir, "w_on_b2", logWOnB2));
+            ctrl.activatePlayWhiteMode(sWOnB, engWOnB2);
+            assertEquals(Model_JFXChess.MODE_PLAY_WHITE, sWOnB.getMode(),
+                    "Play White on Black-to-move must enter MODE_PLAY_WHITE");
+            assertTrue(sWOnB.isBlockGui(),
+                    "Play White on Black-to-move with started engine must lock GUI");
+            assertTrue(waitUntil(() -> hasLogPrefix(logWOnB2, "go movetime "), CHILD_BOOT_TIMEOUT_MS),
+                    "Play White on Black-to-move must query engine with go movetime");
+            ctrl.stopEngine(sWOnB);
+
+            // (b) Play White on White-to-move FEN with live engine -> GUI unlocked, engine NOT queried.
+            Path logWOnW = tempDir.resolve("play_w_on_w.log");
+            Engine engWOnW = createLiveMockEngine("PlayWOnW", createPlayLogScript(tempDir, "w_on_w", logWOnW));
+            Game gWOnW = new Game();
+            gWOnW.getRootNode().setBoard(new Board(true));
+            GameSession sWOnW = ws.createSession(gWOnW);
+            liveSessions.add(sWOnW);
+            model.setGameSession(sWOnW);
+
+            ctrl.activatePlayWhiteMode(sWOnW, engWOnW);
+            assertEquals(Model_JFXChess.MODE_PLAY_WHITE, sWOnW.getMode(),
+                    "Play White on White-to-move must enter MODE_PLAY_WHITE");
+            assertTrue(!sWOnW.isBlockGui(),
+                    "Play White on White-to-move must keep GUI unlocked");
+            assertTrue(waitUntil(() -> countLogExact(logWOnW, "isready") >= 2, CHILD_BOOT_TIMEOUT_MS),
+                    "Play White init handshake did not complete");
+            assertTrue(!hasLogPrefix(logWOnW, "go movetime "),
+                    "Play White on White-to-move must NOT query engine");
+            ctrl.stopEngine(sWOnW);
+
+            // (c) Play Black on Black-to-move FEN with live engine -> GUI unlocked, engine NOT queried.
+            Path logBOnB = tempDir.resolve("play_b_on_b.log");
+            Engine engBOnB = createLiveMockEngine("PlayBOnB", createPlayLogScript(tempDir, "b_on_b", logBOnB));
+            Game gBOnB = new Game();
+            gBOnB.getRootNode().setBoard(new Board(BLACK_TO_MOVE_FEN));
+            GameSession sBOnB = ws.createSession(gBOnB);
+            liveSessions.add(sBOnB);
+            model.setGameSession(sBOnB);
+
+            ctrl.activatePlayBlackMode(sBOnB, engBOnB);
+            assertEquals(Model_JFXChess.MODE_PLAY_BLACK, sBOnB.getMode(),
+                    "Play Black on Black-to-move must enter MODE_PLAY_BLACK");
+            assertTrue(!sBOnB.isBlockGui(),
+                    "Play Black on Black-to-move must NOT lock GUI");
+            assertTrue(waitUntil(() -> countLogExact(logBOnB, "isready") >= 2, CHILD_BOOT_TIMEOUT_MS),
+                    "Play Black init handshake did not complete");
+            assertTrue(!hasLogPrefix(logBOnB, "go movetime "),
+                    "Play Black on Black-to-move must NOT query engine");
+            ctrl.stopEngine(sBOnB);
+
+            // (d) Play Black on White-to-move FEN with live engine -> locks GUI and queries engine.
+            Path logBOnW = tempDir.resolve("play_b_on_w.log");
+            Engine engBOnW = createLiveMockEngine("PlayBOnW", createPlayLogScript(tempDir, "b_on_w", logBOnW));
+            Game gBOnW = new Game();
+            gBOnW.getRootNode().setBoard(new Board(true));
+            GameSession sBOnW = ws.createSession(gBOnW);
+            liveSessions.add(sBOnW);
+            model.setGameSession(sBOnW);
+
+            ctrl.activatePlayBlackMode(sBOnW, engBOnW);
+            assertEquals(Model_JFXChess.MODE_PLAY_BLACK, sBOnW.getMode(),
+                    "Play Black on White-to-move must enter MODE_PLAY_BLACK");
+            assertTrue(sBOnW.isBlockGui(),
+                    "Play Black on White-to-move with started engine must lock GUI");
+            assertTrue(waitUntil(() -> hasLogPrefix(logBOnW, "go movetime "), CHILD_BOOT_TIMEOUT_MS),
+                    "Play Black on White-to-move must query engine with go movetime");
+            ctrl.stopEngine(sBOnW);
+
+            // (e) Playout with live engine -> sets blockGui=true and queries engine.
+            Path logPlayout = tempDir.resolve("playout.log");
+            Engine engPlayout = createLiveMockEngine("PlayoutEng", createPlayLogScript(tempDir, "playout", logPlayout));
+            model.selectedAnalysisEngine = engPlayout;
+            Game gPlayout = new Game();
+            gPlayout.getRootNode().setBoard(new Board(true));
+            GameSession sPlayout = ws.createSession(gPlayout);
+            liveSessions.add(sPlayout);
+            model.setGameSession(sPlayout);
+
+            ctrl.activatePlayoutPositionMode(sPlayout);
+            assertEquals(Model_JFXChess.MODE_PLAYOUT_POSITION, sPlayout.getMode(),
+                    "Playout with live engine must enter MODE_PLAYOUT_POSITION");
+            assertTrue(sPlayout.isBlockGui(),
+                    "Playout with started engine must set blockGui=true");
+            assertTrue(waitUntil(() -> hasLogPrefix(logPlayout, "go movetime "), CHILD_BOOT_TIMEOUT_MS),
+                    "Playout with started engine must query engine");
+            ctrl.stopEngine(sPlayout);
+
+            // (f) Missing binary in headless mode (mainFrameRef == null) must NEVER lock GUI.
+            Engine missingEng = new Engine();
+            missingEng.setName("MissingPlayEng");
+            missingEng.setPath(tempDir.resolve("does_not_exist.exe").toAbsolutePath().toString());
+
+            Game gMissW = new Game();
+            gMissW.getRootNode().setBoard(new Board(BLACK_TO_MOVE_FEN));
+            GameSession sMissW = ws.createSession(gMissW);
+            model.setGameSession(sMissW);
+            ctrl.activatePlayWhiteMode(sMissW, missingEng);
+            assertEquals(Model_JFXChess.MODE_PLAY_WHITE, sMissW.getMode(),
+                    "Headless missing binary keeps MODE_PLAY_WHITE contract");
+            assertTrue(!sMissW.isBlockGui(),
+                    "Missing binary in Play White must NEVER lock GUI");
+
+            Game gMissB = new Game();
+            gMissB.getRootNode().setBoard(new Board(true));
+            GameSession sMissB = ws.createSession(gMissB);
+            model.setGameSession(sMissB);
+            ctrl.activatePlayBlackMode(sMissB, missingEng);
+            assertEquals(Model_JFXChess.MODE_PLAY_BLACK, sMissB.getMode(),
+                    "Headless missing binary keeps MODE_PLAY_BLACK contract");
+            assertTrue(!sMissB.isBlockGui(),
+                    "Missing binary in Play Black must NEVER lock GUI");
+
+            model.selectedAnalysisEngine = missingEng;
+            Game gMissP = new Game();
+            gMissP.getRootNode().setBoard(new Board(true));
+            GameSession sMissP = ws.createSession(gMissP);
+            model.setGameSession(sMissP);
+            ctrl.activatePlayoutPositionMode(sMissP);
+            assertEquals(Model_JFXChess.MODE_PLAYOUT_POSITION, sMissP.getMode(),
+                    "Headless missing binary keeps MODE_PLAYOUT_POSITION contract");
+            assertTrue(!sMissP.isBlockGui(),
+                    "Missing binary in Playout must NEVER lock GUI");
+
+            // (g) Already checkmate/stalemate/draw board stays in MODE_ENTER_MOVES with blockGui=false.
+            Game gMate = new Game();
+            gMate.getRootNode().setBoard(new Board(FOOLS_MATE_FEN));
+            GameSession sMate = ws.createSession(gMate);
+            model.setGameSession(sMate);
+
+            ctrl.activatePlayWhiteMode(sMate, engWOnB);
+            assertEquals(Model_JFXChess.MODE_ENTER_MOVES, sMate.getMode(),
+                    "Play White on checkmate board must stay in MODE_ENTER_MOVES");
+            assertTrue(!sMate.isBlockGui(), "Play White on checkmate board must not lock GUI");
+
+            ctrl.activatePlayBlackMode(sMate, engBOnW);
+            assertEquals(Model_JFXChess.MODE_ENTER_MOVES, sMate.getMode(),
+                    "Play Black on checkmate board must stay in MODE_ENTER_MOVES");
+            assertTrue(!sMate.isBlockGui(), "Play Black on checkmate board must not lock GUI");
+
+            model.selectedAnalysisEngine = engPlayout;
+            ctrl.activatePlayoutPositionMode(sMate);
+            assertEquals(Model_JFXChess.MODE_ENTER_MOVES, sMate.getMode(),
+                    "Playout on checkmate board must stay in MODE_ENTER_MOVES");
+            assertTrue(!sMate.isBlockGui(), "Playout on checkmate board must not lock GUI");
+        } catch (AssertionError ae) {
+            throw ae;
+        } catch (Exception e) {
+            throw new AssertionError("verifyPlayPlayoutAndReset failed", e);
+        } finally {
+            model.selectedAnalysisEngine = origSelectedAnalysis;
+            for (GameSession live : liveSessions) {
+                live.close();
+            }
+            deleteDirQuietly(tempDir);
+        }
+    }
+
+    // Verify T58: GameSession.close() resets mode, activateAnalysisMode() & setGame() clear previousPlayMode & stale.
+    private static void verifySessionResetFlags(Model_JFXChess model, Workspace ws, Controller_Engine ctrl) {
+        // 1. activateAnalysisMode() clears previousPlayMode to MODE_ENTER_MOVES.
+        Game gAna = new Game();
+        gAna.getRootNode().setBoard(new Board(true));
+        GameSession sAna = ws.createSession(gAna);
+        model.setGameSession(sAna);
+        sAna.setPreviousPlayMode(Model_JFXChess.MODE_PLAY_WHITE);
+        ctrl.activateAnalysisMode(sAna);
+        assertEquals(Model_JFXChess.MODE_ENTER_MOVES, sAna.getPreviousPlayMode(),
+                "activateAnalysisMode() must clear previousPlayMode to MODE_ENTER_MOVES");
+
+        // 2. GameSession.setGame() clears stale (firing staleChanged) and clears previousPlayMode.
+        Game gStale = new Game();
+        gStale.getRootNode().setBoard(new Board(true));
+        GameSession sStale = ws.createSession(gStale);
+        sStale.markStale();
+        sStale.setPreviousPlayMode(Model_JFXChess.MODE_PLAY_BLACK);
+        assertTrue(sStale.isStale(), "Precondition: session must be stale");
+
+        AtomicBoolean staleClearedEvt = new AtomicBoolean(false);
+        sStale.addPropertyChangeListener(evt -> {
+            if ("staleChanged".equals(evt.getPropertyName())
+                    && Boolean.TRUE.equals(evt.getOldValue())
+                    && Boolean.FALSE.equals(evt.getNewValue())) {
+                staleClearedEvt.set(true);
+            }
+        });
+        Game replacement = new Game();
+        replacement.getRootNode().setBoard(new Board(true));
+        sStale.setGame(replacement);
+        assertTrue(!sStale.isStale(), "GameSession.setGame() must clear stale flag");
+        assertTrue(staleClearedEvt.get(), "GameSession.setGame() must fire staleChanged(true -> false)");
+        assertEquals(Model_JFXChess.MODE_ENTER_MOVES, sStale.getPreviousPlayMode(),
+                "GameSession.setGame() must clear previousPlayMode to MODE_ENTER_MOVES");
+
+        // 3. GameSession.close() resets mode to MODE_ENTER_MOVES and cancels pending book timer.
+        Game gClose = new Game();
+        gClose.getRootNode().setBoard(new Board(true));
+        GameSession sClose = ws.createSession(gClose);
+        sClose.setMode(Model_JFXChess.MODE_PLAY_WHITE);
+        sClose.scheduleBookMove(PENDING_BOOK_DELAY_SECS * 1000, () -> { });
+        Timer closeTimer = readPendingBookTimer(sClose);
+        assertTrue(closeTimer != null && closeTimer.isRunning(),
+                "Precondition: pending book timer must be running before close()");
+        sClose.close();
+        assertEquals(Model_JFXChess.MODE_ENTER_MOVES, sClose.getMode(),
+                "GameSession.close() must reset mode to MODE_ENTER_MOVES");
+        assertTrue(!closeTimer.isRunning() && readPendingBookTimer(sClose) == null,
+                "GameSession.close() must stop and clear pending book timer");
+    }
+
+    private static Engine createLiveMockEngine(String name, Path script) {
+        Engine eng = new Engine();
+        eng.setName(name);
+        eng.setPath(script.toAbsolutePath().toString());
+        return eng;
+    }
+
+    private static boolean hasLogPrefix(Path logFile, String prefix) {
+        for (String line : readLogLines(logFile)) {
+            if (line.startsWith(prefix)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int countLogExact(Path logFile, String expected) {
+        int count = 0;
+        for (String line : readLogLines(logFile)) {
+            if (expected.equals(line)) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private static List<String> readLogLines(Path logFile) {
+        if (!Files.exists(logFile)) {
+            return Collections.emptyList();
+        }
+        try {
+            return Files.readAllLines(logFile, StandardCharsets.UTF_8);
+        } catch (IOException ignored) {
+            return Collections.emptyList();
+        }
     }
 
     // Verify Controller_Engine.handleBestMove() ignores (none), 0000, blank, and malformed bestmove payloads.
@@ -1865,6 +2177,68 @@ public final class TestGuiAndEngineRegressions {
         } catch (InterruptedException ignored) {
             Thread.currentThread().interrupt();
         }
+    }
+
+    // Subprocess mock UCI engine responding to uci/isready and logging received commands.
+    private static void runMockPlayLog(String logFilePath) {
+        long deadline = System.currentTimeMillis() + DUMMY_SAFETY_MS;
+        try (BufferedReader in = new BufferedReader(
+                new InputStreamReader(System.in, StandardCharsets.UTF_8));
+             BufferedWriter log = Files.newBufferedWriter(Path.of(logFilePath), StandardCharsets.UTF_8)) {
+            String line;
+            while (System.currentTimeMillis() < deadline && (line = in.readLine()) != null) {
+                String cmd = line.trim();
+                if (cmd.isEmpty()) {
+                    continue;
+                }
+                appendLogLine(log, cmd);
+                if ("uci".equals(cmd)) {
+                    System.out.println("id name MockPlayLog");
+                    System.out.println("uciok");
+                    System.out.flush();
+                } else if ("isready".equals(cmd)) {
+                    System.out.println("readyok");
+                    System.out.flush();
+                } else if ("quit".equals(cmd)) {
+                    return;
+                }
+            }
+        } catch (IOException ignored) {
+        }
+    }
+
+    private static Path createPlayLogScript(Path dir, String suffix, Path logFile) throws IOException {
+        boolean isWindows = System.getProperty(OS_NAME_PROPERTY, "")
+                .toLowerCase(Locale.ROOT)
+                .contains("win");
+        String javaExe = resolveJavaExecutable();
+        String cp = System.getProperty("java.class.path");
+        String logArg = logFile.toAbsolutePath().toString();
+
+        if (isWindows) {
+            Path script = dir.resolve("dummy_play_" + suffix + ".cmd");
+            String escapedExe = javaExe.replace("%", "%%");
+            String escapedCp = cp.replace("%", "%%");
+            String escapedLog = logArg.replace("%", "%%");
+            String content = "@echo off\r\n"
+                    + "\"" + escapedExe + "\" -cp \"" + escapedCp + "\" "
+                    + TestGuiAndEngineRegressions.class.getName() + " "
+                    + ARG_DUMMY_ENGINE + " " + DummyMode.MOCK_PLAY_LOG.arg + " \"" + escapedLog + "\"\r\n";
+            Files.writeString(script, content, StandardCharsets.UTF_8);
+            return script;
+        }
+
+        Path script = dir.resolve("dummy_play_" + suffix + ".sh");
+        String escapedExe = javaExe.replace("'", "'\\''");
+        String escapedCp = cp.replace("'", "'\\''");
+        String escapedLog = logArg.replace("'", "'\\''");
+        String content = "#!/bin/sh\n"
+                + "exec '" + escapedExe + "' -cp '" + escapedCp + "' "
+                + TestGuiAndEngineRegressions.class.getName() + " "
+                + ARG_DUMMY_ENGINE + " " + DummyMode.MOCK_PLAY_LOG.arg + " '" + escapedLog + "'\n";
+        Files.writeString(script, content, StandardCharsets.UTF_8);
+        script.toFile().setExecutable(true);
+        return script;
     }
 
     private static Path createMockUciScript(Path dir, Path logFile) throws IOException {
@@ -3176,15 +3550,31 @@ public final class TestGuiAndEngineRegressions {
                                              Board endBoard,
                                              int mode,
                                              int expectedResult,
+                                             String expectedHeader,
                                              String label) {
         Game g = new Game();
         g.getRootNode().setBoard(endBoard);
         GameSession s = ws.createSession(g);
         model.setGameSession(s);
+        s.markClean();
         s.setMode(mode);
-        ctrl.handleNewBoardPosition(s);
+        AtomicInteger treeEvents = new AtomicInteger(0);
+        PropertyChangeListener treeListener = evt -> {
+            if ("treeChanged".equals(evt.getPropertyName())) {
+                treeEvents.incrementAndGet();
+            }
+        };
+        model.addListener(treeListener);
+        try {
+            ctrl.handleNewBoardPosition(s);
+        } finally {
+            model.removeListener(treeListener);
+        }
         assertEquals(Model_JFXChess.MODE_ENTER_MOVES, s.getMode(), label + " switches to ENTER_MOVES");
         assertEquals(expectedResult, s.getGame().getResult(), label + " result");
+        assertEquals(expectedHeader, s.getGame().getHeader(HEADER_RESULT), label + " [Result] header");
+        assertTrue(s.isDirty(), label + " must mark session dirty");
+        assertTrue(treeEvents.get() >= 1, label + " must fire treeChanged");
     }
 
     private static JMenu findSubMenu(JPopupMenu popup, String text) {
