@@ -89,6 +89,9 @@ public class View_Moves extends JEditorPane implements PropertyChangeListener {
 
 
     public void onLinkClick(HyperlinkEvent e) {
+        if (gameSession.isBlockGui()) {
+            return;
+        }
         if (e == null || e.getEventType() != HyperlinkEvent.EventType.ACTIVATED) {
             return;
         }
@@ -108,6 +111,9 @@ public class View_Moves extends JEditorPane implements PropertyChangeListener {
     }
 
     private void handleRightClick(MouseEvent e) {
+        if (gameSession.isBlockGui()) {
+            return;
+        }
         JEditorPane pane = (JEditorPane) e.getSource();
         int pos = pane.viewToModel2D(e.getPoint());
         if (pos < 0 || !(pane.getDocument() instanceof HTMLDocument)) {

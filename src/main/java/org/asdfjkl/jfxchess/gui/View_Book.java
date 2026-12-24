@@ -18,6 +18,7 @@
 
 package org.asdfjkl.jfxchess.gui;
 
+import org.asdfjkl.jfxchess.lib.Board;
 import org.asdfjkl.jfxchess.lib.Move;
 import org.asdfjkl.jfxchess.lib.PolyglotExtEntry;
 
@@ -293,22 +294,44 @@ public class View_Book extends JPanel implements PropertyChangeListener {
     }
 
     private void handleClick(MouseEvent e) {
-        if (e.getClickCount() != DOUBLE_CLICK_COUNT) {
+        if (gameSession.isBlockGui()) {
+            return;
+        }
+        if (!SwingUtilities.isLeftMouseButton(e)
+                || e.getClickCount() != DOUBLE_CLICK_COUNT) {
             return;
         }
 
-        int row = table.getSelectedRow();
+        int row = table.rowAtPoint(e.getPoint());
         if (row < 0) {
             return;
         }
 
         int modelRow = table.convertRowIndexToModel(row);
         PolyglotExtEntry entry = tableModel.getEntry(modelRow);
+        if (entry == null) {
+            return;
+        }
         applyMove(entry.getMove());
     }
 
     private void applyMove(String move) {
-        Move m = new Move(move);
+        if (move == null || move.isBlank()) {
+            return;
+        }
+        Board board = gameSession.getCurrentBoard();
+        if (board == null) {
+            return;
+        }
+        Move m;
+        try {
+            m = new Move(move);
+        } catch (IllegalArgumentException ignored) {
+            return;
+        }
+        if (!board.isLegal(m)) {
+            return;
+        }
         controller_Board.applyMove(m);
     }
 

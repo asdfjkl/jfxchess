@@ -70,40 +70,49 @@ final class LiveViewCoordinator {
         activeCancel = cancelFlag;
 
         serialExecutor.submit(() -> {
-            if (cancelFlag.get() || gen != generation.get()) {
-                return;
-            }
-            if (database == null || !database.isOpen() || boardCopy == null) {
-                return;
-            }
-
-            SearchPattern pattern = new SearchPattern();
-            pattern.setSearchGameData(false);
-            pattern.setSearchPosition(true);
-            pattern.setSearchBoard(boardCopy);
-            int turn = (boardCopy.turn == CONSTANTS.WHITE)
-                    ? SearchPattern.TURN_WHITE
-                    : SearchPattern.TURN_BLACK;
-            pattern.setSearchTurn(turn);
-
-            ProgressListener cancelListener = new ProgressListener() {
-                @Override
-                public void onProgress(int percent) {
+            List<GameInfo> hits = null;
+            try {
+                if (cancelFlag.get() || gen != generation.get()) {
+                    return;
+                }
+                if (database == null || !database.isOpen() || boardCopy == null) {
+                    return;
                 }
 
-                @Override
-                public boolean isCancelled() {
-                    return cancelFlag.get() || gen != generation.get();
+                SearchPattern pattern = new SearchPattern();
+                pattern.setSearchGameData(false);
+                pattern.setSearchPosition(true);
+                pattern.setSearchBoard(boardCopy);
+                int turn = (boardCopy.turn == CONSTANTS.WHITE)
+                        ? SearchPattern.TURN_WHITE
+                        : SearchPattern.TURN_BLACK;
+                pattern.setSearchTurn(turn);
+
+                ProgressListener cancelListener = new ProgressListener() {
+                    @Override
+                    public void onProgress(int percent) {
+                    }
+
+                    @Override
+                    public boolean isCancelled() {
+                        return cancelFlag.get() || gen != generation.get();
+                    }
+                };
+
+                hits = database.searchSnapshot(pattern, cancelListener);
+            } catch (Throwable t) {
+                hits = null;
+                if (!(t instanceof Exception)) {
+                    throw t;
                 }
-            };
-
-            List<GameInfo> hits = database.searchSnapshot(pattern, cancelListener);
-            if (cancelFlag.get() || gen != generation.get()) {
-                return;
+            } finally {
+                // Always notify EDT when not superseded so in-flight UI state clears on error too.
+                if (!cancelFlag.get() && gen == generation.get()) {
+                    List<GameInfo> finalHits = hits;
+                    LiveViewResult result = new LiveViewResult(gen, dbRevision, positionKey, finalHits);
+                    SwingUtilities.invokeLater(() -> onComplete.accept(result));
+                }
             }
-
-            LiveViewResult result = new LiveViewResult(gen, dbRevision, positionKey, hits);
-            SwingUtilities.invokeLater(() -> onComplete.accept(result));
         });
 
         return gen;

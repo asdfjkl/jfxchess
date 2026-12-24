@@ -116,11 +116,15 @@ public class DialogEngineOptions extends JDialog {
                 break;
 
             case EngineOption.EN_OPT_TYPE_SPIN:
+                // Normalize inverted bounds and clamp spinValue so SpinnerNumberModel never throws IAE.
+                int safeMin = opt.spinMin;
+                int safeMax = Math.max(safeMin, opt.spinMax);
+                int safeVal = Math.max(safeMin, Math.min(safeMax, opt.spinValue));
                 JSpinner spinner = new JSpinner(
                         new SpinnerNumberModel(
-                                opt.spinValue,
-                                opt.spinMin,
-                                opt.spinMax,
+                                safeVal,
+                                safeMin,
+                                safeMax,
                                 1
                         )
                 );
@@ -172,8 +176,11 @@ public class DialogEngineOptions extends JDialog {
                     opt.stringValue = ((JTextField) input).getText();
                     break;
 
-                case 2: // combo
-                    opt.comboValue = (String) ((JComboBox<?>) input).getSelectedItem();
+                case EngineOption.EN_OPT_TYPE_COMBO:
+                    Object selectedItem = ((JComboBox<?>) input).getSelectedItem();
+                    if (selectedItem != null) {
+                        opt.comboValue = (String) selectedItem;
+                    }
                     break;
             }
         }

@@ -20,6 +20,7 @@ package org.asdfjkl.jfxchess.gui;
 
 import com.formdev.flatlaf.FlatLaf;
 import org.asdfjkl.jfxchess.lib.AppVersion;
+import org.asdfjkl.jfxchess.lib.Arrow;
 import org.asdfjkl.jfxchess.lib.Board;
 import org.asdfjkl.jfxchess.lib.BoardMarkupColor;
 import org.asdfjkl.jfxchess.lib.CONSTANTS;
@@ -30,26 +31,37 @@ import org.asdfjkl.jfxchess.lib.GameNode;
 import org.asdfjkl.jfxchess.lib.Move;
 import org.asdfjkl.jfxchess.lib.PgnReader;
 import org.asdfjkl.jfxchess.lib.PolyglotExt;
+import org.asdfjkl.jfxchess.lib.PolyglotExtEntry;
 import org.asdfjkl.jfxchess.lib.Scid5ChessDatabase;
 import org.asdfjkl.jfxchess.lib.SimpleJson;
 
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
+import javax.swing.JComboBox;
+import javax.swing.JLabel;
 import javax.swing.JList;
 import javax.swing.JMenu;
 import javax.swing.JMenuItem;
 import javax.swing.JPopupMenu;
+import javax.swing.JRadioButton;
+import javax.swing.JSlider;
 import javax.swing.JSpinner;
+import javax.swing.JTable;
 import javax.swing.LookAndFeel;
 import javax.swing.SwingUtilities;
 import javax.swing.Timer;
 import javax.swing.UIManager;
 import javax.swing.event.HyperlinkEvent;
+import javax.swing.text.DefaultHighlighter;
+import javax.swing.text.Highlighter;
+import java.awt.Color;
 import java.awt.Component;
 import java.awt.Container;
 import java.awt.Font;
+import java.awt.Graphics2D;
 import java.awt.GraphicsEnvironment;
 import java.awt.Window;
+import java.awt.image.BufferedImage;
 import java.awt.event.ActionListener;
 import java.awt.event.InputEvent;
 import java.awt.event.MouseEvent;
@@ -71,12 +83,14 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -129,7 +143,9 @@ public final class TestGuiAndEngineRegressions {
         NO_UCIOK_HANG("no-uciok-hang"),
         STDERR_FLOOD("stderr-flood"),
         MOCK_UCI_BARRIER("mock-uci-barrier"),
-        MOCK_PLAY_LOG("mock-play-log");
+        MOCK_PLAY_LOG("mock-play-log"),
+        SLOW_UCI_PROBE("slow-uci-probe"),
+        IMMEDIATE_EOF("immediate-eof");
 
         final String arg;
 
@@ -178,6 +194,11 @@ public final class TestGuiAndEngineRegressions {
         preferencesPersistenceAndUpgradeTest();
         pasteParsingAndResourceIntegrityTest();
         lookAndFeelResolutionTest();
+        chessboardPaintTest();
+        chessboardResetMoveTest();
+        blockGuiGuardTest();
+        pasteSetupGameChangedTest();
+        gameTabHeaderAndHighlightTest();
         System.out.println("TestGuiAndEngineRegressions: ALL PASSED");
     }
 
@@ -347,6 +368,14 @@ public final class TestGuiAndEngineRegressions {
         // 6d. Regression M09 (T59): bot book depth limiting, contiguous Elo tiers
         verifyBookDepthTiers();
 
+        // 6e. Regression H12 (T60): DialogPlayEngine LimitStrength/elo/deselect & DialogPlayBot guards
+        verifyDialogPlayGuards();
+
+        // 6f. Regression H14+M08 (T61): EngineOption parsing, addEngine deadline, clamped spinners
+        verifyEngineOptionParserT61();
+        verifyClampedSpinnersT61();
+        verifyProbeUciDeadlineT61();
+
         // 7. BotEngines: 10 bots, all options non-default (commit 771b751), portraits exist & decode
         ArrayList<BotEngine> bots = BotEngines.createEngines("dummy_sf5");
         assertEquals(10, bots.size(), "Expected 10 bots");
@@ -502,13 +531,127 @@ public final class TestGuiAndEngineRegressions {
         assertEquals("", illegalPvInfo.pvSan.get(0),
                 "PV starting with illegal move must produce empty SAN");
 
-        // View_Eval score extraction
+        // View_Eval score extraction and T65 regressions
         Model_JFXChess model = new Model_JFXChess();
         View_Eval evalView = new View_Eval(model, 6.0f);
+        assertEquals(0.0f, evalView.extractFloat(null), "Null input returns 0");
         assertTrue(Math.abs(evalView.extractFloat("<td>(1.45) 1. e4</td>") - 1.45f) < 0.001f, "Positive float");
         assertTrue(Math.abs(evalView.extractFloat("<td>(-2.30) 1... c5</td>") - (-2.30f)) < 0.001f, "Negative float");
-        assertEquals(0.0f, evalView.extractFloat("<td>(#3) 1. Qh7#</td>"), "Mate string does not throw");
+        assertTrue(Math.abs(evalView.extractFloat("depth 20 (e2e4) <td>(1.45) 1. e4</td>") - 1.45f) < 0.001f,
+                "Currmove before score must be skipped");
+        assertEquals(6.0f, evalView.extractFloat("<td>(#3) 1. Qh7#</td>"), "Positive mate maps to +maxEval");
+        assertEquals(6.0f, evalView.extractFloat("<td>(#+3) 1. Qh7#</td>"), "Explicit +mate maps to +maxEval");
+        assertEquals(-6.0f, evalView.extractFloat("<td>(#-2) 1... Qa4</td>"), "Negative mate maps to -maxEval");
+        assertEquals(-6.0f, evalView.extractFloat("depth 18 (g1f3) <td>(#-2) 1... Qa4</td>"),
+                "Currmove before negative mate must be skipped");
         assertEquals(0.0f, evalView.extractFloat("no parens"), "Malformed string returns 0");
+
+        verifyViewEvalT65();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void verifyViewEvalT65() {
+        Model_JFXChess model = new Model_JFXChess();
+        Workspace ws = new Workspace();
+        model.setWorkspace(ws);
+
+        // 1. Tab-switch must preserve Tab 1 evals, and constructor must populate idPos immediately
+        GameSession tab1 = ws.createSession(createGameWithMoves("e2e4", "e7e5"));
+        tab1.getGame().goToLeaf();
+        GameSession tab2 = ws.createSession(createGameWithMoves("d2d4", "d7d5"));
+        tab2.getGame().goToLeaf();
+        model.setGameSession(tab1);
+
+        View_Eval evalTab1 = new View_Eval(model, tab1, 6.0f);
+        View_Eval evalTab2 = new View_Eval(model, tab2, 6.0f);
+        model.addListener(evalTab1);
+        tab1.addPropertyChangeListener(evalTab1);
+        model.addListener(evalTab2);
+        tab2.addPropertyChangeListener(evalTab2);
+
+        try {
+            tab1.setMode(Model_JFXChess.MODE_ANALYSIS);
+            tab1.setCurrentEngineInfo("depth 20 (g1f3) <td>(1.45) 2. Nf3</td>");
+            List<Float> evals1 = getEvalList(evalTab1);
+            assertTrue(Math.abs(evals1.get(1) - 1.45f) < 0.001f,
+                    "Tab 1 move 2 eval must plot right after ctor without prior gameChanged");
+
+            // Switch to Tab 2 and back to Tab 1: Tab 1 evals must survive both transitions
+            model.setGameSession(tab2);
+            assertTrue(Math.abs(getEvalList(evalTab1).get(1) - 1.45f) < 0.001f,
+                    "Switching to Tab 2 must preserve Tab 1 evals");
+
+            model.setGameSession(tab1);
+            assertTrue(Math.abs(getEvalList(evalTab1).get(1) - 1.45f) < 0.001f,
+                    "Switching back to Tab 1 must preserve Tab 1 evals");
+
+            // Replacing Tab 1's game clears stale idPos entries and resets evals
+            int staleNodeId = tab1.getGame().getCurrentNode().getId();
+            Game replacement = createGameWithMoves("c2c4");
+            model.setGame(replacement);
+            HashMap<Integer, Integer> idPos1 = getIdPosMap(evalTab1);
+            assertTrue(!idPos1.containsKey(staleNodeId),
+                    "updateHashmap() must clear stale node IDs from previous game");
+            assertEquals(0.0f, getEvalList(evalTab1).get(1),
+                    "Loading a new game on Tab 1 must reset Tab 1 evals");
+
+            // 2. 35-ply game must plot the last move (ply 35 -> index 34)
+            String[] thirtyFivePlies = new String[35];
+            String[] cycle = { "g1f3", "g8f6", "f3g1", "f6g8" };
+            for (int i = 0; i < thirtyFivePlies.length; i++) {
+                thirtyFivePlies[i] = cycle[i % cycle.length];
+            }
+            GameSession longTab = ws.createSession(createGameWithMoves(thirtyFivePlies));
+            longTab.getGame().goToLeaf();
+            assertEquals(35, longTab.getGame().countHalfmoves(), "Long game must have 35 plies");
+            model.setGameSession(longTab);
+            View_Eval evalLong = new View_Eval(model, longTab, 6.0f);
+            model.addListener(evalLong);
+            longTab.addPropertyChangeListener(evalLong);
+            try {
+                longTab.setMode(Model_JFXChess.MODE_ANALYSIS);
+                longTab.setCurrentEngineInfo("depth 22 (d2d4) <td>(2.75) 18... Nf6</td>");
+                List<Float> longEvals = getEvalList(evalLong);
+                assertEquals(35, longEvals.size(), "Eval list must accommodate 35 plies");
+                assertTrue(Math.abs(longEvals.get(34) - 2.75f) < 0.001f,
+                        "35-ply game must plot move 35 at index 34");
+
+                // Mate score clamps to +maxEval at move 35
+                longTab.setCurrentEngineInfo("depth 25 (d2d4) <td>(#4) 18... Nf6</td>");
+                assertEquals(6.0f, getEvalList(evalLong).get(34),
+                        "35-ply move 35 mate eval must map to +maxEval");
+            } finally {
+                evalLong.dispose();
+            }
+        } finally {
+            evalTab1.dispose();
+            evalTab2.dispose();
+            for (GameSession s : new ArrayList<>(ws.getSessions())) {
+                s.close();
+            }
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Float> getEvalList(View_Eval view) {
+        try {
+            Field f = View_Eval.class.getDeclaredField("evals");
+            f.setAccessible(true);
+            return (List<Float>) f.get(view);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError("Cannot read View_Eval.evals", e);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static HashMap<Integer, Integer> getIdPosMap(View_Eval view) {
+        try {
+            Field f = View_Eval.class.getDeclaredField("idPos");
+            f.setAccessible(true);
+            return (HashMap<Integer, Integer>) f.get(view);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError("Cannot read View_Eval.idPos", e);
+        }
     }
 
     public static void controllerEngineAnalysisAndGameOverTest() {
@@ -2078,6 +2221,22 @@ public final class TestGuiAndEngineRegressions {
             System.out.println("info depth 7 score cp 12 pv e2e4");
             System.out.flush();
             readUntilQuit(deadline);
+            return;
+        }
+
+        if (DummyMode.SLOW_UCI_PROBE.arg.equals(mode)) {
+            // Sleep longer than the legacy 800ms addEngine() sleep before answering "uci".
+            sleepQuietly(1_000L);
+            System.out.println("id name SlowProbeEngine");
+            System.out.println("option name backend_type type combo default Very Aggressive var Solid var Very Aggressive");
+            System.out.println("uciok");
+            System.out.flush();
+            readUntilQuit(deadline);
+            return;
+        }
+
+        if (DummyMode.IMMEDIATE_EOF.arg.equals(mode)) {
+            return;
         }
     }
 
@@ -2516,6 +2675,158 @@ public final class TestGuiAndEngineRegressions {
                                 "White castling rights unaffected");
                     } finally {
                         dlg.dispose();
+                    }
+
+                    // 3b. Regression M03 (T68): DialogSetupPosition EP combobox & Current Position turn sync.
+                    // Leaf node is after 1. e4: Black to move with EP square e3.
+                    game.goToLeaf();
+                    assertEquals(CONSTANTS.BLACK, game.getCurrentNode().getBoard().turn,
+                            "After 1. e4 it must be Black to move");
+                    assertEquals("e3", game.getCurrentNode().getBoard().getEnPassantSquare(),
+                            "After 1. e4 EP square must be e3");
+
+                    DialogSetupPosition epDlg = new DialogSetupPosition(null, model);
+                    try {
+                        JComboBox<?> epCombo = findComponent(epDlg, JComboBox.class);
+                        JRadioButton rbWhite = findRadioButton(epDlg, "White");
+                        JRadioButton rbBlack = findRadioButton(epDlg, "Black");
+                        JButton btnInit = findButton(epDlg, "Initial Position");
+                        JButton btnClear = findButton(epDlg, "Clear Board");
+                        JButton btnCurrent = findButton(epDlg, "Current Position");
+                        assertTrue(epCombo != null && rbWhite != null && rbBlack != null,
+                                "EP combobox and turn radio buttons must exist");
+                        assertTrue(btnInit != null && btnClear != null && btnCurrent != null,
+                                "Action buttons must exist");
+
+                        // Initial dialog state reflects current board (Black to move, EP e3)
+                        assertEquals("e3", epCombo.getSelectedItem(),
+                                "EP combobox must initialize to current board EP square 'e3'");
+                        assertTrue(rbBlack.isSelected() && !rbWhite.isSelected(),
+                                "Black turn radio must be selected initially");
+                        assertEquals(CONSTANTS.BLACK, epDlg.getCurrentBoard().turn,
+                                "Setup board turn must be Black initially");
+                        assertEquals("e3", epDlg.getCurrentBoard().getEnPassantSquare(),
+                                "Setup board EP must be e3 initially");
+
+                        // Clear Board resets turn to White and EP to '-'
+                        btnClear.doClick();
+                        assertEquals("-", epCombo.getSelectedItem(), "Clear Board must reset EP combo to '-'");
+                        assertTrue(rbWhite.isSelected() && !rbBlack.isSelected(),
+                                "Clear Board must select White turn");
+                        assertEquals(CONSTANTS.WHITE, epDlg.getCurrentBoard().turn,
+                                "Clear Board must set board turn to White");
+                        assertEquals("-", epDlg.getCurrentBoard().getEnPassantSquare(),
+                                "Clear Board must reset board EP to '-'");
+
+                        // Current Position restores Black turn and EP e3
+                        btnCurrent.doClick();
+                        assertEquals("e3", epCombo.getSelectedItem(),
+                                "Current Position must restore EP combo to 'e3'");
+                        assertTrue(rbBlack.isSelected() && !rbWhite.isSelected(),
+                                "Current Position must restore Black turn radio");
+                        assertEquals(CONSTANTS.BLACK, epDlg.getCurrentBoard().turn,
+                                "Current Position must restore Black board turn");
+                        assertEquals("e3", epDlg.getCurrentBoard().getEnPassantSquare(),
+                                "Current Position must restore board EP 'e3'");
+
+                        // Initial Position resets turn to White and EP to '-'
+                        btnInit.doClick();
+                        assertEquals("-", epCombo.getSelectedItem(),
+                                "Initial Position must reset EP combo to '-'");
+                        assertTrue(rbWhite.isSelected() && !rbBlack.isSelected(),
+                                "Initial Position must select White turn");
+                        assertEquals(CONSTANTS.WHITE, epDlg.getCurrentBoard().turn,
+                                "Initial Position must set board turn to White");
+                        assertEquals("-", epDlg.getCurrentBoard().getEnPassantSquare(),
+                                "Initial Position must reset board EP to '-'");
+
+                        // Current Position again from Initial Position restores Black turn and EP e3
+                        btnCurrent.doClick();
+                        assertEquals("e3", epCombo.getSelectedItem(),
+                                "Current Position after Initial must restore EP combo to 'e3'");
+                        assertTrue(rbBlack.isSelected() && !rbWhite.isSelected(),
+                                "Current Position after Initial must restore Black turn radio");
+                        assertEquals(CONSTANTS.BLACK, epDlg.getCurrentBoard().turn,
+                                "Current Position after Initial must restore Black board turn");
+                        assertEquals("e3", epDlg.getCurrentBoard().getEnPassantSquare(),
+                                "Current Position after Initial must restore board EP 'e3'");
+                    } finally {
+                        epDlg.dispose();
+                    }
+
+                    // 4. Regression H03 (T67): DialogEditGameData preserves extra headers, omits Elo 0,
+                    // commits typed spinner edits on OK, and accepts year 0 ("????.??.??").
+                    HashMap<String, String> editInput = new HashMap<>();
+                    editInput.put("White", "Carlsen, Magnus");
+                    editInput.put("Black", "Nepomniachtchi, Ian");
+                    editInput.put("Event", "World Championship");
+                    editInput.put("Site", "Dubai");
+                    editInput.put("Date", "????.??.??");
+                    editInput.put("Round", "6");
+                    editInput.put("Result", "1-0");
+                    editInput.put("WhiteElo", "2855");
+                    editInput.put("BlackElo", "0");
+                    editInput.put("ECO", "D02");
+                    editInput.put("Annotator", "Stockfish");
+                    editInput.put("TimeControl", "7200+30");
+                    editInput.put("SetUp", "1");
+                    editInput.put("FEN", "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1");
+
+                    DialogEditGameData editDlg = new DialogEditGameData(null, editInput);
+                    try {
+                        HashMap<String, String> initialData = editDlg.getData();
+                        assertEquals("D02", initialData.get("ECO"), "ECO header must be preserved");
+                        assertEquals("Stockfish", initialData.get("Annotator"), "Annotator header must be preserved");
+                        assertEquals("7200+30", initialData.get("TimeControl"), "TimeControl header must be preserved");
+                        assertEquals("1", initialData.get("SetUp"), "SetUp header must be preserved");
+                        assertEquals("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1", initialData.get("FEN"),
+                                "FEN header must be preserved");
+                        assertEquals("2855", initialData.get("WhiteElo"), "Positive WhiteElo must be kept");
+                        assertTrue(!initialData.containsKey("BlackElo"),
+                                "BlackElo=0 must be omitted, got: " + initialData.get("BlackElo"));
+                        assertTrue(initialData.get("Date").startsWith("????."),
+                                "Unknown year must stay '????', got: " + initialData.get("Date"));
+
+                        List<JSpinner> spinners = new ArrayList<>();
+                        findComponents(editDlg, JSpinner.class, spinners);
+                        assertEquals(6, spinners.size(), "DialogEditGameData must expose 6 spinners");
+                        JSpinner yearSp = spinners.get(0);
+                        JSpinner whiteEloSp = spinners.get(4);
+                        JSpinner blackEloSp = spinners.get(5);
+                        assertEquals(0, yearSp.getValue(), "yearSpinner must allow and hold 0 for '????.??.??'");
+
+                        // Simulate direct text edits without pressing Enter before clicking OK
+                        ((JSpinner.DefaultEditor) yearSp.getEditor()).getTextField().setText("2021");
+                        ((JSpinner.DefaultEditor) whiteEloSp.getEditor()).getTextField().setText("0");
+                        ((JSpinner.DefaultEditor) blackEloSp.getEditor()).getTextField().setText("2782");
+
+                        JButton editOk = findButton(editDlg, "OK");
+                        assertTrue(editOk != null, "DialogEditGameData OK button must exist");
+                        editOk.doClick();
+
+                        assertTrue(editDlg.isConfirmed(), "OK click must confirm DialogEditGameData");
+                        HashMap<String, String> editedData = editDlg.getData();
+                        assertTrue(editedData.get("Date").startsWith("2021."),
+                                "Uncommitted yearSpinner edit must commit on OK, got: " + editedData.get("Date"));
+                        assertTrue(!editedData.containsKey("WhiteElo"),
+                                "WhiteElo edited to 0 must be removed, got: " + editedData.get("WhiteElo"));
+                        assertEquals("2782", editedData.get("BlackElo"),
+                                "Uncommitted BlackElo edit must commit on OK");
+                        assertEquals("D02", editedData.get("ECO"), "ECO header must survive OK commit");
+                        assertEquals("Stockfish", editedData.get("Annotator"),
+                                "Annotator header must survive OK commit");
+                        assertEquals("7200+30", editedData.get("TimeControl"),
+                                "TimeControl header must survive OK commit");
+
+                        // Verify typing 0000 in yearSpinner commits 0 and maps back to "????"
+                        ((JSpinner.DefaultEditor) yearSp.getEditor()).getTextField().setText("0000");
+                        editOk.doClick();
+                        assertEquals(0, yearSp.getValue(), "yearSpinner must commit 0000 as 0");
+                        assertTrue(editDlg.getData().get("Date").startsWith("????."),
+                                "Committed year 0 must map back to '????', got: "
+                                        + editDlg.getData().get("Date"));
+                    } finally {
+                        editDlg.dispose();
                     }
                 });
             }
@@ -3192,6 +3503,340 @@ public final class TestGuiAndEngineRegressions {
         }
     }
 
+    public static void chessboardPaintTest() {
+        System.out.println("TEST: View_Chessboard null-move, 0x0 size, Graphics lifecycle, and zero-length arrow (T62)");
+
+        final int boardDim = 500;
+        final int tinyDim = 20;
+        final int debugRectX = 50;
+        final int debugRectY = 50;
+
+        Model_JFXChess model = new Model_JFXChess();
+        Workspace ws = new Workspace();
+        model.setWorkspace(ws);
+
+        Game game = new Game();
+        game.getRootNode().setBoard(new Board(true));
+        GameSession session = ws.createSession(game);
+        model.setGameSession(session);
+
+        Controller_Board ctrlBoard = new Controller_Board(model, session);
+        View_Chessboard view = new View_Chessboard(model, session, null, ctrlBoard);
+
+        try {
+            // (a) Null move (from=0, to=0, isNullMove=true) must paint cleanly without disposing caller Graphics.
+            game.applyMove(new Move());
+            view.setSize(boardDim, boardDim);
+            view.backgroundNeedsRefresh = true;
+            BufferedImage nullMoveImg = new BufferedImage(boardDim, boardDim, BufferedImage.TYPE_INT_ARGB);
+            Graphics2D nullMoveG = nullMoveImg.createGraphics();
+            try {
+                view.paintComponent(nullMoveG);
+                // Caller Graphics must remain usable after paintComponent().
+                nullMoveG.setColor(Color.MAGENTA);
+                nullMoveG.fillRect(0, 0, 1, 1);
+            } finally {
+                nullMoveG.dispose();
+            }
+            assertEquals(Color.MAGENTA.getRGB(), nullMoveImg.getRGB(0, 0),
+                    "paintComponent() must not dispose caller Graphics");
+            assertTrue(view.squareSize > 0, "Normal board paint must compute positive squareSize");
+
+            // Non-null move with invalid mailbox squares must also be ignored safely.
+            game.getCurrentNode().setMove(new Move(29, 99));
+            view.backgroundNeedsRefresh = true;
+            BufferedImage badSqImg = new BufferedImage(boardDim, boardDim, BufferedImage.TYPE_INT_ARGB);
+            Graphics2D badSqG = badSqImg.createGraphics();
+            try {
+                view.paintComponent(badSqG);
+            } finally {
+                badSqG.dispose();
+            }
+            game.getCurrentNode().setMove(new Move());
+
+            // (b) 0x0 size and tiny size (squareSize <= 0) must early-return without crashing.
+            view.setSize(0, 0);
+            BufferedImage zeroImg = new BufferedImage(10, 10, BufferedImage.TYPE_INT_ARGB);
+            Graphics2D zeroG = zeroImg.createGraphics();
+            try {
+                view.paintComponent(zeroG);
+            } finally {
+                zeroG.dispose();
+            }
+            assertEquals(0, view.squareSize, "0x0 size must leave squareSize at 0");
+
+            view.setSize(tinyDim, tinyDim);
+            BufferedImage tinyImg = new BufferedImage(tinyDim, tinyDim, BufferedImage.TYPE_INT_ARGB);
+            Graphics2D tinyG = tinyImg.createGraphics();
+            try {
+                view.paintComponent(tinyG);
+            } finally {
+                tinyG.dispose();
+            }
+            assertEquals(0, view.squareSize, "Tiny size must not paint with non-positive squareSize");
+
+            // (c) Zero-length arrow and normal arrow must paint cleanly without stray (50,50) debug rect.
+            view.setSize(boardDim, boardDim);
+            view.backgroundNeedsRefresh = true;
+            game.getCurrentNode().putArrow(new Arrow(4, 3, 4, 3, BoardMarkupColor.GREEN));
+            game.getCurrentNode().putArrow(new Arrow(4, 1, 4, 3, BoardMarkupColor.GREEN));
+            BufferedImage arrowImg = new BufferedImage(boardDim, boardDim, BufferedImage.TYPE_INT_ARGB);
+            Graphics2D arrowG = arrowImg.createGraphics();
+            try {
+                arrowG.setColor(Color.MAGENTA);
+                view.paintComponent(arrowG);
+            } finally {
+                arrowG.dispose();
+            }
+            assertTrue(view.squareSize > 0, "Resizing back from tiny to 500x500 must restore squareSize");
+            assertTrue(arrowImg.getRGB(debugRectX, debugRectY) != Color.MAGENTA.getRGB(),
+                    "drawArrow() must not paint stray debug rectangle at (50, 50)");
+        } finally {
+            view.dispose();
+            session.close();
+        }
+    }
+
+    public static void chessboardResetMoveTest() {
+        System.out.println("TEST: View_Chessboard resetMove after DnD, off-board drop, and tree events (T63)");
+
+        final int boardDim = 500;
+        Model_JFXChess model = new Model_JFXChess();
+        Workspace ws = new Workspace();
+        model.setWorkspace(ws);
+
+        Game seedGame = new Game();
+        seedGame.getRootNode().setBoard(new Board(true));
+        GameSession session = ws.createSession(seedGame);
+        Game game = session.getGame();
+        model.setGameSession(session);
+
+        Controller_Board ctrlBoard = new Controller_Board(model, session);
+        View_Chessboard view = new View_Chessboard(model, session, null, ctrlBoard);
+
+        try {
+            view.setSize(boardDim, boardDim);
+            view.refreshBackground();
+            assertTrue(view.squareSize > 0, "Board geometry must be initialized");
+
+            // (a) DnD e2 -> e4, then moveBack, then single click e3 must NOT play phantom e3.
+            dispatchSquareMouse(view, MouseEvent.MOUSE_PRESSED, 4, 1);
+            dispatchSquareMouse(view, MouseEvent.MOUSE_RELEASED, 4, 3);
+            assertEquals("e4", game.getCurrentNode().getSan(), "DnD e2->e4 must apply e4");
+            assertEquals(-1, view.moveSource.x, "DnD release must reset moveSource.x");
+            assertEquals(-1, view.grabbedPiece.getPiece(), "DnD release must clear grabbedPiece");
+
+            ctrlBoard.moveBack().actionPerformed(null);
+            assertEquals(game.getRootNode(), game.getCurrentNode(), "moveBack must return to root");
+
+            dispatchSquareMouse(view, MouseEvent.MOUSE_PRESSED, 4, 2);
+            dispatchSquareMouse(view, MouseEvent.MOUSE_RELEASED, 4, 2);
+            assertEquals(game.getRootNode(), game.getCurrentNode(),
+                    "Single click on e3 after DnD + moveBack must not apply a phantom move");
+            assertEquals(1, game.getRootNode().getVariations().size(),
+                    "Root must still contain only the original e4 move");
+
+            // (b) Off-board release after pressing e2 must reset moveSource & grabbedPiece.
+            dispatchSquareMouse(view, MouseEvent.MOUSE_PRESSED, 4, 1);
+            assertTrue(view.grabbedPiece.getPiece() != -1, "Press on e2 must grab piece");
+            view.dispatchEvent(new MouseEvent(
+                    view, MouseEvent.MOUSE_RELEASED, System.currentTimeMillis(),
+                    0, 0, 0, 1, false, MouseEvent.BUTTON1));
+            assertEquals(-1, view.moveSource.x, "Off-board release must reset moveSource.x");
+            assertEquals(-1, view.grabbedPiece.getPiece(), "Off-board release must clear grabbedPiece");
+
+            dispatchSquareMouse(view, MouseEvent.MOUSE_PRESSED, 4, 2);
+            dispatchSquareMouse(view, MouseEvent.MOUSE_RELEASED, 4, 2);
+            assertEquals(game.getRootNode(), game.getCurrentNode(),
+                    "Click on e3 after off-board release must not apply a phantom move");
+
+            // (c) Property events (boardFlipped, currentGameNodeChanged, treeChanged, gameChanged) reset move state.
+            String[] resetProps = {
+                "boardFlipped", "currentGameNodeChanged", "treeChanged", "gameChanged"
+            };
+            for (String prop : resetProps) {
+                dispatchSquareMouse(view, MouseEvent.MOUSE_PRESSED, 4, 1);
+                dispatchSquareMouse(view, MouseEvent.MOUSE_RELEASED, 4, 1);
+                assertTrue(view.grabbedPiece.getPiece() != -1,
+                        "Click-select on e2 must keep grabbedPiece before " + prop);
+                view.propertyChange(new PropertyChangeEvent(session, prop, null, Boolean.TRUE));
+                assertEquals(-1, view.moveSource.x, prop + " must reset moveSource.x");
+                assertEquals(-1, view.grabbedPiece.getPiece(), prop + " must clear grabbedPiece");
+            }
+
+            // (d) Normal click-then-click move (e2 -> e2, then e3 -> e3) still works cleanly.
+            dispatchSquareMouse(view, MouseEvent.MOUSE_PRESSED, 4, 1);
+            dispatchSquareMouse(view, MouseEvent.MOUSE_RELEASED, 4, 1);
+            dispatchSquareMouse(view, MouseEvent.MOUSE_PRESSED, 4, 2);
+            dispatchSquareMouse(view, MouseEvent.MOUSE_RELEASED, 4, 2);
+            assertEquals("e3", game.getCurrentNode().getSan(), "Click-then-click e2->e3 must still work");
+            assertEquals(-1, view.grabbedPiece.getPiece(), "Click-then-click must reset grabbedPiece");
+        } finally {
+            view.dispose();
+            session.close();
+        }
+    }
+
+    private static void dispatchSquareMouse(View_Chessboard view, int eventId, int file, int rank) {
+        int x = view.innerXOffset + (file * view.squareSize) + (view.squareSize / 2);
+        int y = view.innerYOffset + ((7 - rank) * view.squareSize) + (view.squareSize / 2);
+        view.dispatchEvent(new MouseEvent(
+                view, eventId, System.currentTimeMillis(),
+                0, x, y, 1, false, MouseEvent.BUTTON1));
+    }
+
+    public static void blockGuiGuardTest() {
+        System.out.println("TEST: isBlockGui() guards across Controller_Board, Chessboard, Moves, and Book (T64)");
+
+        final int boardDim = 500;
+        Model_JFXChess model = new Model_JFXChess();
+        Workspace ws = new Workspace();
+        model.setWorkspace(ws);
+        model.extBook = new PolyglotExt();
+
+        // Build 1. e4 e5 (1... c5) so middle node has parent, multiple children, and legal alternatives.
+        Game seedGame = new Game();
+        seedGame.getRootNode().setBoard(new Board(true));
+        seedGame.applyMove(new Move("e2e4"));
+        GameNode ply1Seed = seedGame.getCurrentNode();
+        seedGame.applyMove(new Move("e7e5"));
+        seedGame.setCurrent(ply1Seed);
+        seedGame.applyMove(new Move("c7c5"));
+        seedGame.setCurrent(ply1Seed);
+
+        GameSession session = ws.createSession(seedGame);
+        Game game = session.getGame();
+        GameNode root = game.getRootNode();
+        GameNode ply1 = root.getVariation(0);
+        game.setCurrent(ply1);
+        model.setGameSession(session);
+
+        Controller_UI ctrlUI = new Controller_UI(model);
+        Controller_Board ctrlBoard = new Controller_Board(model, session);
+        View_Chessboard viewBoard = new View_Chessboard(model, session, ctrlUI, ctrlBoard);
+        View_Book viewBook = new View_Book(model, session, ctrlUI, ctrlBoard);
+
+        AtomicInteger posEvents = new AtomicInteger(0);
+        PropertyChangeListener posListener = evt -> {
+            if ("currentGameNodeChanged".equals(evt.getPropertyName())) {
+                posEvents.incrementAndGet();
+            }
+        };
+        model.addListener(posListener);
+        session.addPropertyChangeListener(posListener);
+
+        try {
+            // 1. All 6 Controller_Board entry points must no-op when isBlockGui() is true.
+            session.setBlockGui(true);
+            int beforeEvents = posEvents.get();
+
+            ctrlBoard.applyMove(new Move("d7d5"));
+            assertEquals(ply1, game.getCurrentNode(), "applyMove must no-op while blocked");
+            assertEquals(2, ply1.getVariations().size(), "applyMove must not add variation while blocked");
+
+            ctrlBoard.moveForward().actionPerformed(null);
+            assertEquals(ply1, game.getCurrentNode(), "moveForward (multi-var) must no-op while blocked");
+
+            ctrlBoard.moveBack().actionPerformed(null);
+            assertEquals(ply1, game.getCurrentNode(), "moveBack must no-op while blocked");
+
+            ctrlBoard.seekToEnd().actionPerformed(null);
+            assertEquals(ply1, game.getCurrentNode(), "seekToEnd must no-op while blocked");
+
+            ctrlBoard.seekToBeginning().actionPerformed(null);
+            assertEquals(ply1, game.getCurrentNode(), "seekToBeginning must no-op while blocked");
+
+            ctrlBoard.goToNode(root.getId());
+            assertEquals(ply1, game.getCurrentNode(), "goToNode must no-op while blocked");
+            assertEquals(beforeEvents, posEvents.get(), "Blocked Controller_Board calls must not fire node events");
+
+            // Also verify single-child moveForward from root while blocked.
+            session.setBlockGui(false);
+            ctrlBoard.seekToBeginning().actionPerformed(null);
+            assertEquals(root, game.getCurrentNode(), "Unblocked seekToBeginning must return to root");
+            session.setBlockGui(true);
+            ctrlBoard.moveForward().actionPerformed(null);
+            assertEquals(root, game.getCurrentNode(), "moveForward (single-var) must no-op while blocked");
+
+            // 2. View_Chessboard drag & release must reset grabbed piece and not apply moves while blocked.
+            viewBoard.setSize(boardDim, boardDim);
+            viewBoard.refreshBackground();
+            assertTrue(viewBoard.squareSize > 0, "Board geometry must be initialized");
+
+            session.setBlockGui(false);
+            dispatchSquareMouse(viewBoard, MouseEvent.MOUSE_PRESSED, 4, 1);
+            assertTrue(viewBoard.grabbedPiece.getPiece() != -1, "Unblocked press must grab piece");
+            session.setBlockGui(true);
+            dispatchSquareMouse(viewBoard, MouseEvent.MOUSE_DRAGGED, 4, 3);
+            assertEquals(-1, viewBoard.grabbedPiece.getPiece(), "Blocked drag must reset grabbedPiece");
+            assertEquals(-1, viewBoard.moveSource.x, "Blocked drag must reset moveSource");
+            assertTrue(!viewBoard.drawGrabbedPiece, "Blocked drag must clear drawGrabbedPiece");
+            assertEquals(root, game.getCurrentNode(), "Blocked drag must not change node");
+
+            session.setBlockGui(false);
+            dispatchSquareMouse(viewBoard, MouseEvent.MOUSE_PRESSED, 4, 1);
+            assertTrue(viewBoard.grabbedPiece.getPiece() != -1, "Unblocked press must grab piece before release");
+            session.setBlockGui(true);
+            dispatchSquareMouse(viewBoard, MouseEvent.MOUSE_RELEASED, 4, 3);
+            assertEquals(-1, viewBoard.grabbedPiece.getPiece(), "Blocked release must reset grabbedPiece");
+            assertEquals(-1, viewBoard.moveSource.x, "Blocked release must reset moveSource");
+            assertTrue(!viewBoard.drawGrabbedPiece, "Blocked release must clear drawGrabbedPiece");
+            assertEquals(root, game.getCurrentNode(), "Blocked release must not apply move");
+
+            // 3. View_Book double-click must no-op while blocked.
+            PolyglotExtEntry bookEntry = new PolyglotExtEntry();
+            bookEntry.setMove("d2d4");
+            bookEntry.setSan("d4");
+            JTable bookTable = viewBook.getTable();
+            ((ExtPolyglotTableModel) bookTable.getModel()).setData(List.of(bookEntry));
+            bookTable.setRowSelectionInterval(0, 0);
+            bookTable.dispatchEvent(new MouseEvent(
+                    bookTable, MouseEvent.MOUSE_CLICKED, System.currentTimeMillis(),
+                    0, 5, 5, 2, false, MouseEvent.BUTTON1));
+            assertEquals(root, game.getCurrentNode(), "Blocked View_Book double-click must not apply move");
+            assertEquals(1, root.getVariations().size(), "Blocked View_Book must not add d4 variation");
+
+            // 4. View_Moves onLinkClick & handleRightClick must no-op while blocked.
+            SwingUtilities.invokeAndWait(() -> {
+                View_Moves viewMoves = new View_Moves(model, session, ctrlUI, ctrlBoard);
+                try {
+                    HyperlinkEvent linkEvt = new HyperlinkEvent(
+                            viewMoves, HyperlinkEvent.EventType.ACTIVATED, null, "#" + ply1.getId());
+                    viewMoves.onLinkClick(linkEvt);
+                    assertEquals(root, game.getCurrentNode(), "Blocked View_Moves link click must not navigate");
+
+                    viewMoves.setBounds(0, 0, 400, 200);
+                    viewMoves.setText("<html><body><a href=\"#" + ply1.getId() + "\">e4</a></body></html>");
+                    viewMoves.doLayout();
+                    String rendered = viewMoves.getDocument().getText(0, viewMoves.getDocument().getLength());
+                    int idx = rendered.indexOf("e4");
+                    assertTrue(idx >= 0, "Move anchor text must exist");
+                    Rectangle2D rect = viewMoves.modelToView2D(idx);
+                    assertTrue(rect != null, "Move anchor must lay out to non-null bounds");
+                    MouseEvent rightClick = new MouseEvent(
+                            viewMoves, MouseEvent.MOUSE_PRESSED, System.currentTimeMillis(),
+                            InputEvent.BUTTON3_DOWN_MASK,
+                            (int) rect.getCenterX(), (int) rect.getCenterY(),
+                            1, true, MouseEvent.BUTTON3);
+                    viewMoves.dispatchEvent(rightClick);
+                    assertEquals(root, game.getCurrentNode(), "Blocked View_Moves right-click must not navigate");
+                } catch (Exception ex) {
+                    throw new AssertionError("Blocked View_Moves check must not throw", ex);
+                } finally {
+                    viewMoves.dispose();
+                }
+            });
+        } catch (Exception ex) {
+            throw new AssertionError("blockGuiGuardTest failed", ex);
+        } finally {
+            model.removeListener(posListener);
+            session.removePropertyChangeListener(posListener);
+            viewBoard.dispose();
+            viewBook.dispose();
+            session.close();
+        }
+    }
+
     private static void verifyMainFrameLafReset() throws Exception {
         if (GraphicsEnvironment.isHeadless()) {
             return;
@@ -3516,6 +4161,381 @@ public final class TestGuiAndEngineRegressions {
         }
     }
 
+    private static void verifyDialogPlayGuards() {
+        if (GraphicsEnvironment.isHeadless()) {
+            return;
+        }
+
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                // MultiPV=true, UCI_LimitStrength=false -> slider must be disabled
+                Engine multiPvOnly = new Engine();
+                multiPvOnly.setName("MultiPvOnly");
+                EngineOption mpv = new EngineOption();
+                mpv.parseUciOptionString("option name MultiPV type spin default 1 min 1 max 4");
+                multiPvOnly.addEngineOption(mpv);
+
+                // MultiPV=false, UCI_LimitStrength=true -> slider must be enabled and elo synced
+                Engine limitOnly = eloEngine(1800, false);
+                limitOnly.setName("LimitStrengthOnly");
+
+                // Order 1: MultiPV-only first, then LimitStrength-only
+                ArrayList<Engine> listA = new ArrayList<>();
+                listA.add(multiPvOnly);
+                listA.add(limitOnly);
+                DialogPlayEngine dlgA = new DialogPlayEngine(null, listA);
+                try {
+                    JList<?> uiList = findComponent(dlgA, JList.class);
+                    JSlider slider = findComponent(dlgA, JSlider.class);
+                    JButton okBtn = findButton(dlgA, "OK");
+                    assertTrue(uiList != null && slider != null && okBtn != null,
+                            "DialogPlayEngine controls must exist");
+                    assertTrue(!slider.isEnabled(),
+                            "MultiPV-only engine must not enable Elo slider");
+                    assertTrue(okBtn.isEnabled(), "OK enabled when engine selected");
+
+                    // Select LimitStrength-only engine: slider enables and elo > 0 without dragging
+                    uiList.setSelectedIndex(1);
+                    assertTrue(slider.isEnabled(),
+                            "LimitStrength-only engine must enable Elo slider");
+                    assertEquals(1800, dlgA.getElo(),
+                            "getElo() must reflect engine Elo without dragging slider");
+                    assertEquals(1, dlgA.getSelectedEngineIdx(), "Selected engine index updated to 1");
+
+                    // Ctrl+click deselection (-1) must not throw and must disable OK
+                    uiList.clearSelection();
+                    assertTrue(!okBtn.isEnabled(),
+                            "Deselecting engine must disable OK button");
+
+                    // Re-selecting restores OK and Elo
+                    uiList.setSelectedIndex(1);
+                    assertTrue(okBtn.isEnabled(), "Re-selecting engine re-enables OK button");
+                    assertEquals(1800, dlgA.getElo(), "Re-selected engine retains Elo 1800");
+                } finally {
+                    dlgA.dispose();
+                }
+
+                // Order 2: LimitStrength-only at index 0 -> getElo() > 0 immediately on open
+                ArrayList<Engine> listB = new ArrayList<>();
+                listB.add(limitOnly);
+                listB.add(multiPvOnly);
+                DialogPlayEngine dlgB = new DialogPlayEngine(null, listB);
+                try {
+                    JList<?> uiList = findComponent(dlgB, JList.class);
+                    JSlider slider = findComponent(dlgB, JSlider.class);
+                    assertTrue(slider.isEnabled(),
+                            "Initial LimitStrength engine must enable Elo slider");
+                    assertTrue(dlgB.getElo() > 0 && dlgB.getElo() == 1800,
+                            "Initial getElo() must be > 0 without dragging slider");
+
+                    uiList.setSelectedIndex(1);
+                    assertTrue(!slider.isEnabled(),
+                            "Switching to MultiPV-only engine must disable Elo slider");
+                } finally {
+                    dlgB.dispose();
+                }
+
+                // Empty engine list must not throw and keeps OK disabled
+                DialogPlayEngine dlgEmpty = new DialogPlayEngine(null, new ArrayList<>());
+                try {
+                    JButton okBtn = findButton(dlgEmpty, "OK");
+                    assertTrue(okBtn != null && !okBtn.isEnabled(),
+                            "Empty DialogPlayEngine must disable OK button");
+                } finally {
+                    dlgEmpty.dispose();
+                }
+
+                // DialogPlayBot: null portrait guard and Ctrl+click deselection guard
+                BotEngine noPortraitBot = new BotEngine();
+                noPortraitBot.setName("Ghost Bot");
+                noPortraitBot.setElo("1200");
+                noPortraitBot.setBio("No portrait resource");
+
+                ArrayList<BotEngine> realBots = BotEngines.createEngines("dummy_sf5");
+                ArrayList<BotEngine> testBots = new ArrayList<>();
+                testBots.add(noPortraitBot);
+                testBots.add(realBots.get(0));
+
+                DialogPlayBot dlgBot = new DialogPlayBot(null, testBots);
+                try {
+                    JList<?> uiList = findComponent(dlgBot, JList.class);
+                    JButton okBtn = findButton(dlgBot, "OK");
+                    assertTrue(uiList != null && okBtn != null, "DialogPlayBot controls must exist");
+                    assertTrue(okBtn.isEnabled(), "Bot with null portrait still enables OK");
+                    assertEquals(0, dlgBot.getBotIndex(), "Initial bot index is 0");
+
+                    uiList.setSelectedIndex(1);
+                    assertEquals(1, dlgBot.getBotIndex(), "Selecting bot 1 updates botIndex");
+                    assertTrue(okBtn.isEnabled(), "OK stays enabled for bot 1");
+
+                    // Ctrl+click deselection (-1) disables OK without corrupting botIndex
+                    uiList.clearSelection();
+                    assertTrue(!okBtn.isEnabled(), "Deselecting bot disables OK");
+                    assertTrue(dlgBot.getBotIndex() >= 0,
+                            "Deselection must not set botIndex to -1");
+
+                    uiList.setSelectedIndex(0);
+                    assertTrue(okBtn.isEnabled(), "Re-selecting null-portrait bot re-enables OK");
+                    assertEquals(0, dlgBot.getBotIndex(), "Re-selecting bot 0 restores botIndex");
+                } finally {
+                    dlgBot.dispose();
+                }
+
+                // Empty bot list must not throw and keeps OK disabled
+                DialogPlayBot dlgEmptyBot = new DialogPlayBot(null, new ArrayList<>());
+                try {
+                    JButton okBtn = findButton(dlgEmptyBot, "OK");
+                    assertTrue(okBtn != null && !okBtn.isEnabled(),
+                            "Empty DialogPlayBot must disable OK button");
+                } finally {
+                    dlgEmptyBot.dispose();
+                }
+            });
+        } catch (Exception e) {
+            throw new AssertionError("verifyDialogPlayGuards failed", e);
+        }
+    }
+
+    private static void verifyEngineOptionParserT61() {
+        // 1. "type" substring inside option name ("backend_type") must not confuse type detection.
+        EngineOption backend = new EngineOption();
+        assertTrue(backend.parseUciOptionString(
+                "option name backend_type type combo default cuda var cuda var cpu"),
+                "Parse option containing 'type' in name");
+        assertEquals("backend_type", backend.name, "backend_type name preserved");
+        assertEquals(EngineOption.EN_OPT_TYPE_COMBO, backend.type, "backend_type parsed as combo");
+        assertEquals("cuda", backend.comboDefault, "backend_type default");
+        assertEquals(List.of("cuda", "cpu"), backend.comboValues, "backend_type combo values");
+
+        // 2. Spaced string path default survives intact.
+        EngineOption tbPath = new EngineOption();
+        assertTrue(tbPath.parseUciOptionString(
+                "option name SyzygyPath type string default C:\\Program Files\\tb"),
+                "Parse spaced string default");
+        assertEquals(EngineOption.EN_OPT_TYPE_STRING, tbPath.type, "Spaced string type");
+        assertEquals("C:\\Program Files\\tb", tbPath.stringDefault, "Spaced string default preserved");
+        assertEquals("C:\\Program Files\\tb", tbPath.stringValue, "Spaced string value preserved");
+
+        // 3. String default containing another UCI type phrase must stay STRING (else-if guard).
+        EngineOption phraseStr = new EngineOption();
+        assertTrue(phraseStr.parseUciOptionString(
+                "option name Notes type string default my type check value"),
+                "Parse string containing 'type check'");
+        assertEquals(EngineOption.EN_OPT_TYPE_STRING, phraseStr.type,
+                "String option must not be reclassified as check");
+        assertEquals("my type check value", phraseStr.stringDefault,
+                "String default containing 'type check' preserved");
+
+        // 4. Multi-word combo default and var entries survive intact and round-trip cleanly.
+        EngineOption multiCombo = new EngineOption();
+        assertTrue(multiCombo.parseUciOptionString(
+                "option name Play Style type combo default Very Aggressive var Solid var Very Aggressive var Risky"),
+                "Parse multi-word combo");
+        assertEquals("Play Style", multiCombo.name, "Multi-word combo name");
+        assertEquals(EngineOption.EN_OPT_TYPE_COMBO, multiCombo.type, "Multi-word combo type");
+        assertEquals("Very Aggressive", multiCombo.comboDefault, "Multi-word combo default");
+        assertEquals("Very Aggressive", multiCombo.comboValue, "Multi-word combo value");
+        assertEquals(List.of("Solid", "Very Aggressive", "Risky"), multiCombo.comboValues,
+                "Multi-word combo vars");
+
+        EngineOption comboRoundTrip = new EngineOption();
+        assertTrue(comboRoundTrip.parseUciOptionString(multiCombo.toUciOptionString()),
+                "Round-trip multi-word combo via toUciOptionString");
+        assertEquals("Very Aggressive", comboRoundTrip.comboDefault, "Round-trip combo default");
+        assertEquals(List.of("Solid", "Very Aggressive", "Risky"), comboRoundTrip.comboValues,
+                "Round-trip combo vars");
+
+        // 5. 64-bit spin bounds clamp cleanly to signed 32-bit int without throwing.
+        EngineOption bigSpin = new EngineOption();
+        assertTrue(bigSpin.parseUciOptionString(
+                "option name Hash64 type spin default 64 min -5000000000 max 4294967295"),
+                "Parse 64-bit spin bounds");
+        assertEquals(EngineOption.EN_OPT_TYPE_SPIN, bigSpin.type, "64-bit spin type");
+        assertEquals(64, bigSpin.spinDefault, "64-bit spin default");
+        assertEquals(Integer.MIN_VALUE, bigSpin.spinMin, "64-bit spin min clamped to Integer.MIN_VALUE");
+        assertEquals(Integer.MAX_VALUE, bigSpin.spinMax, "64-bit spin max clamped to Integer.MAX_VALUE");
+    }
+
+    private static void verifyClampedSpinnersT61() {
+        if (GraphicsEnvironment.isHeadless()) {
+            return;
+        }
+
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                // DialogThreads clamps out-of-range initial values and inverted bounds.
+                DialogThreads dlgHigh = new DialogThreads(null, 1, 4, 16);
+                try {
+                    assertEquals(4, dlgHigh.getNrThreads(), "DialogThreads clamps initial > max");
+                } finally {
+                    dlgHigh.dispose();
+                }
+
+                DialogThreads dlgLow = new DialogThreads(null, 2, 4, 0);
+                try {
+                    assertEquals(2, dlgLow.getNrThreads(), "DialogThreads clamps initial < min");
+                } finally {
+                    dlgLow.dispose();
+                }
+
+                DialogThreads dlgInverted = new DialogThreads(null, 4, 2, 10);
+                try {
+                    assertEquals(4, dlgInverted.getNrThreads(), "DialogThreads normalizes min > max");
+                } finally {
+                    dlgInverted.dispose();
+                }
+
+                // DialogEngineOptions clamps out-of-range/inverted spin options & guards null combo selection.
+                ArrayList<EngineOption> opts = new ArrayList<>();
+                EngineOption spinAbove = new EngineOption();
+                spinAbove.type = EngineOption.EN_OPT_TYPE_SPIN;
+                spinAbove.name = "Hash";
+                spinAbove.spinMin = 1;
+                spinAbove.spinMax = 16;
+                spinAbove.spinDefault = 16;
+                spinAbove.spinValue = 64;
+                opts.add(spinAbove);
+
+                EngineOption spinInverted = new EngineOption();
+                spinInverted.type = EngineOption.EN_OPT_TYPE_SPIN;
+                spinInverted.name = "Contempt";
+                spinInverted.spinMin = 10;
+                spinInverted.spinMax = 4;
+                spinInverted.spinDefault = 10;
+                spinInverted.spinValue = 2;
+                opts.add(spinInverted);
+
+                EngineOption emptyCombo = new EngineOption();
+                emptyCombo.type = EngineOption.EN_OPT_TYPE_COMBO;
+                emptyCombo.name = "EmptyCombo";
+                emptyCombo.comboDefault = "Fallback";
+                emptyCombo.comboValue = "Fallback";
+                opts.add(emptyCombo);
+
+                DialogEngineOptions dlgOpts = new DialogEngineOptions(null, opts);
+                try {
+                    JButton okBtn = findButton(dlgOpts, "OK");
+                    assertTrue(okBtn != null, "DialogEngineOptions OK button exists");
+                    okBtn.doClick();
+                    assertTrue(dlgOpts.isConfirmed(), "DialogEngineOptions OK confirms cleanly");
+                    ArrayList<EngineOption> saved = dlgOpts.getOptions();
+                    assertEquals(16, saved.get(0).spinValue, "Out-of-range spin clamped to max");
+                    assertEquals(10, saved.get(1).spinValue, "Inverted spin normalized to safeMin");
+                    assertEquals("Fallback", saved.get(2).comboValue,
+                            "Null combo selection must not overwrite existing comboValue");
+                } finally {
+                    dlgOpts.dispose();
+                }
+            });
+        } catch (Exception e) {
+            throw new AssertionError("verifyClampedSpinnersT61 failed", e);
+        }
+
+        // Controller_Engine.changeNrThreads clamps initialThreads and restores shortcuts in finally.
+        Model_JFXChess model = new Model_JFXChess();
+        Workspace ws = new Workspace();
+        model.setWorkspace(ws);
+        model.maxCpus = 3; // maxCpusAvail == 2
+        Engine eng = createTestEngine("ThreadClamped", "/bin/eng");
+        eng.setThreads(8); // exceeds maxCpusAvail (2)
+        model.engines.add(eng);
+        Game game = new Game();
+        game.getRootNode().setBoard(new Board(true));
+        GameSession session = ws.createSession(game);
+        session.setActiveEngine(eng.makeCopy());
+        model.setGameSession(session);
+        Controller_Engine ctrl = new Controller_Engine(model);
+
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                Timer closer = new Timer(25, null);
+                closer.addActionListener(evt -> {
+                    for (Window w : Window.getWindows()) {
+                        if (w instanceof DialogThreads dlg && w.isShowing()) {
+                            JButton cancelBtn = findButton(dlg, "Cancel");
+                            if (cancelBtn != null) {
+                                assertEquals(2, dlg.getNrThreads(),
+                                        "changeNrThreads must clamp initial spinner value to maxThreads");
+                                closer.stop();
+                                cancelBtn.doClick();
+                                return;
+                            }
+                        }
+                    }
+                });
+                closer.start();
+                try {
+                    ctrl.changeNrThreads(session).actionPerformed(null);
+                } finally {
+                    closer.stop();
+                }
+            });
+            assertTrue(model.getShortcutsEnabled(),
+                    "changeNrThreads must restore shortcutsEnabled=true");
+        } catch (Exception e) {
+            throw new AssertionError("Controller_Engine.changeNrThreads clamp test failed", e);
+        } finally {
+            session.close();
+        }
+    }
+
+    private static void verifyProbeUciDeadlineT61() {
+        java.lang.reflect.Method probe;
+        try {
+            probe = DialogEngines.class.getDeclaredMethod(
+                    "probeUciCommand", String[].class, String.class, long.class);
+            probe.setAccessible(true);
+        } catch (NoSuchMethodException e) {
+            throw new AssertionError("DialogEngines.probeUciCommand missing", e);
+        }
+
+        String javaExe = resolveJavaExecutable();
+        String cp = System.getProperty("java.class.path");
+
+        // 1. Slow engine (1000ms > old 800ms) succeeds cleanly within 5s deadline.
+        String[] slowCmd = new String[] {
+            javaExe, "-cp", cp, TestGuiAndEngineRegressions.class.getName(),
+            ARG_DUMMY_ENGINE, DummyMode.SLOW_UCI_PROBE.arg
+        };
+        Engine slowEngine = invokeProbe(probe, slowCmd, "/mock/slow", 5_000L);
+        assertEquals("SlowProbeEngine", slowEngine.getName(),
+                "Slow UCI engine past 800ms must still be discovered");
+        assertEquals(1, slowEngine.options.size(), "Slow UCI engine option parsed");
+        assertEquals("backend_type", slowEngine.options.get(0).name, "Parsed backend_type option");
+        assertEquals("Very Aggressive", slowEngine.options.get(0).comboDefault,
+                "Parsed multi-word combo default from probed engine");
+
+        // 2. Immediate-EOF process returns cleanly with empty name and no NPE on readLine() == null.
+        String[] eofCmd = new String[] {
+            javaExe, "-cp", cp, TestGuiAndEngineRegressions.class.getName(),
+            ARG_DUMMY_ENGINE, DummyMode.IMMEDIATE_EOF.arg
+        };
+        Engine eofEngine = invokeProbe(probe, eofCmd, "/mock/eof", 2_000L);
+        assertEquals("", eofEngine.getName(), "Immediate-EOF engine yields empty name without NPE");
+
+        // 3. Hung process stops promptly at wall-clock deadline without hanging.
+        String[] hangCmd = new String[] {
+            javaExe, "-cp", cp, TestGuiAndEngineRegressions.class.getName(),
+            ARG_DUMMY_ENGINE, DummyMode.NO_UCIOK_HANG.arg
+        };
+        long t0 = System.currentTimeMillis();
+        Engine hangEngine = invokeProbe(probe, hangCmd, "/mock/hang", 400L);
+        long elapsed = System.currentTimeMillis() - t0;
+        assertTrue(elapsed < 2_500L, "Hung probe must terminate near deadline, took " + elapsed + "ms");
+        assertTrue(hangEngine != null, "Hung probe returned Engine object");
+    }
+
+    private static Engine invokeProbe(java.lang.reflect.Method probe,
+                                      String[] cmd,
+                                      String path,
+                                      long timeoutMs) {
+        try {
+            return (Engine) probe.invoke(null, (Object) cmd, path, timeoutMs);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError("probeUciCommand invocation failed", e);
+        }
+    }
+
     private static Engine createTestEngine(String name, String path) {
         Engine engine = new Engine();
         engine.setName(name);
@@ -3530,6 +4550,17 @@ public final class TestGuiAndEngineRegressions {
         engine.addEngineOption(multiPv);
 
         return engine;
+    }
+
+    private static <T extends Component> void findComponents(Container root, Class<T> type, List<T> out) {
+        for (Component c : root.getComponents()) {
+            if (type.isInstance(c)) {
+                out.add(type.cast(c));
+            }
+            if (c instanceof Container child) {
+                findComponents(child, type, out);
+            }
+        }
     }
 
     private static <T extends Component> T findComponent(Container root, Class<T> type) {
@@ -3638,6 +4669,21 @@ public final class TestGuiAndEngineRegressions {
         return null;
     }
 
+    private static JRadioButton findRadioButton(Container root, String text) {
+        for (Component c : root.getComponents()) {
+            if (c instanceof JRadioButton rb && text.equals(rb.getText())) {
+                return rb;
+            }
+            if (c instanceof Container child) {
+                JRadioButton found = findRadioButton(child, text);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
     private static void deleteDirQuietly(Path dir) {
         if (dir == null || !Files.exists(dir)) {
             return;
@@ -3692,6 +4738,288 @@ public final class TestGuiAndEngineRegressions {
             if (elo <= BOOK_TIER_MAX_ELO) {
                 assertTrue(plies < Integer.MAX_VALUE, "Bot " + bot.getName() + " must have limited book");
             }
+        }
+    }
+
+    public static void pasteSetupGameChangedTest() {
+        System.out.println("TEST: Paste null guard, Setup/Paste DB detach & gameChanged engine sync (T66)");
+
+        final Path fakeDbPath = Path.of("fake_t66_db.pgn");
+        final String pastedPgn = "1. e4 e5 2. Nf3 Nc6";
+        final String garbageText = "not a fen or chess game @@@";
+        final String customFen = "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1";
+        final int setupDialogPollMs = 30;
+
+        Model_JFXChess model = new Model_JFXChess();
+        Workspace ws = new Workspace();
+        model.setWorkspace(ws);
+        model.extBook = new PolyglotExt();
+
+        GameSession session = ws.createSession(createGameWithMoves("d2d4"));
+        GameSession otherSession = ws.createSession(createGameWithMoves("c2c4"));
+        model.setGameSession(session);
+
+        AtomicReference<String> mockClipboard = new AtomicReference<>();
+        Controller_UI ctrlUi = new Controller_UI(model) {
+            @Override
+            public String readTextFromClipboard() {
+                return mockClipboard.get();
+            }
+        };
+
+        PgnSourceReference dbRef = new PgnSourceReference(fakeDbPath, UUID.randomUUID(), 1L);
+        session.setPgnSourceReference(dbRef);
+        Game originalGame = session.getGame();
+
+        // 1. Null, empty, blank, and garbage clipboard values must not throw or detach DB ref.
+        for (String ignoredInput : new String[]{ null, "", "   \n\t  ", garbageText }) {
+            mockClipboard.set(ignoredInput);
+            ctrlUi.pasteFenOrGame().actionPerformed(null);
+            assertEquals(originalGame, session.getGame(),
+                    "Ignored paste input must keep current game: " + ignoredInput);
+            assertEquals(dbRef, session.getPgnSourceReference(),
+                    "Ignored paste input must keep pgnSourceReference: " + ignoredInput);
+        }
+
+        // 2. Valid FEN paste replaces game and detaches DB source reference.
+        mockClipboard.set("  " + BLACK_TO_MOVE_FEN + "\n");
+        ctrlUi.pasteFenOrGame().actionPerformed(null);
+        assertEquals(BLACK_TO_MOVE_FEN, session.getCurrentBoard().fen(),
+                "Valid FEN paste must load board position");
+        assertEquals(null, session.getPgnSourceReference(),
+                "Valid FEN paste must clear pgnSourceReference");
+
+        // 3. Valid PGN paste replaces game and detaches DB source reference.
+        PgnSourceReference dbRefPgn = new PgnSourceReference(fakeDbPath, UUID.randomUUID(), 2L);
+        session.setPgnSourceReference(dbRefPgn);
+        mockClipboard.set(pastedPgn);
+        ctrlUi.pasteFenOrGame().actionPerformed(null);
+        assertTrue(session.getGame().getRootNode().hasChild(),
+                "Valid PGN paste must load moves");
+        assertEquals(null, session.getPgnSourceReference(),
+                "Valid PGN paste must clear pgnSourceReference");
+
+        // 4. Blocked GUI ignores both pasteFenOrGame() and setupNewPosition().
+        PgnSourceReference dbRefBlocked = new PgnSourceReference(fakeDbPath, UUID.randomUUID(), 3L);
+        session.setPgnSourceReference(dbRefBlocked);
+        Game gameBeforeBlocked = session.getGame();
+        model.setBlockGUI(true);
+        model.setShortcutsEnabled(true);
+
+        mockClipboard.set(customFen);
+        ctrlUi.pasteFenOrGame().actionPerformed(null);
+        assertEquals(gameBeforeBlocked, session.getGame(),
+                "Blocked GUI must ignore pasteFenOrGame()");
+        assertEquals(dbRefBlocked, session.getPgnSourceReference(),
+                "Blocked GUI paste must keep pgnSourceReference");
+
+        ctrlUi.setupNewPosition().actionPerformed(null);
+        assertEquals(gameBeforeBlocked, session.getGame(),
+                "Blocked GUI must ignore setupNewPosition()");
+        assertEquals(dbRefBlocked, session.getPgnSourceReference(),
+                "Blocked GUI setupNewPosition must keep pgnSourceReference");
+        assertTrue(model.getShortcutsEnabled(),
+                "Blocked GUI setupNewPosition must not alter shortcutsEnabled");
+        model.setBlockGUI(false);
+
+        // 5. Confirmed setupNewPosition() replaces game and detaches DB source reference.
+        if (!GraphicsEnvironment.isHeadless()) {
+            try {
+                SwingUtilities.invokeAndWait(() -> {
+                    PgnSourceReference dbRefSetup = new PgnSourceReference(
+                            fakeDbPath, UUID.randomUUID(), 4L);
+                    session.setPgnSourceReference(dbRefSetup);
+                    Game beforeSetup = session.getGame();
+
+                    Timer autoConfirm = new Timer(setupDialogPollMs, null);
+                    autoConfirm.addActionListener(evt -> {
+                        for (Window w : Window.getWindows()) {
+                            if (w instanceof DialogSetupPosition && w.isShowing()) {
+                                JButton btnOk = findButton(w, "OK");
+                                if (btnOk != null && btnOk.isEnabled()) {
+                                    autoConfirm.stop();
+                                    btnOk.doClick();
+                                }
+                            }
+                        }
+                    });
+                    autoConfirm.start();
+                    try {
+                        ctrlUi.setupNewPosition().actionPerformed(null);
+                    } finally {
+                        autoConfirm.stop();
+                    }
+
+                    assertTrue(session.getGame() != beforeSetup,
+                            "Confirmed setupNewPosition() must replace game");
+                    assertEquals(null, session.getPgnSourceReference(),
+                            "Confirmed setupNewPosition() must clear pgnSourceReference");
+                    assertTrue(model.getShortcutsEnabled(),
+                            "setupNewPosition() must restore shortcutsEnabled");
+                });
+            } catch (Exception ex) {
+                throw new AssertionError("setupNewPosition() test failed", ex);
+            }
+        }
+
+        // 6. Controller_Engine reacts to game replacement on gameChanged, not tab switching.
+        Path tempDir = null;
+        Engine origSelectedAnalysis = model.selectedAnalysisEngine;
+        Controller_Engine ctrlEngine = new Controller_Engine(model);
+        try {
+            tempDir = Files.createTempDirectory("jfxchess_t66_");
+            Path analysisLog = tempDir.resolve("analysis_t66.log");
+            Engine liveAnalysisEng = createLiveMockEngine(
+                    "T66Analysis", createPlayLogScript(tempDir, "ana_t66", analysisLog));
+            model.selectedAnalysisEngine = liveAnalysisEng;
+
+            ctrlEngine.activateAnalysisMode(session);
+            assertEquals(Model_JFXChess.MODE_ANALYSIS, session.getMode(),
+                    "Analysis mode must be active");
+            assertTrue(waitUntil(() -> countLogExact(analysisLog, "go infinite") >= 1, CHILD_BOOT_TIMEOUT_MS),
+                    "Initial analysis go infinite not observed");
+
+            // Switching tabs and back must not resend position/go infinite.
+            int goCountBeforeSwitch = countLogExact(analysisLog, "go infinite");
+            model.setGameSession(otherSession);
+            model.setGameSession(session);
+            assertEquals(Model_JFXChess.MODE_ANALYSIS, session.getMode(),
+                    "Tab switch must keep MODE_ANALYSIS");
+
+            // Pasting a custom FEN while in MODE_ANALYSIS must push the new position to engine.
+            mockClipboard.set(customFen);
+            ctrlUi.pasteFenOrGame().actionPerformed(null);
+            assertTrue(waitUntil(() -> hasLogPrefix(analysisLog, "position fen " + customFen), CHILD_BOOT_TIMEOUT_MS),
+                    "MODE_ANALYSIS must send pasted FEN position on gameChanged");
+            assertTrue(waitUntil(() -> countLogExact(analysisLog, "go infinite") > goCountBeforeSwitch,
+                            CHILD_BOOT_TIMEOUT_MS),
+                    "MODE_ANALYSIS must restart go infinite on gameChanged");
+
+            // Play / Playout modes: tab switch preserves mode, game replacement stops and resets.
+            int[] playModes = {
+                Model_JFXChess.MODE_PLAY_WHITE,
+                Model_JFXChess.MODE_PLAY_BLACK,
+                Model_JFXChess.MODE_PLAYOUT_POSITION
+            };
+            for (int playMode : playModes) {
+                session.setMode(playMode);
+                model.setBlockGUI(true);
+                model.setGameSession(otherSession);
+                model.setGameSession(session);
+                assertEquals(playMode, session.getMode(),
+                        "Tab switch must preserve play/playout mode " + playMode);
+
+                model.setGame(createGameWithMoves("e2e4"));
+                assertEquals(Model_JFXChess.MODE_ENTER_MOVES, session.getMode(),
+                        "Game replacement must reset play/playout mode " + playMode + " to MODE_ENTER_MOVES");
+                assertTrue(!session.isBlockGui() && !model.isBlockGUI(),
+                        "Game replacement from play/playout mode must unlock GUI");
+            }
+        } catch (AssertionError ae) {
+            throw ae;
+        } catch (Exception ex) {
+            throw new AssertionError("pasteSetupGameChangedTest engine check failed", ex);
+        } finally {
+            model.selectedAnalysisEngine = origSelectedAnalysis;
+            for (GameSession s : new ArrayList<>(ws.getSessions())) {
+                s.close();
+            }
+            deleteDirQuietly(tempDir);
+        }
+    }
+
+    public static void gameTabHeaderAndHighlightTest() {
+        System.out.println("TEST: View_GameTab dark-theme highlight contrast and header NPE/HTML escape (T69)");
+
+        Model_JFXChess model = new Model_JFXChess();
+        Workspace ws = new Workspace();
+        model.setWorkspace(ws);
+        Game seed = createGameWithMoves("e2e4");
+        GameSession session = ws.createSession(seed);
+        Game game = session.getGame();
+        game.goToLeaf();
+        model.setGameSession(session);
+        Controller_UI ctrlUI = new Controller_UI(model);
+        Controller_Engine ctrlEngine = new Controller_Engine(model);
+
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                Object origTextPaneBg = UIManager.getDefaults().get("TextPane.selectionBackground");
+                Object origLafTextPaneBg = UIManager.getLookAndFeelDefaults().get("TextPane.selectionBackground");
+                Object origListBg = UIManager.getDefaults().get("List.selectionBackground");
+                View_GameTab tab = new View_GameTab(model, session, ctrlUI, ctrlEngine);
+                try {
+                    JLabel headerLabel = findComponent(tab, JLabel.class);
+                    View_Moves viewMoves = findComponent(tab, View_Moves.class);
+                    assertTrue(headerLabel != null && viewMoves != null,
+                            "View_GameTab must contain gameHeader JLabel and View_Moves");
+
+                    // 1. clearHeaders() omits Site and resetHeaders() omits Date -> must not throw NPE or show "null"
+                    game.clearHeaders();
+                    tab.propertyChange(new PropertyChangeEvent(session, "pgnHeadersChanged", null, null));
+                    assertTrue(!headerLabel.getText().contains("null"),
+                            "Cleared headers must not render literal 'null': " + headerLabel.getText());
+
+                    game.resetHeaders();
+                    tab.propertyChange(new PropertyChangeEvent(session, "pgnHeadersChanged", null, null));
+                    assertTrue(!headerLabel.getText().contains("null"),
+                            "Reset headers with absent Date must not throw NPE or render 'null': "
+                                    + headerLabel.getText());
+
+                    // 2. HTML-sensitive characters in PGN headers must be escaped
+                    game.setHeader("White", "A <B> & C");
+                    game.setHeader("Black", "D > E");
+                    game.setHeader("Site", "<Club & Hall>");
+                    game.setHeader("Date", "2026.<01>.01");
+                    tab.propertyChange(new PropertyChangeEvent(session, "pgnHeadersChanged", null, null));
+                    String html = headerLabel.getText();
+                    assertTrue(html.contains("A &lt;B&gt; &amp; C"),
+                            "White header must HTML-escape <, >, &: " + html);
+                    assertTrue(html.contains("D &gt; E"),
+                            "Black header must HTML-escape >: " + html);
+                    assertTrue(html.contains("&lt;Club &amp; Hall&gt;"),
+                            "Site header must HTML-escape <, >, &: " + html);
+                    assertTrue(html.contains("2026.&lt;01&gt;.01"),
+                            "Date header must HTML-escape <, >: " + html);
+                    assertTrue(!html.contains("<B>") && !html.contains("<Club"),
+                            "Raw unescaped tags must not appear in header HTML: " + html);
+
+                    // 3. Move highlight uses TextPane.selectionBackground, falling back to List.selectionBackground
+                    Color darkSel = new Color(0x21, 0x42, 0x83);
+                    Color listSel = new Color(0x33, 0x55, 0x77);
+                    UIManager.put("TextPane.selectionBackground", darkSel);
+                    UIManager.put("List.selectionBackground", listSel);
+                    tab.updateUI();
+
+                    Highlighter.Highlight[] highlights = viewMoves.getHighlighter().getHighlights();
+                    assertEquals(1, highlights.length, "Active move must have exactly 1 highlight");
+                    Color applied = ((DefaultHighlighter.DefaultHighlightPainter) highlights[0].getPainter())
+                            .getColor();
+                    assertEquals(darkSel, applied,
+                            "Move highlight must use TextPane.selectionBackground");
+
+                    UIManager.put("TextPane.selectionBackground", null);
+                    UIManager.getLookAndFeelDefaults().remove("TextPane.selectionBackground");
+                    tab.updateUI();
+                    highlights = viewMoves.getHighlighter().getHighlights();
+                    assertEquals(1, highlights.length, "Active move must remain highlighted on fallback");
+                    Color fallbackApplied = ((DefaultHighlighter.DefaultHighlightPainter) highlights[0].getPainter())
+                            .getColor();
+                    assertEquals(listSel, fallbackApplied,
+                            "Move highlight must fall back to List.selectionBackground");
+                } finally {
+                    UIManager.put("TextPane.selectionBackground", origTextPaneBg);
+                    UIManager.getLookAndFeelDefaults().put("TextPane.selectionBackground", origLafTextPaneBg);
+                    UIManager.put("List.selectionBackground", origListBg);
+                    tab.dispose();
+                }
+            });
+        } catch (AssertionError ae) {
+            throw ae;
+        } catch (Exception ex) {
+            throw new AssertionError("gameTabHeaderAndHighlightTest failed", ex);
+        } finally {
+            session.close();
         }
     }
 

@@ -19,6 +19,7 @@
 package org.asdfjkl.jfxchess.gui;
 
 import com.formdev.flatlaf.extras.FlatSVGIcon;
+import org.asdfjkl.jfxchess.lib.Game;
 import org.asdfjkl.jfxchess.lib.HtmlPrinter;
 
 import javax.swing.*;
@@ -31,10 +32,19 @@ import java.awt.*;
 import java.beans.PropertyChangeEvent;
 import java.beans.PropertyChangeListener;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 
 public class View_GameTab extends JPanel implements PropertyChangeListener {
+
+    private static final String TAG_WHITE = "White";
+    private static final String TAG_BLACK = "Black";
+    private static final String TAG_SITE = "Site";
+    private static final String TAG_DATE = "Date";
+    private static final String UI_TEXTPANE_SEL_BG = "TextPane.selectionBackground";
+    private static final String UI_LIST_SEL_BG = "List.selectionBackground";
+    private static final String HTML_AMP = "&amp;";
+    private static final String HTML_LT = "&lt;";
+    private static final String HTML_GT = "&gt;";
 
     private final Model_JFXChess model;
     private final GameSession gameSession;
@@ -342,16 +352,64 @@ public class View_GameTab extends JPanel implements PropertyChangeListener {
         chessboard.repaint();
     }
 
-    private void updatePgnHeaders() {
-        HashMap<String, String> pgnHeaders = gameSession.getGame().getPgnHeaders();
-        String newGameInfo = "<html><div style='text-align:center;'>" +
-                pgnHeaders.get("White") + " - " +
-                pgnHeaders.get("Black") + "<br>" +
-                pgnHeaders.get("Site");
-        if (!pgnHeaders.get("Date").isEmpty()) {
-            newGameInfo += ", " + pgnHeaders.get("Date");
+    // Escape HTML markup characters so raw PGN header values render verbatim in Swing labels.
+    private static String escapeHtml(String text) {
+        if (text == null || text.isEmpty()) {
+            return "";
         }
-        gameHeader.setText(newGameInfo + "</div></html>");
+
+        StringBuilder escaped = new StringBuilder(text.length());
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            switch (c) {
+                case '&':
+                    escaped.append(HTML_AMP);
+                    break;
+                case '<':
+                    escaped.append(HTML_LT);
+                    break;
+                case '>':
+                    escaped.append(HTML_GT);
+                    break;
+                default:
+                    escaped.append(c);
+                    break;
+            }
+        }
+        return escaped.toString();
+    }
+
+    // Resolve theme-aware selection color so highlighted moves remain legible in dark themes.
+    private static Color resolveHighlightColor() {
+        Color color = UIManager.getColor(UI_TEXTPANE_SEL_BG);
+        if (color == null) {
+            color = UIManager.getColor(UI_LIST_SEL_BG);
+        }
+        return (color != null) ? color : Color.LIGHT_GRAY;
+    }
+
+    @Override
+    public void updateUI() {
+        super.updateUI();
+        if (viewMoves != null && gameSession != null) {
+            updateHighlightedMove();
+        }
+    }
+
+    private void updatePgnHeaders() {
+        Game game = gameSession.getGame();
+        String white = escapeHtml(game.getHeader(TAG_WHITE));
+        String black = escapeHtml(game.getHeader(TAG_BLACK));
+        String site = escapeHtml(game.getHeader(TAG_SITE));
+        String date = game.getHeader(TAG_DATE);
+
+        StringBuilder headerHtml = new StringBuilder("<html><div style='text-align:center;'>");
+        headerHtml.append(white).append(" - ").append(black).append("<br>").append(site);
+        if (!date.isEmpty()) {
+            headerHtml.append(", ").append(escapeHtml(date));
+        }
+        headerHtml.append("</div></html>");
+        gameHeader.setText(headerHtml.toString());
     }
 
     private void updateHighlightedMove() {
@@ -377,7 +435,7 @@ public class View_GameTab extends JPanel implements PropertyChangeListener {
             currentHighlight = highlighter.addHighlight(
                     element.getStartOffset(),
                     element.getEndOffset(),
-                    new DefaultHighlighter.DefaultHighlightPainter(Color.LIGHT_GRAY)
+                    new DefaultHighlighter.DefaultHighlightPainter(resolveHighlightColor())
             );
         } catch (BadLocationException exception) {
             throw new IllegalStateException("Unable to highlight the current move", exception);

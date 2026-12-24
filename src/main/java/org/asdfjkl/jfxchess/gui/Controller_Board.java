@@ -40,6 +40,9 @@ public class Controller_Board {
     }
 
     public void applyMove(Move m) {
+        if (gameSession.isBlockGui()) {
+            return;
+        }
 
         gameSession.applyMove(m);
         model.notifySessionPositionChanged(gameSession);
@@ -57,6 +60,9 @@ public class Controller_Board {
 
     public ActionListener moveForward() {
         return e -> {
+            if (gameSession.isBlockGui()) {
+                return;
+            }
             ArrayList<GameNode> variations = gameSession.getGame().getCurrentNode().getVariations();
             if (variations.size() > 1) {
                 ArrayList<String> nextMoves = new ArrayList<>();
@@ -82,6 +88,9 @@ public class Controller_Board {
 
     public ActionListener moveBack() {
         return e -> {
+            if (gameSession.isBlockGui()) {
+                return;
+            }
             gameSession.goToParent();
             model.notifySessionPositionChanged(gameSession);
         };
@@ -89,6 +98,9 @@ public class Controller_Board {
 
     public ActionListener seekToEnd() {
         return e -> {
+            if (gameSession.isBlockGui()) {
+                return;
+            }
             gameSession.seekToEnd();
             model.notifySessionPositionChanged(gameSession);
         };
@@ -96,12 +108,18 @@ public class Controller_Board {
 
     public ActionListener seekToBeginning() {
         return e -> {
+            if (gameSession.isBlockGui()) {
+                return;
+            }
             gameSession.seekToBeginning();
             model.notifySessionPositionChanged(gameSession);
         };
     }
 
     public void goToNode(int node) {
+        if (gameSession.isBlockGui()) {
+            return;
+        }
         gameSession.goToNode(node);
         model.notifySessionPositionChanged(gameSession);
     }

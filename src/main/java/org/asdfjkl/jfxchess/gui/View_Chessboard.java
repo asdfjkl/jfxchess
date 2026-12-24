@@ -84,6 +84,8 @@ public class View_Chessboard extends JPanel
 
     // Keeps split panes from shrinking the board to nothing.
     private static final int MIN_SIZE_BASE = 200;
+    private static final String UCI_NULL_MOVE = "0000";
+    private static final double MIN_ARROW_LENGTH = 1e-6;
 
     private BufferedImage bufferedBackground;
 
@@ -142,43 +144,53 @@ public class View_Chessboard extends JPanel
 
     public void refreshBackground() {
 
-        if(bufferedBackground != null && !backgroundNeedsRefresh) {
+        int width = getWidth();
+        int height = getHeight();
+        if (width <= 0 || height <= 0) {
+            squareSize = 0;
+            backgroundNeedsRefresh = true;
             return;
         }
 
-        bufferedBackground = new BufferedImage(getWidth(), getHeight(),
+        if (bufferedBackground != null && !backgroundNeedsRefresh
+                && squareSize > 0
+                && bufferedBackground.getWidth() == width
+                && bufferedBackground.getHeight() == height) {
+            return;
+        }
+
+        // size of real board incl. corner
+        double minWidthHeight = Math.min(height, width);
+
+        // spare 2 percent left and right
+        int outerMargin = (int) (minWidthHeight * 0.05);
+        int boardSize = (int) (minWidthHeight - (2 * outerMargin));
+
+        int xOffset = outerMargin;
+        if (width > height) {
+            int surplus = width - height;
+            xOffset += surplus / 2;
+        }
+
+        int borderMargin = 18; // (int) (minWidthHeight * 0.03);
+        int computedSquareSize = ((boardSize - (2 * borderMargin)) / 8);
+        if (computedSquareSize <= 0) {
+            squareSize = 0;
+            backgroundNeedsRefresh = true;
+            return;
+        }
+        squareSize = computedSquareSize;
+        innerXOffset = (xOffset + borderMargin);
+        innerYOffset = (outerMargin + borderMargin);
+
+        bufferedBackground = new BufferedImage(width, height,
                 BufferedImage.TYPE_INT_ARGB);
 
         Graphics2D g2 = bufferedBackground.createGraphics();
 
         // fill background
         g2.setColor(model.getBoardStyle().getDarkSquareColor());
-        g2.fillRect(0, 0, getWidth(), getHeight());
-
-        // setup font size
-        //FontMetrics fm = g2.getFontMetrics();
-        //int x = (getWidth() - fm.stringWidth(text)) / 2;
-        //int y = (getHeight() + fm.getAscent()) / 2;
-
-        // size of real board incl. corner
-        double height = this.getHeight();
-        double width = this.getWidth();
-        double minWidthHeight = Math.min(height, width);
-
-        // spare 2 percent left and right
-        int outerMargin = (int) (minWidthHeight * 0.05);
-        int boardSize = (int) (minWidthHeight - (2*outerMargin));
-
-        int xOffset = outerMargin;
-        if(width > height) {
-            int surplus = (int) (width - height);
-            xOffset += surplus/2;
-        }
-
-        int borderMargin = 18; // (int) (minWidthHeight * 0.03);
-        squareSize = ((boardSize - (2* borderMargin)) / 8);
-        innerXOffset = (xOffset + borderMargin);
-        innerYOffset = (outerMargin + borderMargin);
+        g2.fillRect(0, 0, width, height);
 
         // paint board inc. margin with letters & numbers
         g2.setColor(model.getBoardStyle().getBorderColor());
@@ -188,10 +200,14 @@ public class View_Chessboard extends JPanel
         // to highlight those squares
         Point lastMoveFrom = null;
         Point lastMoveTo = null;
-        if(gameSession.getGame().getCurrentNode().getMove() != null) {
-            Move m = gameSession.getGame().getCurrentNode().getMove();
-            lastMoveFrom = Board.internalToXY(m.getMoveSourceSquare());
-            lastMoveTo = Board.internalToXY(m.getMoveTargetSquare());
+        Move move = gameSession.getGame().getCurrentNode().getMove();
+        if (move != null && !UCI_NULL_MOVE.equals(move.getUci())) {
+            int source = move.getMoveSourceSquare();
+            int target = move.getMoveTargetSquare();
+            if (isValidMailboxSquare(source) && isValidMailboxSquare(target)) {
+                lastMoveFrom = Board.internalToXY(source);
+                lastMoveTo = Board.internalToXY(target);
+            }
         }
 
         // paint squares
@@ -323,66 +339,76 @@ public class View_Chessboard extends JPanel
         backgroundNeedsRefresh = false;
     }
 
+    // Valid 10x12 mailbox squares span A1 (21) through H8 (98) with files 1..8.
+    private static boolean isValidMailboxSquare(int sq) {
+        if (sq < A1 || sq > H8) {
+            return false;
+        }
+        int col = sq % 10;
+        return col >= 1 && col <= 8;
+    }
+
     @Override
     public void paintComponent(Graphics g) {
 
         super.paintComponent(g);
 
+        // Paint on a child copy so Swing's caller Graphics is never disposed.
+        Graphics2D g2 = (Graphics2D) g.create();
+        try {
+            refreshBackground();
+            if (bufferedBackground == null || squareSize <= 0) {
+                return;
+            }
+            g2.drawImage(bufferedBackground, 0, 0, null);
 
-        // fill background
-        Graphics2D g2 = (Graphics2D) g;
-        //g2.scale(outputScaleX, outputScaleX);
-        refreshBackground();
-        g2.drawImage(bufferedBackground, 0, 0, null);
+            // paint colored fields
+            for(ColoredField coloredField : gameSession.getGame().getCurrentNode().getColoredFields()) {
 
-        // paint colored fields
-        for(ColoredField coloredField : gameSession.getGame().getCurrentNode().getColoredFields()) {
+                int i = coloredField.x;
+                int j = coloredField.y;
 
-            int i = coloredField.x;
-            int j = coloredField.y;
+                int x = (innerXOffset) + (i*squareSize);
+                int y = (innerYOffset) + ((7-j)*squareSize);
+                if(gameSession.getFlipBoard()) {
+                    x = innerXOffset+((7-i)*squareSize);
+                    y = (innerYOffset) + (j*squareSize);
+                }
 
-            int x = (innerXOffset) + (i*squareSize);
-            int y = (innerYOffset) + ((7-j)*squareSize);
-            if(gameSession.getFlipBoard()) {
-                x = innerXOffset+((7-i)*squareSize);
-                y = (innerYOffset) + (j*squareSize);
+                g2.setColor(fieldColor(coloredField.color));
+                g2.fillRect(x,y,squareSize,squareSize);
             }
 
-            g2.setColor(fieldColor(coloredField.color));
-            g2.fillRect(x,y,squareSize,squareSize);
-        }
-
-        // draw grabbed piece
-        if(drawGrabbedPiece) {
-            int offset = squareSize / 2;
-            Image pieceImage = pieceImageProvider.getImage(grabbedPiece.getPiece(),
-                    (int) (squareSize * this.outputScaleX), model.getBoardStyle().getPieceStyle());
-            g2.drawImage(pieceImage, (int) (grabbedPiece.getCurrentXLocation() - offset),
-                    (int) (grabbedPiece.getCurrentYLocation() - offset), squareSize, squareSize, null);
-        }
-
-        // draw arrows
-        ArrayList<Arrow> arrows = gameSession.getGame().getCurrentNode().getArrows();
-        if(arrows != null) {
-            for (Arrow ai : gameSession.getGame().getCurrentNode().getArrows()) {
-                drawArrow(g2, ai, arrowColor(ai.color), innerXOffset, innerYOffset);
+            // draw grabbed piece
+            if(drawGrabbedPiece) {
+                int offset = squareSize / 2;
+                Image pieceImage = pieceImageProvider.getImage(grabbedPiece.getPiece(),
+                        (int) (squareSize * this.outputScaleX), model.getBoardStyle().getPieceStyle());
+                g2.drawImage(pieceImage, (int) (grabbedPiece.getCurrentXLocation() - offset),
+                        (int) (grabbedPiece.getCurrentYLocation() - offset), squareSize, squareSize, null);
             }
-        }
 
-        // draw currently grabbed arrow
-        if(drawGrabbedArrow
-                && grabbedArrow.xFrom != -1 && grabbedArrow.yFrom != -1
-                && grabbedArrow.xTo != -1 && grabbedArrow.yTo != -1
-                && ((grabbedArrow.xFrom != grabbedArrow.xTo) || (grabbedArrow.yFrom != grabbedArrow.yTo))) {
-            drawArrow(g2, grabbedArrow, grabArrowColor(grabbedArrow.color), innerXOffset, innerYOffset);
-        }
+            // draw arrows
+            ArrayList<Arrow> arrows = gameSession.getGame().getCurrentNode().getArrows();
+            if(arrows != null) {
+                for (Arrow ai : gameSession.getGame().getCurrentNode().getArrows()) {
+                    drawArrow(g2, ai, arrowColor(ai.color), innerXOffset, innerYOffset);
+                }
+            }
 
-        g2.dispose();
+            // draw currently grabbed arrow
+            if(drawGrabbedArrow
+                    && grabbedArrow.xFrom != -1 && grabbedArrow.yFrom != -1
+                    && grabbedArrow.xTo != -1 && grabbedArrow.yTo != -1
+                    && ((grabbedArrow.xFrom != grabbedArrow.xTo) || (grabbedArrow.yFrom != grabbedArrow.yTo))) {
+                drawArrow(g2, grabbedArrow, grabArrowColor(grabbedArrow.color), innerXOffset, innerYOffset);
+            }
+        } finally {
+            g2.dispose();
+        }
     }
 
     private void drawArrow(Graphics2D g2, Arrow arrow, Color color, int boardOffsetX, int boardOffsetY) {
-
-        g2.fillRect(50, 50, 4,4);
 
         int xFrom = 0;
         int xTo = 0;
@@ -414,6 +440,9 @@ public class View_Chessboard extends JPanel
         double dy = toPoint.getY() - fromPoint.getY();
 
         double length = Math.sqrt(dx * dx + dy * dy);
+        if (length < MIN_ARROW_LENGTH) {
+            return;
+        }
 
         double unitDx = dx / length;
         double unitDy = dy / length;
@@ -538,6 +567,15 @@ public class View_Chessboard extends JPanel
 
 
     private void handleMouseDragged(MouseEvent me) {
+        if (gameSession.isBlockGui()) {
+            boolean hadGrab = drawGrabbedPiece || drawGrabbedArrow;
+            drawGrabbedArrow = false;
+            resetMove();
+            if (hadGrab) {
+                backgroundNeedsRefresh = true;
+            }
+            return;
+        }
 
         if(drawGrabbedPiece && grabbedPiece.getPiece() != -1) {
             grabbedPiece.setCurrentXLocation(me.getX());
@@ -556,13 +594,24 @@ public class View_Chessboard extends JPanel
     }
 
     private void handleMouseReleased(MouseEvent me) {
+        if (gameSession.isBlockGui()) {
+            boolean hadGrab = drawGrabbedPiece || drawGrabbedArrow;
+            drawGrabbedArrow = false;
+            resetMove();
+            if (hadGrab) {
+                backgroundNeedsRefresh = true;
+            }
+            return;
+        }
 
         int mouseButton = me.getButton();
         if(mouseButton == BUTTON1) {
             drawGrabbedPiece = false;
             Point boardPos = getBoardPosition(me.getX(), me.getY());
-            Board b = gameSession.getGame().getCurrentNode().getBoard();
-            if (boardPos != null && grabbedPiece.getPiece() != -1) {
+            if (boardPos == null) {
+                resetMove();
+            } else if (grabbedPiece.getPiece() != -1) {
+                Board b = gameSession.getGame().getCurrentNode().getBoard();
                 if (!(boardPos.x == moveSource.x && boardPos.y == moveSource.y)) {
                     Move m = new Move(moveSource.x, moveSource.y, boardPos.x, boardPos.y);
                     if (b.isLegalAndPromotes(m)) {
@@ -581,6 +630,7 @@ public class View_Chessboard extends JPanel
                         resetMove();
                     } else if (b.isLegal(m)) {
                         controller_Board.applyMove(m);
+                        resetMove();
                     } else {
                         resetMove();
                     }
@@ -717,6 +767,7 @@ public class View_Chessboard extends JPanel
     @Override
     public void propertyChange(PropertyChangeEvent evt) {
         if ("boardFlipped".equals(evt.getPropertyName())) {
+            resetMove();
             backgroundNeedsRefresh = true;
             repaint();
         }
@@ -726,11 +777,13 @@ public class View_Chessboard extends JPanel
             repaint();
         }
         if ("currentGameNodeChanged".equals(evt.getPropertyName())) {
+            resetMove();
             backgroundNeedsRefresh = true;
             repaint();
         }
         if ("gameChanged".equals(evt.getPropertyName())
                 || "treeChanged".equals(evt.getPropertyName())) {
+            resetMove();
             backgroundNeedsRefresh = true;
             repaint();
         }

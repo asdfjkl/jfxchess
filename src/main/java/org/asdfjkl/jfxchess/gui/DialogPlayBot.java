@@ -200,7 +200,6 @@ public class DialogPlayBot extends JDialog {
         botList.addListSelectionListener(e -> {
             if (!e.getValueIsAdjusting()) {
                 updateOpponent(botList.getSelectedIndex());
-                botIndex = botList.getSelectedIndex();
             }
         });
 
@@ -215,6 +214,7 @@ public class DialogPlayBot extends JDialog {
             return;
         }
         okButton.setEnabled(true);
+        botIndex = index;
 
         String name =  botEngines.get(index).getName();
         String elo = botEngines.get(index).getElo();
