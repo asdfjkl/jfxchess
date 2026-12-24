@@ -319,6 +319,7 @@ public class Main {
             case "board-markup-persistence-test" -> TestBoardMarkupPersistence.runAll();
             case "tab-engine-mismatch-test" -> TabEngineMismatchTest.runAll();
             case "core-rules-search-test" -> TestCoreRulesAndSearch.runAll();
+            case "file-drop-target-test" -> TestFileDropTarget.runAll();
             case "gui-engine-regressions-test" -> TestGuiAndEngineRegressions.runAll();
             default -> {
                 return false;

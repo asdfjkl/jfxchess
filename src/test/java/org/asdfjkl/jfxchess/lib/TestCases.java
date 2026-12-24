@@ -32,6 +32,7 @@ import org.asdfjkl.jfxchess.gui.Controller_Pgn;
 import org.asdfjkl.jfxchess.gui.Controller_UI;
 import org.asdfjkl.jfxchess.gui.DialogCreateBook;
 import org.asdfjkl.jfxchess.gui.DialogSave;
+import org.asdfjkl.jfxchess.gui.DialogSearchGames;
 import org.asdfjkl.jfxchess.gui.Engine;
 import org.asdfjkl.jfxchess.gui.EngineSession;
 import org.asdfjkl.jfxchess.gui.EngineThread;
@@ -83,6 +84,7 @@ import javax.swing.JToolBar;
 import javax.swing.LookAndFeel;
 import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
+import javax.swing.Timer;
 import javax.swing.UIManager;
 import javax.swing.plaf.FontUIResource;
 import javax.swing.table.TableCellEditor;
@@ -98,6 +100,7 @@ import java.awt.Graphics2D;
 import java.awt.Rectangle;
 import java.awt.Window;
 import java.awt.event.ActionEvent;
+import java.awt.event.InputEvent;
 import java.awt.event.MouseEvent;
 import java.awt.image.BufferedImage;
 import java.beans.PropertyChangeListener;
@@ -3108,8 +3111,92 @@ public class TestCases {
         verifyTabHeaderOnPgnEdit();
         verifyTabContextMenu();
         verifyTabListenerCleanup();
+        verifyInactiveTabClosePreservesFocus();
 
         System.out.println("TEST: browser tab behavior passed");
+    }
+
+    // Regression M16.6 (T72): closing an inactive tab via its close button must preserve active tab focus,
+    // and sidebar rail SVG icon must not double-scale.
+    private void verifyInactiveTabClosePreservesFocus() {
+        if (java.awt.GraphicsEnvironment.isHeadless()) {
+            return;
+        }
+
+        Model_JFXChess model = new Model_JFXChess();
+        Workspace ws = new Workspace();
+        model.setWorkspace(ws);
+
+        Game g1 = new Game();
+        g1.getRootNode().setBoard(new Board(true));
+        g1.setHeader("White", "Alpha");
+        GameSession s1 = model.openGameInNewSession(g1);
+
+        Game g2 = new Game();
+        g2.getRootNode().setBoard(new Board(true));
+        g2.setHeader("White", "Beta");
+        GameSession s2 = model.openGameInNewSession(g2);
+
+        Game g3 = new Game();
+        g3.getRootNode().setBoard(new Board(true));
+        g3.setHeader("White", "Gamma");
+        GameSession s3 = model.openGameInNewSession(g3);
+
+        View_MainFrame frame = null;
+        try {
+            View_MainFrame[] holder = new View_MainFrame[1];
+            SwingUtilities.invokeAndWait(() -> holder[0] = new View_MainFrame(model));
+            frame = holder[0];
+            View_MainFrame currentFrame = frame;
+
+            SwingUtilities.invokeAndWait(() -> {
+                // Verify sidebar rail icon uses unscaled base size (16 -> UIScale.scale(16), not double-scaled)
+                AbstractButton railBtn = findFirstComponent(currentFrame.getSidebarHost(), AbstractButton.class);
+                if (railBtn != null && railBtn.getIcon() instanceof FlatSVGIcon svgIcon) {
+                    int expected = UIScale.scale(16);
+                    if (svgIcon.getIconWidth() != expected) {
+                        throw new AssertionError("Expected rail icon width " + expected
+                                + ", got " + svgIcon.getIconWidth());
+                    }
+                }
+
+                // Active tab is s3; close inactive tab s2 via its close button
+                if (ws.getActiveSession() != s3) {
+                    throw new AssertionError("Expected s3 active before closing inactive tab s2");
+                }
+                BrowserTabItem s2Item = findTabItemForSession(currentFrame, s2);
+                if (s2Item == null) {
+                    throw new AssertionError("Tab item for s2 not found");
+                }
+                TabIconButton closeBtn = findFirstComponent(s2Item, TabIconButton.class);
+                if (closeBtn == null) {
+                    throw new AssertionError("Close button for s2 tab not found");
+                }
+                closeBtn.doClick();
+            });
+
+            if (ws.getActiveSession() != s3 || model.getGameSession() != s3) {
+                throw new AssertionError("Closing inactive tab s2 must preserve active tab s3");
+            }
+            if (ws.getSessions().size() != 2 || ws.getSessions().contains(s2) || !ws.getSessions().contains(s1)) {
+                throw new AssertionError("Only inactive tab s2 should have been closed");
+            }
+        } catch (AssertionError ae) {
+            throw ae;
+        } catch (Exception ex) {
+            throw new RuntimeException("verifyInactiveTabClosePreservesFocus failed", ex);
+        } finally {
+            for (GameSession s : new ArrayList<>(ws.getSessions())) {
+                s.close();
+            }
+            if (frame != null) {
+                View_MainFrame f = frame;
+                try {
+                    SwingUtilities.invokeAndWait(f::dispose);
+                } catch (Exception ignored) {
+                }
+            }
+        }
     }
 
     // Verify opening and closing 20 tabs leaves model, workspace, and engine listeners at baseline.
@@ -7900,8 +7987,67 @@ public class TestCases {
             }
         }
 
+        // 4. Regression M06 (T70): 0/0/0 entry must leave clean table background (no 100% loss bar).
+        Color bgColor = new Color(240, 240, 240);
+        Color selBgColor = new Color(40, 90, 160);
+        table.setBackground(bgColor);
+        table.setSelectionBackground(selBgColor);
+
+        PolyglotExtEntry zeroEntry = new PolyglotExtEntry();
+        zeroEntry.setWins(0);
+        zeroEntry.setDraws(0);
+        zeroEntry.setLosses(0);
+        renderer.getTableCellRendererComponent(table, zeroEntry, false, false, 1, 2);
+
+        if (!bgColor.equals(renderer.getBackground())) {
+            throw new AssertionError("Expected unselected background " + bgColor + ", got " + renderer.getBackground());
+        }
+
+        BufferedImage zeroImg = new BufferedImage(imgW, imgH, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D gZero = zeroImg.createGraphics();
+        try {
+            renderer.paint(gZero);
+        } finally {
+            gZero.dispose();
+        }
+
+        int expectedBgRgb = bgColor.getRGB();
+        for (int y = 0; y < imgH; y++) {
+            for (int x = 0; x < imgW; x++) {
+                if (zeroImg.getRGB(x, y) != expectedBgRgb) {
+                    throw new AssertionError("0/0/0 entry painted bar pixel at (" + x + "," + y + ")");
+                }
+            }
+        }
+
+        // 5. Regression M06 (T70): null value after populated row must reset state and honor selection background.
+        renderer.getTableCellRendererComponent(table, fullWin, false, false, 0, 2);
+        renderer.getTableCellRendererComponent(table, null, true, false, 1, 2);
+
+        if (!selBgColor.equals(renderer.getBackground())) {
+            throw new AssertionError("Expected selection background " + selBgColor + ", got " + renderer.getBackground());
+        }
+
+        BufferedImage nullImg = new BufferedImage(imgW, imgH, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D gNull = nullImg.createGraphics();
+        try {
+            renderer.paint(gNull);
+        } finally {
+            gNull.dispose();
+        }
+
+        int expectedSelRgb = selBgColor.getRGB();
+        for (int y = 0; y < imgH; y++) {
+            for (int x = 0; x < imgW; x++) {
+                if (nullImg.getRGB(x, y) != expectedSelRgb) {
+                    throw new AssertionError("Null cell retained stale bar or ignored selection bg at ("
+                            + x + "," + y + ")");
+                }
+            }
+        }
+
         System.out.println("  font=" + renderer.getFont().getSize()
-                + "px, blendedPixels=" + blendedPixels + ", noOverflow ... pass");
+                + "px, blendedPixels=" + blendedPixels + ", noOverflow, zeroAndNullClean ... pass");
     }
 
     // Verify View_Book scales row height and columns via logical UI scale, allows resizing,
@@ -8007,6 +8153,47 @@ public class TestCases {
             }
             if (!(buttonComp instanceof JButton selectBtn) || !"Select Book".equals(selectBtn.getText())) {
                 throw new AssertionError("Expected right-aligned 'Select Book' button in footer");
+            }
+
+            // Regression M16.1 (T71): right/empty-area double-clicks and illegal book moves must be ignored.
+            PolyglotExtEntry legalEntry = new PolyglotExtEntry();
+            legalEntry.setMove("e2e4");
+            PolyglotExtEntry illegalEntry = new PolyglotExtEntry();
+            illegalEntry.setMove("e1e8");
+            ((ExtPolyglotTableModel) bookTable.getModel()).setData(Arrays.asList(legalEntry, illegalEntry));
+            bookTable.setSize(300, bookTable.getRowHeight() * 6);
+            bookTable.setRowSelectionInterval(0, 0);
+
+            // Right double-click on row 0 must not apply move
+            bookTable.dispatchEvent(new MouseEvent(
+                    bookTable, MouseEvent.MOUSE_CLICKED, System.currentTimeMillis(),
+                    InputEvent.BUTTON3_DOWN_MASK, 10, 5, 2, false, MouseEvent.BUTTON3));
+            if (!session.getGame().getRootNode().getVariations().isEmpty()) {
+                throw new AssertionError("Right double-click in View_Book must be ignored");
+            }
+
+            // Left double-click in empty viewport below last row must not apply stale selected row
+            bookTable.dispatchEvent(new MouseEvent(
+                    bookTable, MouseEvent.MOUSE_CLICKED, System.currentTimeMillis(),
+                    InputEvent.BUTTON1_DOWN_MASK, 10, bookTable.getRowHeight() * 4, 2, false, MouseEvent.BUTTON1));
+            if (!session.getGame().getRootNode().getVariations().isEmpty()) {
+                throw new AssertionError("Empty-viewport double-click in View_Book must be ignored");
+            }
+
+            // Left double-click on illegal move row must be ignored cleanly
+            bookTable.dispatchEvent(new MouseEvent(
+                    bookTable, MouseEvent.MOUSE_CLICKED, System.currentTimeMillis(),
+                    InputEvent.BUTTON1_DOWN_MASK, 10, bookTable.getRowHeight() + 5, 2, false, MouseEvent.BUTTON1));
+            if (!session.getGame().getRootNode().getVariations().isEmpty()) {
+                throw new AssertionError("Illegal book move must be ignored cleanly");
+            }
+
+            // Left double-click on legal move row must apply the move
+            bookTable.dispatchEvent(new MouseEvent(
+                    bookTable, MouseEvent.MOUSE_CLICKED, System.currentTimeMillis(),
+                    InputEvent.BUTTON1_DOWN_MASK, 10, 5, 2, false, MouseEvent.BUTTON1));
+            if (session.getGame().getRootNode().getVariations().size() != 1) {
+                throw new AssertionError("Legal book move double-click must apply move");
             }
 
             System.out.println("  rowH=" + bookTable.getRowHeight()
@@ -8513,6 +8700,100 @@ public class TestCases {
                 SwingUtilities.invokeAndWait(() -> {});
                 if (frame.getDatabaseView().getRowCount() != 3) {
                     throw new AssertionError("Deleting game must refresh View_Database to 3 rows");
+                }
+
+                // Regression M16.1/M16.2/M16.3 (T71): empty-viewport double-click ignored,
+                // off-EDT delete via SwingWorker+DialogProgress, and Search Cancel preserves pattern.
+                View_Database dbView = frame.getDatabaseView();
+                JTable dbTable = findFirstComponent(dbView, JTable.class);
+                JButton btnSearch = findButtonByText(dbView, "Search");
+                JButton btnDelete = findButtonByText(dbView, "Delete");
+                if (dbTable == null || btnSearch == null || btnDelete == null) {
+                    throw new AssertionError("View_Database table, Search, and Delete buttons must exist");
+                }
+
+                int sessionsBeforeEmptyDblClick = workspace.getSessions().size();
+                SwingUtilities.invokeAndWait(() -> {
+                    dbTable.setSize(400, dbTable.getRowHeight() * 10);
+                    dbTable.setRowSelectionInterval(0, 0);
+                    dbTable.dispatchEvent(new MouseEvent(
+                            dbTable, MouseEvent.MOUSE_CLICKED, System.currentTimeMillis(),
+                            InputEvent.BUTTON1_DOWN_MASK, 10, dbTable.getRowHeight() * 6, 2, false, MouseEvent.BUTTON1));
+                });
+                if (workspace.getSessions().size() != sessionsBeforeEmptyDblClick) {
+                    throw new AssertionError("Empty-viewport double-click in View_Database must not open stale selection");
+                }
+
+                // Append a temp game and delete it through View_Database's off-EDT SwingWorker + DialogProgress
+                Game delGame = new PgnReader().readGame("[White \"DelW\"]\n[Black \"DelB\"]\n[Result \"*\"]\n\n1. e4 *\n");
+                db.appendGame(delGame);
+                SwingUtilities.invokeAndWait(() -> {});
+                if (dbView.getRowCount() != 4) {
+                    throw new AssertionError("Expected 4 rows before UI delete, got " + dbView.getRowCount());
+                }
+                SwingUtilities.invokeAndWait(() -> {
+                    dbTable.setRowSelectionInterval(3, 3);
+                    Timer confirmDeleteTimer = new Timer(40, null);
+                    confirmDeleteTimer.addActionListener(ev -> {
+                        for (Window w : Window.getWindows()) {
+                            if (w instanceof JDialog dlg && dlg.isShowing()
+                                    && "Confirm Deletion".equals(dlg.getTitle())) {
+                                JOptionPane pane = findOptionPane(dlg);
+                                if (pane != null) {
+                                    confirmDeleteTimer.stop();
+                                    pane.setValue(JOptionPane.OK_OPTION);
+                                    dlg.dispose();
+                                    return;
+                                }
+                            }
+                        }
+                    });
+                    confirmDeleteTimer.setRepeats(true);
+                    confirmDeleteTimer.start();
+                    btnDelete.doClick();
+                    confirmDeleteTimer.stop();
+                });
+                // Pump EDT to let invokeLater(onDeleteFinished) & Workspace.onDatabaseChanged settle
+                SwingUtilities.invokeAndWait(() -> {});
+                if (dbView.getRowCount() != 3) {
+                    throw new AssertionError("Off-EDT delete must reduce View_Database to 3 rows, got "
+                            + dbView.getRowCount());
+                }
+
+                java.lang.reflect.Field patternField = View_Database.class.getDeclaredField("pattern");
+                patternField.setAccessible(true);
+                SearchPattern priorPattern = new SearchPattern();
+                priorPattern.setWhiteName("Alpha");
+                patternField.set(dbView, priorPattern);
+
+                SwingUtilities.invokeAndWait(() -> {
+                    Timer cancelTimer = new Timer(40, null);
+                    cancelTimer.addActionListener(ev -> {
+                        for (Window w : Window.getWindows()) {
+                            if (w instanceof DialogSearchGames dlg && w.isShowing()) {
+                                JTextField tf = findFirstComponent(dlg, JTextField.class);
+                                if (tf != null) {
+                                    tf.setText("CancelledEdit");
+                                }
+                                JButton cancelBtn = findButtonByText(dlg, "Cancel");
+                                if (cancelBtn != null) {
+                                    cancelTimer.stop();
+                                    cancelBtn.doClick();
+                                    return;
+                                }
+                            }
+                        }
+                    });
+                    cancelTimer.setRepeats(true);
+                    cancelTimer.start();
+                    btnSearch.doClick();
+                    cancelTimer.stop();
+                });
+
+                SearchPattern afterCancel = (SearchPattern) patternField.get(dbView);
+                if (!"Alpha".equals(afterCancel.getWhiteName())) {
+                    throw new AssertionError("Cancelling Search dialog must preserve prior SearchPattern, got White='"
+                            + afterCancel.getWhiteName() + "'");
                 }
             }
 
@@ -9464,6 +9745,89 @@ public class TestCases {
 
             SwingUtilities.invokeAndWait(() -> model.setDbSidebarState(SidebarState.EXPANDED));
             waitForRowCount(dbView, 1, 2000);
+
+            // Regression M16.4 (T72): Delete Variant moving current node back refreshes LiveView.
+            SwingUtilities.invokeAndWait(() -> {
+                session.seekToBeginning();
+                session.applyMove(new Move("e2e4"));
+                session.applyMove(new Move("e7e5"));
+                session.goToParent();
+                session.applyMove(new Move("c7c5"));
+            });
+            waitForRowCount(dbView, 2, 2000);
+
+            SwingUtilities.invokeAndWait(() -> {
+                int c5NodeId = session.getGame().getCurrentNode().getId();
+                model.deleteVariant(c5NodeId);
+            });
+            // Deleting 1... c5 moves current node back to 1. e4 -> 3 games match (Sic1, Sic2, Open1).
+            waitForRowCount(dbView, 3, 2000);
+
+            // Regression M16.5 (T72): LiveView background failure clears "(Filtering...)" and liveSearchInFlight.
+            Scid5ChessDatabase failingDb = new Scid5ChessDatabase() {
+                @Override
+                public boolean isOpen() {
+                    return true;
+                }
+
+                @Override
+                public String getFilename() {
+                    return "failing.si5";
+                }
+
+                @Override
+                public List<GameInfo> searchSnapshot(SearchPattern pattern, ProgressListener listener) {
+                    throw new RuntimeException("Simulated LiveView search failure");
+                }
+            };
+
+            SwingUtilities.invokeAndWait(() -> {
+                model.setActiveDatabase(failingDb);
+                model.setDbSidebarState(SidebarState.EXPANDED);
+                JCheckBox chk = findCheckBoxByText(dbView, "LiveView");
+                if (!chk.isSelected()) {
+                    chk.doClick();
+                }
+            });
+
+            long failDeadline = System.currentTimeMillis() + 2000;
+            String[] headerHolder = new String[1];
+            boolean[] inFlightHolder = new boolean[1];
+            java.lang.reflect.Field inFlightField = View_Database.class.getDeclaredField("liveSearchInFlight");
+            inFlightField.setAccessible(true);
+            while (System.currentTimeMillis() < failDeadline) {
+                SwingUtilities.invokeAndWait(() -> {
+                    headerHolder[0] = dbView.getHeaderTitle();
+                    try {
+                        inFlightHolder[0] = inFlightField.getBoolean(dbView);
+                    } catch (IllegalAccessException e) {
+                        throw new RuntimeException(e);
+                    }
+                });
+                if (!inFlightHolder[0] && !headerHolder[0].contains("(Filtering...)")) {
+                    break;
+                }
+                Thread.sleep(25);
+            }
+            if (inFlightHolder[0] || headerHolder[0].contains("(Filtering...)")) {
+                throw new AssertionError("LiveView failure must clear '(Filtering...)' and liveSearchInFlight, title="
+                        + headerHolder[0] + ", inFlight=" + inFlightHolder[0]);
+            }
+
+            // Restore scidDb and verify closeActiveDatabase() stops LiveView cleanly before closing channels.
+            Scid5ChessDatabase reopenedScid = new Scid5ChessDatabase();
+            reopenedScid.open(si5Path.toString());
+            reopenedScid.scanGames();
+            scidDb = reopenedScid;
+            SwingUtilities.invokeAndWait(() -> {
+                model.setActiveDatabase(reopenedScid);
+                model.setDbSidebarState(SidebarState.EXPANDED);
+                JCheckBox chk = findCheckBoxByText(dbView, "LiveView");
+                if (!chk.isSelected()) {
+                    chk.doClick();
+                }
+            });
+            waitForRowCount(dbView, 3, 2000);
 
             // Unchecking LiveView restores all 4 rows and re-enables Search button.
             SwingUtilities.invokeAndWait(() -> {

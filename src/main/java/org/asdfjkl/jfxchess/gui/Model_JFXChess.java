@@ -684,12 +684,16 @@ private boolean shortcutsEnabled = true;
 
     public void deleteVariant(int nodeId) {
         try {
+            GameNode beforeNode = getGame().getCurrentNode();
             GameNode selectedNode = getGame().findNodeById(nodeId);
             getGame().delVariant(selectedNode);
             if (gameSession != null) {
                 gameSession.markDirty();
             }
             pcs.firePropertyChange("treeChanged", null, null);
+            if (getGame().getCurrentNode() != beforeNode) {
+                pcs.firePropertyChange("currentGameNodeChanged", null, null);
+            }
         } catch(IllegalArgumentException ignored) {
 
         }
@@ -697,12 +701,16 @@ private boolean shortcutsEnabled = true;
 
     public void deleteFromHere(int nodeId) {
         try {
+            GameNode beforeNode = getGame().getCurrentNode();
             GameNode selectedNode = getGame().findNodeById(nodeId);
             getGame().delBelow(selectedNode);
             if (gameSession != null) {
                 gameSession.markDirty();
             }
             pcs.firePropertyChange("treeChanged", null, null);
+            if (getGame().getCurrentNode() != beforeNode) {
+                pcs.firePropertyChange("currentGameNodeChanged", null, null);
+            }
         } catch(IllegalArgumentException ignored) {
 
         }
@@ -733,11 +741,15 @@ private boolean shortcutsEnabled = true;
     }
 
     public void deleteAllVariants() {
+        GameNode beforeNode = getGame().getCurrentNode();
         getGame().removeAllVariants();
         if (gameSession != null) {
             gameSession.markDirty();
         }
         pcs.firePropertyChange("treeChanged", null, null);
+        if (getGame().getCurrentNode() != beforeNode) {
+            pcs.firePropertyChange("currentGameNodeChanged", null, null);
+        }
     }
 
     public void markTreeChange() {
@@ -833,14 +845,18 @@ private boolean shortcutsEnabled = true;
         }
 
         ChessDatabase db = activeDatabase;
+        // Detach sessions and notify views (stopping LiveView) before closing DB channels.
+        detachAllSessions();
+        this.activeDatabase = null;
+        pcs.firePropertyChange("activeDatabaseChanged", db, null);
+        setDbSidebarState(SidebarState.COLLAPSED);
+
         if (workspace != null && db.getPath() != null && isCachedInWorkspace(db)) {
             workspace.closeAndRemoveDatabase(db.getPath());
         }
         if (db.isOpen()) {
             db.close();
         }
-        detachAllSessions();
-        setActiveDatabase(null);
     }
 
     // Detach only sessions pointing at the replaced database so unrelated tabs stay intact.

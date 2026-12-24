@@ -19,6 +19,8 @@
 package org.asdfjkl.jfxchess.gui;
 
 import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
 
 public class EngineOption {
 
@@ -27,6 +29,23 @@ public class EngineOption {
     public static final int EN_OPT_TYPE_COMBO = 2;
     public static final int EN_OPT_TYPE_STRING = 3;
     public static final int EN_OPT_TYPE_BUTTON = 4;
+
+    private static final String PREFIX_OPTION_NAME = "option name ";
+    private static final String TYPE_MARKER = " type ";
+    private static final String TYPE_SPIN = "spin";
+    private static final String TYPE_CHECK = "check";
+    private static final String TYPE_BUTTON = "button";
+    private static final String TYPE_STRING = "string";
+    private static final String TYPE_COMBO = "combo";
+    private static final String KW_DEFAULT = "default";
+    private static final String KW_MIN = "min";
+    private static final String KW_MAX = "max";
+    private static final String KW_VAR = "var";
+    private static final String BOOL_TRUE = "true";
+    private static final Set<String> VALID_TYPES = Set.of(
+            TYPE_SPIN, TYPE_CHECK, TYPE_BUTTON, TYPE_STRING, TYPE_COMBO);
+    private static final Set<String> SPIN_KEYWORDS = Set.of(KW_DEFAULT, KW_MIN, KW_MAX);
+    private static final Set<String> COMBO_KEYWORDS = Set.of(KW_DEFAULT, KW_VAR);
 
     public int type = -1;
     public String name = "";
@@ -119,118 +138,172 @@ public class EngineOption {
         }
     }
 
-    private String getName(String optionString) {
-
-        String[] opts = optionString.split(" ");
-        String parsedName = "";
-        for(int i=0;i<opts.length;i++) {
-            if(opts[i].equals("name")) {
-                for(int j=i+1;j<opts.length;j++) {
-                    if(opts[j].equals("type")) {
-                        return parsedName.trim();
-                    } else {
-                        parsedName += " "+opts[j];
-                    }
-                }
+    // Find " type <uciType>" after "option name " so substrings like "backend_type" are ignored.
+    private static int findTypeMarker(String optionString) {
+        int searchFrom = PREFIX_OPTION_NAME.length();
+        while (true) {
+            int markerIdx = optionString.indexOf(TYPE_MARKER, searchFrom);
+            if (markerIdx < 0) {
+                return -1;
             }
+            int typeStart = skipSpaces(optionString, markerIdx + TYPE_MARKER.length());
+            int typeEnd = findSpace(optionString, typeStart);
+            String candidate = optionString.substring(typeStart, typeEnd);
+            if (VALID_TYPES.contains(candidate)) {
+                return markerIdx;
+            }
+            searchFrom = markerIdx + 1;
         }
-        return parsedName;
+    }
+
+    private static int skipSpaces(String text, int index) {
+        int i = index;
+        while (i < text.length() && Character.isWhitespace(text.charAt(i))) {
+            i++;
+        }
+        return i;
+    }
+
+    private static int findSpace(String text, int index) {
+        int i = index;
+        while (i < text.length() && !Character.isWhitespace(text.charAt(i))) {
+            i++;
+        }
+        return i;
+    }
+
+    // Slice values between UCI keywords so multi-word combo values survive intact.
+    private static List<String[]> sliceKeywords(String tail, Set<String> keywords) {
+        List<String[]> pairs = new ArrayList<>();
+        String activeKey = null;
+        int valueStart = 0;
+        int pos = 0;
+
+        while (pos < tail.length()) {
+            int tokenStart = skipSpaces(tail, pos);
+            if (tokenStart >= tail.length()) {
+                break;
+            }
+            int tokenEnd = findSpace(tail, tokenStart);
+            String token = tail.substring(tokenStart, tokenEnd);
+            if (keywords.contains(token)) {
+                if (activeKey != null) {
+                    pairs.add(new String[] { activeKey, tail.substring(valueStart, tokenStart).trim() });
+                }
+                activeKey = token;
+                valueStart = tokenEnd;
+            }
+            pos = tokenEnd;
+        }
+
+        if (activeKey != null) {
+            pairs.add(new String[] { activeKey, tail.substring(valueStart).trim() });
+        }
+        return pairs;
+    }
+
+    // String options have only a trailing "default <value>" clause; preserve spaces in paths.
+    private static String extractStringDefault(String tail) {
+        if (!tail.startsWith(KW_DEFAULT)) {
+            return "";
+        }
+        if (tail.length() == KW_DEFAULT.length()) {
+            return "";
+        }
+        if (!Character.isWhitespace(tail.charAt(KW_DEFAULT.length()))) {
+            return "";
+        }
+        return tail.substring(KW_DEFAULT.length()).trim();
+    }
+
+    // Parse 64-bit UCI spin bounds and clamp safely into signed 32-bit int range.
+    private static int parseClampedInt(String raw, int fallback) {
+        if (raw == null || raw.isEmpty()) {
+            return fallback;
+        }
+        String token = raw.trim();
+        int spaceIdx = findSpace(token, 0);
+        token = token.substring(0, spaceIdx);
+        try {
+            long parsed = Long.parseLong(token);
+            if (parsed < Integer.MIN_VALUE) {
+                return Integer.MIN_VALUE;
+            }
+            if (parsed > Integer.MAX_VALUE) {
+                return Integer.MAX_VALUE;
+            }
+            return (int) parsed;
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
     }
 
     public boolean parseUciOptionString(String optionString) {
+        if (optionString == null) {
+            return false;
+        }
 
-        if(optionString.startsWith("option name")) {
+        String trimmed = optionString.trim();
+        if (!trimmed.startsWith(PREFIX_OPTION_NAME)) {
+            return false;
+        }
 
-            // First read the name
-            name = getName(optionString);
+        int typeIdx = findTypeMarker(trimmed);
+        if (typeIdx < 0) {
+            return false;
+        }
 
-            // Now that we are ready with the name, we cut
-            // away everything before the word "type", so
-            // the words in the name don't mess up the rest
-            // of the parsing.
+        name = trimmed.substring(PREFIX_OPTION_NAME.length(), typeIdx).trim();
+        if (name.isEmpty()) {
+            return false;
+        }
 
-            // There is one engine called Gaviota, that had "default" inside
-            // the option-name as well as in the "value-part". That engine
-            // couldn't be loaded by jfxchess. We got NumberFormatException
-            // on the "type"-word after the first "default".
+        int typeStart = skipSpaces(trimmed, typeIdx + TYPE_MARKER.length());
+        int typeEnd = findSpace(trimmed, typeStart);
+        String typeToken = trimmed.substring(typeStart, typeEnd);
+        String tail = trimmed.substring(typeEnd).trim();
 
-            if (!optionString.contains("type")) {
-                return false;
-            }
-
-            String optionString2ndPart = new String(
-                    optionString.substring(
-                            optionString.indexOf("type"),
-                            optionString.length()));
-
-            // Split the rest of the string in words and numbers
-            String[] opts = optionString2ndPart.split(" ");
-
-            if (optionString2ndPart.contains("type spin")) {
-                type = EN_OPT_TYPE_SPIN;
-                for (int i = 0; i < opts.length; i++) {
-                    if (opts[i].equals("default") && i + 1 < opts.length) {
-                        spinDefault = Integer.parseInt(opts[i + 1]);
-                        spinValue = spinDefault;
-                    }
-                    if (opts[i].equals("min") && i + 1 < opts.length) {
-                        spinMin = Integer.parseInt(opts[i + 1]);
-                    }
-                    if (opts[i].equals("max") && i + 1 < opts.length) {
-                        spinMax = Integer.parseInt(opts[i + 1]);
-                    }
+        if (TYPE_SPIN.equals(typeToken)) {
+            type = EN_OPT_TYPE_SPIN;
+            for (String[] pair : sliceKeywords(tail, SPIN_KEYWORDS)) {
+                if (KW_DEFAULT.equals(pair[0])) {
+                    spinDefault = parseClampedInt(pair[1], 0);
+                    spinValue = spinDefault;
+                } else if (KW_MIN.equals(pair[0])) {
+                    spinMin = parseClampedInt(pair[1], 0);
+                } else if (KW_MAX.equals(pair[0])) {
+                    spinMax = parseClampedInt(pair[1], 0);
                 }
             }
-
-            if (optionString2ndPart.contains("type check")) {
-                type = EN_OPT_TYPE_CHECK;
-                if (optionString2ndPart.contains("default true")) {
-                    checkStatusDefault = true;
-                    checkStatusValue = true;
-                } else {
-                    checkStatusDefault = false;
-                    checkStatusValue = false;
+        } else if (TYPE_CHECK.equals(typeToken)) {
+            type = EN_OPT_TYPE_CHECK;
+            String defVal = extractStringDefault(tail);
+            checkStatusDefault = BOOL_TRUE.equalsIgnoreCase(defVal);
+            checkStatusValue = checkStatusDefault;
+        } else if (TYPE_BUTTON.equals(typeToken)) {
+            type = EN_OPT_TYPE_BUTTON;
+            checkStatusDefault = false;
+            checkStatusValue = false;
+        } else if (TYPE_STRING.equals(typeToken)) {
+            type = EN_OPT_TYPE_STRING;
+            stringDefault = extractStringDefault(tail);
+            stringValue = stringDefault;
+        } else if (TYPE_COMBO.equals(typeToken)) {
+            type = EN_OPT_TYPE_COMBO;
+            comboValues.clear();
+            for (String[] pair : sliceKeywords(tail, COMBO_KEYWORDS)) {
+                if (KW_DEFAULT.equals(pair[0])) {
+                    comboDefault = pair[1];
+                } else if (KW_VAR.equals(pair[0]) && !pair[1].isEmpty()) {
+                    comboValues.add(pair[1]);
                 }
             }
-
-            if (optionString2ndPart.contains("type button")) {
-                type = EN_OPT_TYPE_BUTTON;
-                checkStatusDefault = false;
-                checkStatusValue = false;
-            }
-
-            if (optionString2ndPart.contains("type string")) {
-                type = EN_OPT_TYPE_STRING;
-                for (int i = 0; i < opts.length; i++) {
-                    if (opts[i].equals("default") && i + 1 < opts.length) {
-                        stringDefault = opts[i + 1];
-                        stringValue = stringDefault;
-                    }
-                }
-            }
-
-            if (optionString2ndPart.contains("type combo")) {
-                type = EN_OPT_TYPE_COMBO;
-                for (int i = 0; i < opts.length; i++) {
-                    if (opts[i].equals("default") && i + 1 < opts.length) {
-                        comboDefault = opts[i + 1];
-                        comboValue = comboDefault;
-                    }
-                    if (opts[i].equals("var") && i + 1 < opts.length) {
-                        comboValues.add(opts[i + 1]);
-                        comboValue = comboDefault;
-                    }
-                }
-            }
-
-            if (!name.isEmpty() && type >= 0) {
-                return true;
-            } else {
-                return false;
-            }
+            comboValue = comboDefault;
         } else {
             return false;
         }
+
+        return type >= 0;
     }
 
     public String toUciOptionString() {

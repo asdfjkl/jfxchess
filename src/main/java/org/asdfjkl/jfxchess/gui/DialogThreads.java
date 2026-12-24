@@ -24,14 +24,21 @@ import java.awt.event.ActionEvent;
 
 public class DialogThreads extends JDialog {
 
+    private static final int MIN_THREADS_FLOOR = 1;
+
     private boolean isConfirmed = false;
     private final JSpinner spinner;
 
     public DialogThreads(Frame parent, int minThreads, int maxThreads, int initialValue) {
         super(parent, "Select CPU Threads", true);
 
+        // Normalize bounds and clamp initial value so SpinnerNumberModel never throws IAE.
+        int safeMin = Math.max(MIN_THREADS_FLOOR, minThreads);
+        int safeMax = Math.max(safeMin, maxThreads);
+        int safeInitial = Math.max(safeMin, Math.min(safeMax, initialValue));
+
         // Spinner with bounds
-        spinner = new JSpinner(new SpinnerNumberModel(initialValue, minThreads, maxThreads, 1));
+        spinner = new JSpinner(new SpinnerNumberModel(safeInitial, safeMin, safeMax, 1));
 
         // Main panel
         JPanel mainPanel = new JPanel(new GridBagLayout());

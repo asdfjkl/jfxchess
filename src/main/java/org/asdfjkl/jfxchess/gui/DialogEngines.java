@@ -23,11 +23,19 @@ import javax.swing.event.ListSelectionEvent;
 import java.awt.*;
 import java.io.*;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 public class DialogEngines extends JDialog {
 
     private static final int INTERNAL_ENGINE_INDEX = 0;
+    private static final long UCI_HANDSHAKE_TIMEOUT_MS = 5_000L;
+    private static final long QUIT_WAIT_TIMEOUT_MS = 500L;
+    private static final long READER_JOIN_GRACE_MS = 200L;
+    private static final String UCI_ID_NAME = "id name";
+    private static final String UCI_ID_AUTHOR = "id author";
+    private static final String UCI_OK = "uciok";
 
     private final DefaultListModel<Engine> engineListModel;
     private JList<Engine> engineList;
@@ -200,142 +208,157 @@ public class DialogEngines extends JDialog {
 
         JFileChooser fileChooser = FileChooserFactory.create();
         int result = fileChooser.showOpenDialog(this);
-        if(result == JFileChooser.APPROVE_OPTION) {
-            File file = fileChooser.getSelectedFile();
+        if (result != JFileChooser.APPROVE_OPTION) {
+            return;
+        }
 
-
-        // This first try-catch block will catch any exception thrown
-        // inside and present it as part of a user alert.
-        Process engineProcess = null;
+        File file = fileChooser.getSelectedFile();
         try {
-            String line;
+            String path = file.getAbsolutePath();
+            Engine engine = probeUciCommand(new String[] { path }, path, UCI_HANDSHAKE_TIMEOUT_MS);
 
-            String[] cmd = { file.getAbsolutePath() };
-            engineProcess = Runtime.getRuntime().exec(cmd);
+            // Add engine to the engineList and make the list item selected.
+            if (engine.getName() != null && !engine.getName().isEmpty()) {
+                engineListModel.addElement(engine);
+                int idx = engineListModel.indexOf(engine);
+                engineList.setSelectedIndex(idx);
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+            JOptionPane.showMessageDialog(this, e.getMessage());
+        }
+    }
 
-            if (!engineProcess.isAlive()) {
-                throw new RuntimeException("Couldn't start engine process " + file.getAbsolutePath() + " ");
+    // Spawn engine, send "uci", and read lines until "uciok", EOF, or wall-clock deadline.
+    private static Engine probeUciCommand(String[] cmd, String enginePath, long timeoutMs) {
+        Process engineProcess = null;
+        BufferedWriter bro = null;
+        BufferedReader bri = null;
+        try {
+            ProcessBuilder pb = new ProcessBuilder(cmd);
+            pb.redirectErrorStream(true);
+            try {
+                engineProcess = pb.start();
+            } catch (IOException e) {
+                throw new RuntimeException("Couldn't start engine process " + enginePath + " "
+                        + e.getClass() + ": " + e.getMessage(), e);
             }
 
-            // This is a try-with-resources block (without a catch block).
-            // When the execution leaves this block,normally or because of
-            // an exception, bre.close(), bri.close() and bro.close() will
-            // be called automatically, in that order.
-            // Notice that bro.close() unexpectedly also kills the
-            // engine-process in some way. So we don't have to do that
-            // separately. Possible exceptions during close() will be
-            // suppressed. (Previously the engine-process would stay alive
-            // if it had been started right and an exception abrupt the
-            // code-flow.)
-            try (BufferedWriter bro = new BufferedWriter(new OutputStreamWriter(engineProcess.getOutputStream()));
-                 BufferedReader bri = new BufferedReader(new InputStreamReader(engineProcess.getInputStream()));
-                 BufferedReader bre = new BufferedReader(new InputStreamReader(engineProcess.getErrorStream()))) {
+            bro = new BufferedWriter(new OutputStreamWriter(engineProcess.getOutputStream()));
+            bri = new BufferedReader(new InputStreamReader(engineProcess.getInputStream()));
 
-                for (int i = 0; i < 20; i++) {
-                    try {
-                        Thread.sleep(40);
-                    } catch (InterruptedException e) {
-                        e.printStackTrace();
-                    }
-                }
-
-                // Send "uci" to the engine.
-                try {
-                    bro.write("uci\n");
-                    bro.flush();
-                } catch (IOException e) {
-                    e.printStackTrace();
+            // Send "uci" immediately; pipe buffers input until the engine starts reading.
+            try {
+                bro.write("uci\n");
+                bro.flush();
+            } catch (IOException e) {
+                if (engineProcess.isAlive()) {
                     throw new RuntimeException("Failed to send UCI-commands to the engine process. "
-                            + file.getAbsolutePath()
-                            + e.getClass() + ": " + e.getMessage());
+                            + enginePath + " " + e.getClass() + ": " + e.getMessage(), e);
                 }
+            }
 
-                for (int i = 0; i < 20; i++) {
-                    try {
-                        Thread.sleep(40);
-                    } catch (InterruptedException e) {
-                        e.printStackTrace();
-                    }
-                }
-
-                Engine engine = new Engine();
-                engine.setPath(file.getAbsolutePath());
-
-                // Read all the engine options.
+            final BufferedReader readerIn = bri;
+            List<String> outputLines = new ArrayList<>();
+            AtomicReference<IOException> readError = new AtomicReference<>();
+            Thread reader = new Thread(() -> {
                 try {
-                    while (bri.ready()) {
-                        line = bri.readLine();
-                        if(line.equals("uciok")){
-                            // No more options
+                    String line;
+                    while ((line = readerIn.readLine()) != null) {
+                        if (UCI_OK.equals(line.trim())) {
                             break;
                         }
-                        if (line.startsWith("id name")) {
-                            engine.setName(line.substring(7).trim());
-                            continue;
-                        }
-                        if(line.startsWith("id author")) {
-                            continue;
-                        }
-                        try {
-                            EngineOption engineOption = new EngineOption();
-                            boolean parsed = engineOption.parseUciOptionString(line);
-                            if (parsed) {
-                                engine.addEngineOption(engineOption);
-                            }
-                        } catch (Exception e) {
-                            e.printStackTrace();
-                            throw (new RuntimeException("Couldn't parse engine option: "
-                                    + line + "  " + e.getClass() + ": " + e.getMessage()));
-                        }
+                        outputLines.add(line);
                     }
                 } catch (IOException e) {
-                    e.printStackTrace();
-                    throw new RuntimeException("Failed to read commands from the engine process "
-                            + file.getAbsolutePath() + " "
-                            + e.getClass() + ": " + e.getMessage());
+                    readError.set(e);
                 }
+            }, "uci-option-probe");
+            reader.setDaemon(true);
+            reader.start();
 
-                // Don't know if this is meaningful, but since we have a bre...
-                while (bre.ready()) {
-                    System.err.println("Error message from engine: " + bre.readLine());
+            long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+            while (reader.isAlive()) {
+                long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+                if (remainingMs <= 0L) {
+                    break;
                 }
+                try {
+                    reader.join(remainingMs);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
 
-                // Stop the engine
+            boolean timedOut = reader.isAlive();
+            if (timedOut) {
+                destroyProcessForcibly(engineProcess);
+                try {
+                    reader.join(READER_JOIN_GRACE_MS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            } else if (readError.get() != null) {
+                IOException io = readError.get();
+                throw new RuntimeException("Failed to read commands from the engine process "
+                        + enginePath + " " + io.getClass() + ": " + io.getMessage(), io);
+            }
+
+            Engine engine = new Engine();
+            engine.setPath(enginePath);
+            for (String line : outputLines) {
+                if (line.startsWith(UCI_ID_NAME)) {
+                    engine.setName(line.substring(UCI_ID_NAME.length()).trim());
+                    continue;
+                }
+                if (line.startsWith(UCI_ID_AUTHOR)) {
+                    continue;
+                }
+                try {
+                    EngineOption engineOption = new EngineOption();
+                    if (engineOption.parseUciOptionString(line)) {
+                        engine.addEngineOption(engineOption);
+                    }
+                } catch (Exception e) {
+                    throw new RuntimeException("Couldn't parse engine option: "
+                            + line + "  " + e.getClass() + ": " + e.getMessage(), e);
+                }
+            }
+
+            // Gracefully stop the engine if it is still running.
+            if (engineProcess.isAlive()) {
                 try {
                     bro.write("stop\n");
                     bro.write("quit\n");
                     bro.flush();
-                } catch (IOException e) {
-                    e.printStackTrace();
-                    throw new RuntimeException("Failed to send stop and quit to the engine process. "
-                            + file.getAbsolutePath() + " "
-                            + e.getClass() + ": " + e.getMessage());
+                } catch (IOException ignored) {
                 }
-
-                // Wait for engine to quit.
                 try {
-                    boolean finished = engineProcess.waitFor(500, TimeUnit.MILLISECONDS);
+                    boolean finished = engineProcess.waitFor(QUIT_WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
                     if (!finished) {
                         engineProcess.destroy();
                     }
                 } catch (InterruptedException e) {
-                    e.printStackTrace();
+                    Thread.currentThread().interrupt();
                 }
+            }
 
-                // Add engine to the engineList and make the list item selected.
-                if (engine.getName() != null && !engine.getName().isEmpty()) {
-                    engineListModel.addElement(engine);
-                    int idx = engineListModel.indexOf(engine);
-                    engineList.setSelectedIndex(idx);
-                }
-            } // end of try-with-resources
-        } catch (Exception e) {
-            destroyProcessForcibly(engineProcess);
-            e.printStackTrace();
-            JOptionPane.showMessageDialog(this, e.getMessage());
+            return engine;
         } finally {
+            closeQuietly(bro);
+            closeQuietly(bri);
             destroyProcessForcibly(engineProcess);
         }
+    }
+
+    private static void closeQuietly(Closeable closeable) {
+        if (closeable == null) {
+            return;
+        }
+        try {
+            closeable.close();
+        } catch (IOException ignored) {
         }
     }
 

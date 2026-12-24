@@ -18,6 +18,7 @@
 
 package org.asdfjkl.jfxchess.gui;
 
+import org.asdfjkl.jfxchess.lib.Game;
 import org.asdfjkl.jfxchess.lib.GameNode;
 
 import javax.swing.*;
@@ -27,13 +28,25 @@ import java.beans.PropertyChangeListener;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class View_Eval extends JPanel implements PropertyChangeListener {
 
-    private List<Float> evals = new ArrayList<>(30);
+    private static final int MIN_EVAL_SLOTS = 30;
+    private static final Pattern SCORE_PATTERN =
+            Pattern.compile("\\(([+-]?\\d+\\.\\d+|#[+-]?\\d+)\\)");
+    private static final String MATE_PREFIX = "#";
+    private static final String NEG_MATE_PREFIX = "#-";
+    private static final String PROP_GAME_CHANGED = "gameChanged";
+    private static final String PROP_TREE_CHANGED = "treeChanged";
+    private static final String PROP_ENGINE_INFO = "engineInfo";
+
+    private List<Float> evals = new ArrayList<>(MIN_EVAL_SLOTS);
     private final float maxEval; // defines range [-maxEval, +maxEval]
     private final Model_JFXChess model;
     private final GameSession gameSession;
+    private Game trackedGame;
     private final HashMap<Integer, Integer> idPos = new HashMap<>();
 
     public View_Eval(Model_JFXChess model, float maxEval) {
@@ -44,10 +57,16 @@ public class View_Eval extends JPanel implements PropertyChangeListener {
         this.maxEval = maxEval;
         this.model = model;
         this.gameSession = gameSession;
+        this.trackedGame = gameSession != null ? gameSession.getGame() : null;
         //setBackground(Color.DARK_GRAY);
         setBorder(BorderFactory.createLineBorder(Color.GRAY));
-        for (int i = 0; i < 30; i++) {
-            evals.add(0f);
+        if (gameSession != null) {
+            resetEvals();
+            updateHashmap();
+        } else {
+            for (int i = 0; i < MIN_EVAL_SLOTS; i++) {
+                evals.add(0f);
+            }
         }
     }
 
@@ -103,24 +122,34 @@ public class View_Eval extends JPanel implements PropertyChangeListener {
         }
     }
 
+    // Match numeric or mate score tokens like (1.45) or (#-2), skipping currmove (e2e4).
     public float extractFloat(String text) {
-        int start = text.indexOf('(');
-        int end = text.indexOf(')', start + 1);
-
-        if (start == -1 || end == -1 || start >= end) {
+        if (text == null) {
             return 0.0f;
         }
 
-        String inside = text.substring(start + 1, end);
+        Matcher matcher = SCORE_PATTERN.matcher(text);
+        if (!matcher.find()) {
+            return 0.0f;
+        }
+
+        String token = matcher.group(1);
+        if (token.startsWith(NEG_MATE_PREFIX)) {
+            return -maxEval;
+        }
+        if (token.startsWith(MATE_PREFIX)) {
+            return maxEval;
+        }
 
         try {
-            return Float.parseFloat(inside);
+            return Float.parseFloat(token);
         } catch (NumberFormatException e) {
             return 0.0f;
         }
     }
 
     public void updateHashmap() {
+        idPos.clear();
         if (gameSession == null) {
             return;
         }
@@ -177,36 +206,49 @@ public class View_Eval extends JPanel implements PropertyChangeListener {
 
     @Override
     public void propertyChange(PropertyChangeEvent evt) {
+        if (evt.getSource() == model && model.getGameSession() != gameSession) {
+            return;
+        }
+
         String prop = evt.getPropertyName();
-        if ("gameChanged".equals(prop)) {
+        if (PROP_GAME_CHANGED.equals(prop)) {
+            Game currentGame = gameSession != null ? gameSession.getGame() : null;
+            if (evt.getSource() == model && currentGame == trackedGame) {
+                return;
+            }
+            trackedGame = currentGame;
             resetEvals();
             updateHashmap();
             repaint();
+            return;
         }
-        if ("treeChanged".equals(prop)) {
+
+        if (PROP_TREE_CHANGED.equals(prop)) {
             adjustEvalLength();
             updateHashmap();
             repaint();
+            return;
         }
-        if ("engineInfo".equals(prop)) {
-            if (gameSession == null) {
-                return;
-            }
-            float evalValue = extractFloat(gameSession.getCurrentEngineInfo());
-            int id = gameSession.getGame().getCurrentNode().getId();
-            int mode = gameSession.getMode();
-            if (mode == Model_JFXChess.MODE_ANALYSIS ||
-                    mode == Model_JFXChess.MODE_GAME_ANALYSIS ||
-                    mode == Model_JFXChess.MODE_PLAYOUT_POSITION) {
-                if (idPos.get(id) != null) {
-                    int pos = idPos.get(id);
-                    if (pos < evals.size() && pos > 0) {
-                        evals.set(pos - 1, evalValue);
-                        repaint();
-                    }
-                }
-            }
+
+        if (!PROP_ENGINE_INFO.equals(prop) || gameSession == null) {
+            return;
         }
+
+        int mode = gameSession.getMode();
+        if (mode != Model_JFXChess.MODE_ANALYSIS
+                && mode != Model_JFXChess.MODE_GAME_ANALYSIS
+                && mode != Model_JFXChess.MODE_PLAYOUT_POSITION) {
+            return;
+        }
+
+        int id = gameSession.getGame().getCurrentNode().getId();
+        Integer pos = idPos.get(id);
+        if (pos == null || pos <= 0 || pos > evals.size()) {
+            return;
+        }
+
+        float evalValue = extractFloat(gameSession.getCurrentEngineInfo());
+        setEvalAt(pos - 1, evalValue);
     }
 
 

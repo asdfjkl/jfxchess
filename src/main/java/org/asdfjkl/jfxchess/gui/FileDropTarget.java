@@ -23,7 +23,9 @@ import javax.swing.SwingUtilities;
 import javax.swing.plaf.UIResource;
 import java.awt.Component;
 import java.awt.Container;
+import java.awt.Dialog;
 import java.awt.GraphicsEnvironment;
+import java.awt.Window;
 import java.awt.datatransfer.DataFlavor;
 import java.awt.datatransfer.Transferable;
 import java.awt.datatransfer.UnsupportedFlavorException;
@@ -32,6 +34,7 @@ import java.awt.dnd.DropTarget;
 import java.awt.dnd.DropTargetAdapter;
 import java.awt.dnd.DropTargetDragEvent;
 import java.awt.dnd.DropTargetDropEvent;
+import java.awt.dnd.DropTargetEvent;
 import java.awt.dnd.InvalidDnDOperationException;
 import java.awt.event.ContainerAdapter;
 import java.awt.event.ContainerEvent;
@@ -60,9 +63,17 @@ final class FileDropTarget {
             ".2cbh"
     );
 
+    private enum DragDecision {
+        UNDECIDED,
+        ACCEPT,
+        REJECT
+    }
+
     private static final String URI_LIST_MIME = "text/uri-list;class=java.lang.String";
     private static final String URI_COMMENT_PREFIX = "#";
     private static final String FILE_URI_SCHEME = "file";
+    private static final String FILE_URI_PREFIX = "file://";
+    private static final String LOCALHOST_AUTHORITY = "localhost";
     private static final DataFlavor URI_LIST_FLAVOR = createUriListFlavor();
 
     private final JFrame frame;
@@ -113,27 +124,12 @@ final class FileDropTarget {
         return findSupportedFile(extractFiles(transferable));
     }
 
-    private void handleDrag(DropTargetDragEvent event) {
-        int action = resolveDropAction(event.getSourceActions());
-        if (action == DnDConstants.ACTION_NONE || !hasFileFlavor(event)) {
-            event.rejectDrag();
+    private void handleDrop(DropTargetDropEvent event) {
+        if (isBlockedByModal()) {
+            event.rejectDrop();
             return;
         }
 
-        try {
-            File candidate = resolveDropFile(event.getTransferable());
-            if (candidate == null) {
-                event.rejectDrag();
-                return;
-            }
-            event.acceptDrag(action);
-        } catch (InvalidDnDOperationException deferredByPlatform) {
-            // Some X11/macOS backends withhold Transferable data until drop().
-            event.acceptDrag(action);
-        }
-    }
-
-    private void handleDrop(DropTargetDropEvent event) {
         int action = resolveDropAction(event.getSourceActions());
         if (action == DnDConstants.ACTION_NONE || !hasFileFlavor(event)) {
             event.rejectDrop();
@@ -159,9 +155,46 @@ final class FileDropTarget {
         event.dropComplete(true);
 
         SwingUtilities.invokeLater(() -> {
+            if (isBlockedByModal()) {
+                return;
+            }
             frame.toFront();
             onFileDropped.accept(targetFile);
         });
+    }
+
+    // Reject drag/drop while frame is disabled or blocked by a visible modal dialog.
+    private boolean isBlockedByModal() {
+        if (!frame.isEnabled()) {
+            return true;
+        }
+
+        for (Window window : Window.getWindows()) {
+            if (!(window instanceof Dialog dialog) || !dialog.isShowing() || !dialog.isModal()) {
+                continue;
+            }
+
+            Dialog.ModalityType type = dialog.getModalityType();
+            if (type == Dialog.ModalityType.APPLICATION_MODAL
+                    || type == Dialog.ModalityType.TOOLKIT_MODAL) {
+                return true;
+            }
+            if (isOwnedByFrame(dialog)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean isOwnedByFrame(Window window) {
+        Window owner = window.getOwner();
+        while (owner != null) {
+            if (owner == frame) {
+                return true;
+            }
+            owner = owner.getOwner();
+        }
+        return false;
     }
 
     private void attachSubtree(Component comp) {
@@ -231,11 +264,25 @@ final class FileDropTarget {
     }
 
     private static List<File> extractFiles(Transferable transferable) {
+        InvalidDnDOperationException deferredEx = null;
         if (transferable.isDataFlavorSupported(DataFlavor.javaFileListFlavor)) {
-            return extractFileList(transferable);
+            try {
+                List<File> files = extractFileList(transferable);
+                if (!files.isEmpty()) {
+                    return files;
+                }
+            } catch (InvalidDnDOperationException ex) {
+                deferredEx = ex;
+            }
         }
         if (URI_LIST_FLAVOR != null && transferable.isDataFlavorSupported(URI_LIST_FLAVOR)) {
-            return extractUriFiles(transferable);
+            List<File> uriFiles = extractUriFiles(transferable);
+            if (!uriFiles.isEmpty()) {
+                return uriFiles;
+            }
+        }
+        if (deferredEx != null) {
+            throw deferredEx;
         }
         return List.of();
     }
@@ -289,6 +336,13 @@ final class FileDropTarget {
                 if (!FILE_URI_SCHEME.equalsIgnoreCase(uri.getScheme())) {
                     continue;
                 }
+                if (LOCALHOST_AUTHORITY.equalsIgnoreCase(uri.getAuthority())) {
+                    String rawPath = uri.getRawPath();
+                    if (rawPath == null || rawPath.isEmpty()) {
+                        continue;
+                    }
+                    uri = new URI(FILE_URI_PREFIX + rawPath);
+                }
                 files.add(Path.of(uri).toFile());
             } catch (URISyntaxException | IllegalArgumentException ignored) {
                 // Skip malformed or non-local URIs.
@@ -339,24 +393,98 @@ final class FileDropTarget {
 
     private final class FrameDropListener extends DropTargetAdapter {
 
+        private DragDecision cachedDecision = DragDecision.UNDECIDED;
+        private int cachedAction = DnDConstants.ACTION_NONE;
+
         @Override
         public void dragEnter(DropTargetDragEvent event) {
-            handleDrag(event);
+            evaluateDrag(event);
+            applyCachedDecision(event);
         }
 
         @Override
         public void dragOver(DropTargetDragEvent event) {
-            handleDrag(event);
+            if (isBlockedByModal()) {
+                event.rejectDrag();
+                return;
+            }
+            if (cachedDecision == DragDecision.UNDECIDED) {
+                evaluateDrag(event);
+            }
+            applyCachedDecision(event);
         }
 
         @Override
         public void dropActionChanged(DropTargetDragEvent event) {
-            handleDrag(event);
+            if (isBlockedByModal()) {
+                clearCache();
+                event.rejectDrag();
+                return;
+            }
+            if (cachedDecision == DragDecision.UNDECIDED) {
+                evaluateDrag(event);
+            } else if (cachedDecision == DragDecision.ACCEPT) {
+                int action = resolveDropAction(event.getSourceActions());
+                cachedAction = action;
+                if (action == DnDConstants.ACTION_NONE) {
+                    cachedDecision = DragDecision.REJECT;
+                }
+            }
+            applyCachedDecision(event);
+        }
+
+        @Override
+        public void dragExit(DropTargetEvent event) {
+            clearCache();
         }
 
         @Override
         public void drop(DropTargetDropEvent event) {
+            clearCache();
             handleDrop(event);
+        }
+
+        private void evaluateDrag(DropTargetDragEvent event) {
+            if (isBlockedByModal()) {
+                cachedDecision = DragDecision.REJECT;
+                cachedAction = DnDConstants.ACTION_NONE;
+                return;
+            }
+
+            int action = resolveDropAction(event.getSourceActions());
+            if (action == DnDConstants.ACTION_NONE || !hasFileFlavor(event)) {
+                cachedDecision = DragDecision.REJECT;
+                cachedAction = DnDConstants.ACTION_NONE;
+                return;
+            }
+
+            try {
+                File candidate = resolveDropFile(event.getTransferable());
+                if (candidate == null) {
+                    cachedDecision = DragDecision.REJECT;
+                    cachedAction = DnDConstants.ACTION_NONE;
+                    return;
+                }
+                cachedDecision = DragDecision.ACCEPT;
+                cachedAction = action;
+            } catch (InvalidDnDOperationException deferredByPlatform) {
+                // Some X11/macOS backends withhold Transferable data until drop().
+                cachedDecision = DragDecision.ACCEPT;
+                cachedAction = action;
+            }
+        }
+
+        private void applyCachedDecision(DropTargetDragEvent event) {
+            if (cachedDecision == DragDecision.ACCEPT && cachedAction != DnDConstants.ACTION_NONE) {
+                event.acceptDrag(cachedAction);
+            } else {
+                event.rejectDrag();
+            }
+        }
+
+        private void clearCache() {
+            cachedDecision = DragDecision.UNDECIDED;
+            cachedAction = DnDConstants.ACTION_NONE;
         }
     }
 }

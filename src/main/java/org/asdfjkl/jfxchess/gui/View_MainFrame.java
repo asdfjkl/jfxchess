@@ -608,8 +608,8 @@ public class View_MainFrame extends JFrame
         viewDatabase = new View_Database(model, workspace, controller_Pgn);
         viewDatabase.setControllerReport(controller_Report);
 
-        int railIconSize = HighDPIHelper.scaleUI(RAIL_ICON_SIZE_BASE);
-        FlatSVGIcon railIcon = new FlatSVGIcon("icons/database.svg", railIconSize, railIconSize);
+        // FlatSVGIcon applies UIScale internally, so pass the unscaled base icon size.
+        FlatSVGIcon railIcon = new FlatSVGIcon("icons/database.svg", RAIL_ICON_SIZE_BASE, RAIL_ICON_SIZE_BASE);
         sidebarHost = new ExpandableRightSidebarHost(
                 mainContent,
                 viewDatabase,
@@ -725,13 +725,10 @@ public class View_MainFrame extends JFrame
             return;
         }
 
-        GameSession targetSession;
-        if (index > 0) {
-            targetSession = sessions.get(index - 1);
-        } else {
-            targetSession = sessions.get(1);
+        if (workspace.getActiveSession() == session) {
+            GameSession targetSession = (index > 0) ? sessions.get(index - 1) : sessions.get(1);
+            workspace.setActiveSession(targetSession);
         }
-        workspace.setActiveSession(targetSession);
         workspace.closeSession(session);
     }
 

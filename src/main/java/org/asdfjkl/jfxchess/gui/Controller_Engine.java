@@ -43,6 +43,7 @@ public class Controller_Engine implements PropertyChangeListener {
     private static final String PROP_SESSION_ADDED = "sessionAdded";
     private static final String PROP_SESSION_REMOVED = "sessionRemoved";
     private static final String PROP_ENGINE_INFO_FROM_THREAD = "engineInfoFromThread";
+    private static final String PROP_GAME_CHANGED = "gameChanged";
     private static final String PREFIX_INFO = "INFO";
     private static final String PREFIX_BESTMOVE_PIPE = "BESTMOVE|";
     private static final String CMD_STOP = "stop";
@@ -102,6 +103,7 @@ public class Controller_Engine implements PropertyChangeListener {
     private final Model_JFXChess model;
     private final Set<EngineSession> registeredEngineSessions = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Map<GameSession, EngineSession> trackedSessionEngines = new IdentityHashMap<>();
+    private final Map<GameSession, Game> trackedSessionGames = new IdentityHashMap<>();
     private final Map<EngineSession, PropertyChangeListener> engineSessionListeners = new IdentityHashMap<>();
     private Workspace observedWorkspace;
     private final PropertyChangeListener workspaceListener = this::onWorkspaceChanged;
@@ -223,6 +225,7 @@ public class Controller_Engine implements PropertyChangeListener {
         observedWorkspace = ws;
         // Skip idle MODE_ENTER_MOVES tabs; attach listeners lazily when an engine starts.
         for (GameSession s : ws.getSessions()) {
+            trackedSessionGames.putIfAbsent(s, s.getGame());
             if (isEngineActiveMode(s)) {
                 ensureSessionEngineListener(s);
             }
@@ -233,13 +236,18 @@ public class Controller_Engine implements PropertyChangeListener {
     private void onWorkspaceChanged(PropertyChangeEvent evt) {
         if (PROP_SESSION_ADDED.equals(evt.getPropertyName())) {
             GameSession added = (GameSession) evt.getNewValue();
+            if (added != null) {
+                trackedSessionGames.putIfAbsent(added, added.getGame());
+            }
             if (isEngineActiveMode(added)) {
                 ensureSessionEngineListener(added);
             }
             return;
         }
         if (PROP_SESSION_REMOVED.equals(evt.getPropertyName())) {
-            detachSessionEngineListener((GameSession) evt.getOldValue());
+            GameSession removed = (GameSession) evt.getOldValue();
+            trackedSessionGames.remove(removed);
+            detachSessionEngineListener(removed);
         }
     }
 
@@ -250,6 +258,9 @@ public class Controller_Engine implements PropertyChangeListener {
     private void listenToActiveEngineSession() {
         initWorkspaceListeners();
         GameSession active = model.getGameSession();
+        if (active != null) {
+            trackedSessionGames.putIfAbsent(active, active.getGame());
+        }
         if (isEngineActiveMode(active)) {
             ensureSessionEngineListener(active);
         }
@@ -1518,6 +1529,34 @@ public class Controller_Engine implements PropertyChangeListener {
     }
 
 
+    // Refresh active analysis or stop play/playout when a session's game is replaced.
+    private void handleGameChanged() {
+        listenToActiveEngineSession();
+        GameSession session = model.getGameSession();
+        if (session == null) {
+            return;
+        }
+
+        Game currentGame = session.getGame();
+        Game previousGame = trackedSessionGames.put(session, currentGame);
+        if (previousGame == null || previousGame == currentGame) {
+            return;
+        }
+
+        int mode = session.getMode();
+        if (mode == Model_JFXChess.MODE_ANALYSIS) {
+            handleNewBoardPositionModeAnalysis(session);
+            return;
+        }
+
+        if (mode == Model_JFXChess.MODE_PLAY_WHITE
+                || mode == Model_JFXChess.MODE_PLAY_BLACK
+                || mode == Model_JFXChess.MODE_PLAYOUT_POSITION) {
+            activateEnterMovesMode(session);
+            setSessionBlockGui(session, GuiLock.UNLOCK);
+        }
+    }
+
     // this is to get the engine info thread safe as a String
     // via the evt new value
     // but also to listen to position changes that occur in the model
@@ -1527,8 +1566,8 @@ public class Controller_Engine implements PropertyChangeListener {
         if (evt.getPropertyName().equals("engineInfoFromThread")) {
             handleNewEngineInfo((String) evt.getNewValue());
         }
-        if (evt.getPropertyName().equals("gameChanged")) {
-            listenToActiveEngineSession();
+        if (PROP_GAME_CHANGED.equals(evt.getPropertyName())) {
+            handleGameChanged();
         }
         if (evt.getPropertyName().equals("currentGameNodeChanged")) {
             handleNewBoardPosition();
@@ -1562,11 +1601,17 @@ public class Controller_Engine implements PropertyChangeListener {
                     if (maxCpusAvail <= 0) {
                         maxCpusAvail = 1;
                     }
-                    int maxThreads = Math.min(maxCpusAvail, activeEngine.getMaxThreads());
+                    int minThreads = 1;
+                    int maxThreads = Math.max(minThreads, Math.min(maxCpusAvail, activeEngine.getMaxThreads()));
+                    int initialThreads = Math.max(minThreads, Math.min(maxThreads, currentNrThreads));
+                    DialogThreads dlgThreads;
                     model.setShortcutsEnabled(false);
-                    DialogThreads dlgThreads = new DialogThreads(model.mainFrameRef, 1, maxThreads, currentNrThreads);
-                    dlgThreads.setVisible(true);
-                    model.setShortcutsEnabled(true);
+                    try {
+                        dlgThreads = new DialogThreads(model.mainFrameRef, minThreads, maxThreads, initialThreads);
+                        dlgThreads.setVisible(true);
+                    } finally {
+                        model.setShortcutsEnabled(true);
+                    }
                     if (dlgThreads.isConfirmed()) {
                         int newNrThreads = dlgThreads.getNrThreads();
                         if (newNrThreads != currentNrThreads) {

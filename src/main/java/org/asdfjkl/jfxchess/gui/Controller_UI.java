@@ -317,29 +317,32 @@ public class Controller_UI {
 
     public ActionListener pasteFenOrGame() {
         return e -> {
-            String pasteString = null;
-            pasteString = readTextFromClipboard();
-            if (!model.isBlockGUI()) {
-                // check if this is a fen
-                try {
-                    Board board = new Board(pasteString);
-                    if (board.isConsistent()) {
-                        Game g = new Game();
-                        g.getRootNode().setBoard(board);
-                        model.setGame(g);
-                    }
-                } catch (IllegalArgumentException ex) {
-                    // if not a fen string, maybe it's a full game
-                    PgnReader reader = new PgnReader();
-                    Game g = reader.readGame(pasteString);
-                    // as a heuristic we assume it's really a pasted game string if either there is at least
-                    // two game nodes, or if there is a fen string for the root board
-                    if (g.getRootNode().hasChild() || !g.getRootNode().getBoard().isInitialPosition()) {
-                        model.setGame(g);
-                    }
-                }
+            if (model.isBlockGUI()) {
+                return;
+            }
+            String pasteString = readTextFromClipboard();
+            if (pasteString == null || pasteString.isBlank()) {
+                return;
             }
 
+            // Try parsing as FEN first; fall back to full PGN game.
+            try {
+                Board board = new Board(pasteString.trim());
+                if (board.isConsistent()) {
+                    Game g = new Game();
+                    g.getRootNode().setBoard(board);
+                    model.getGameSession().setPgnSourceReference(null);
+                    model.setGame(g);
+                }
+            } catch (IllegalArgumentException ex) {
+                PgnReader reader = new PgnReader();
+                Game g = reader.readGame(pasteString);
+                // Accept as a pasted game if it has moves or a custom root FEN.
+                if (g.getRootNode().hasChild() || !g.getRootNode().getBoard().isInitialPosition()) {
+                    model.getGameSession().setPgnSourceReference(null);
+                    model.setGame(g);
+                }
+            }
         };
     }
 
@@ -469,14 +472,18 @@ public class Controller_UI {
 
     public ActionListener setupNewPosition() {
         return e -> {
+            if (model.isBlockGUI()) {
+                return;
+            }
             model.setShortcutsEnabled(false);
             DialogSetupPosition dialog = new DialogSetupPosition(model.mainFrameRef, model);
             dialog.setVisible(true);
             model.setShortcutsEnabled(true);
-            if(dialog.isConfirmed()) {
+            if (dialog.isConfirmed()) {
                 Board newBoard = dialog.getCurrentBoard();
                 Game g = new Game();
                 g.getRootNode().setBoard(newBoard);
+                model.getGameSession().setPgnSourceReference(null);
                 model.setGame(g);
             }
         };
