@@ -813,12 +813,21 @@ public class View_Database extends JPanel {
         String posKey = buildPositionKey(currentBoard);
         long dbRev = database.getRevision();
         if (posKey.equals(lastLivePosKey) && dbRev == lastLiveDbRev && !liveSearchInFlight) {
+            titleLabel.setText(formatLiveTitle(database, tableModel.getRowCount()));
             return;
         }
 
         // Cancel obsolete work immediately when position changes rapidly.
         liveCoordinator.cancel();
         liveSearchInFlight = false;
+
+        // Returning to the already-displayed cached position while a newer search was
+        // in flight requires restoring the live title instead of leaving "(Filtering...)".
+        if (posKey.equals(lastLivePosKey) && dbRev == lastLiveDbRev) {
+            liveDebounceTimer.stop();
+            titleLabel.setText(formatLiveTitle(database, tableModel.getRowCount()));
+            return;
+        }
 
         if (mode == TriggerMode.IMMEDIATE) {
             liveDebounceTimer.stop();
@@ -841,6 +850,7 @@ public class View_Database extends JPanel {
         String posKey = buildPositionKey(currentBoard);
         long dbRev = database.getRevision();
         if (posKey.equals(lastLivePosKey) && dbRev == lastLiveDbRev && !liveSearchInFlight) {
+            titleLabel.setText(formatLiveTitle(database, tableModel.getRowCount()));
             return;
         }
 
