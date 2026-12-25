@@ -861,8 +861,13 @@ public class CbhChessDatabase implements ChessDatabase {
         if (customSetup && actual >= 28) {
             String fen = CbhCrypto.decodeCustomSetup(data, 0, state);
             pos = 28;
-            curBoard = new Board(fen);
-            game.setHeader("SetUp", "1");
+            try {
+                curBoard = new Board(fen);
+                game.setHeader("SetUp", "1");
+            } catch (IllegalArgumentException e) {
+                game.getRootNode().setBoard(new Board(true));
+                return;
+            }
         } else {
             state.resetStandard();
             curBoard = new Board(true);
@@ -989,7 +994,11 @@ public class CbhChessDatabase implements ChessDatabase {
 
             if (m != null) {
                 Board nextBoard = curBoard.makeCopy();
-                nextBoard.apply(m);
+                try {
+                    nextBoard.apply(m);
+                } catch (IllegalArgumentException e) {
+                    break;
+                }
                 GameNode nextNode = new GameNode();
                 nextNode.setMove(m);
                 nextNode.setBoard(nextBoard);

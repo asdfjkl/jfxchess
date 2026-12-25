@@ -716,8 +716,13 @@ public class TwoCbhChessDatabase implements ChessDatabase {
             String[] outFen = new String[1];
             wIdx = TwoCbhMoveTable.decodeSetup(payload, read, outFen);
             if (outFen[0] != null) {
-                curBoard = new Board(outFen[0]);
-                game.setHeader("SetUp", "1");
+                try {
+                    curBoard = new Board(outFen[0]);
+                    game.setHeader("SetUp", "1");
+                } catch (IllegalArgumentException e) {
+                    game.getRootNode().setBoard(new Board(true));
+                    return;
+                }
             } else {
                 curBoard = new Board(true);
             }
@@ -780,7 +785,11 @@ public class TwoCbhChessDatabase implements ChessDatabase {
             prevNode = curNode;
             prevBoard.copy(curBoard);
             Board nextBoard = curBoard.makeCopy();
-            nextBoard.apply(m);
+            try {
+                nextBoard.apply(m);
+            } catch (IllegalArgumentException e) {
+                break;
+            }
 
             GameNode nextNode = new GameNode();
             nextNode.setMove(m);
