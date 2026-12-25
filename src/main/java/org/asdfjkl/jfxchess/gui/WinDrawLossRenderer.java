@@ -49,8 +49,11 @@ public class WinDrawLossRenderer extends JPanel implements TableCellRenderer {
     public Component getTableCellRendererComponent(JTable table, Object value,
                                                    boolean isSelected, boolean hasFocus,
                                                    int row, int column) {
-        if (table != null && table.getFont() != null) {
-            setFont(table.getFont());
+        if (table != null) {
+            if (table.getFont() != null) {
+                setFont(table.getFont());
+            }
+            setBackground(isSelected ? table.getSelectionBackground() : table.getBackground());
         }
 
         hasStats = false;
@@ -73,6 +76,11 @@ public class WinDrawLossRenderer extends JPanel implements TableCellRenderer {
     protected void paintComponent(Graphics g) {
         super.paintComponent(g);
         if (!hasStats) {
+            return;
+        }
+
+        // Leave clean cell background when no W/D/L data is present.
+        if (win + draw + loss <= 0) {
             return;
         }
 

@@ -70,6 +70,11 @@ public class ChessImportGamesWorker extends SwingWorker<Void, Integer> {
 
     @Override
     protected void done() {
+        // Defer error dialog so queued state=DONE disposes DialogProgress first.
+        SwingUtilities.invokeLater(this::finishOnEdt);
+    }
+
+    private void finishOnEdt() {
         try {
             if (!isCancelled()) {
                 get();

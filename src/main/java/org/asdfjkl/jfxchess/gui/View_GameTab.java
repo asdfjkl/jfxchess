@@ -19,8 +19,9 @@
 package org.asdfjkl.jfxchess.gui;
 
 import com.formdev.flatlaf.extras.FlatSVGIcon;
-import org.asdfjkl.jfxchess.lib.HtmlPrinter;
+import org.asdfjkl.jfxchess.lib.Game;
 import org.asdfjkl.jfxchess.lib.EcoClassifier;
+import org.asdfjkl.jfxchess.lib.HtmlPrinter;
 
 import javax.swing.*;
 import javax.swing.text.BadLocationException;
@@ -32,10 +33,19 @@ import java.awt.*;
 import java.beans.PropertyChangeEvent;
 import java.beans.PropertyChangeListener;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 
 public class View_GameTab extends JPanel implements PropertyChangeListener {
+
+    private static final String TAG_WHITE = "White";
+    private static final String TAG_BLACK = "Black";
+    private static final String TAG_SITE = "Site";
+    private static final String TAG_DATE = "Date";
+    private static final String UI_TEXTPANE_SEL_BG = "TextPane.selectionBackground";
+    private static final String UI_LIST_SEL_BG = "List.selectionBackground";
+    private static final String HTML_AMP = "&amp;";
+    private static final String HTML_LT = "&lt;";
+    private static final String HTML_GT = "&gt;";
 
     private final Model_JFXChess model;
     private final GameSession gameSession;
@@ -150,7 +160,7 @@ public class View_GameTab extends JPanel implements PropertyChangeListener {
         JButton editGameHeader = new JButton();
         editGameHeader.putClientProperty("JButton.buttonType", "toolBarButton");
         editGameHeader.setIcon(new FlatSVGIcon("icons/edit_game_header_18px.svg"));
-        editGameHeader.setToolTipText(I18n.tr("gameTab.editGameData"));
+        editGameHeader.setToolTipText("Edit Game Data");
         editGameHeader.setFocusable(false);
         editGameHeader.addActionListener(controllerUI.editGameData());
 
@@ -169,8 +179,8 @@ public class View_GameTab extends JPanel implements PropertyChangeListener {
         gameSession.addPropertyChangeListener(viewEval);
 
         JTabbedPane detailTabs = new JTabbedPane();
-        detailTabs.addTab(I18n.tr("gameTab.moves"), movesScroll);
-        detailTabs.addTab(I18n.tr("gameTab.book"), viewBook);
+        detailTabs.addTab("Moves", movesScroll);
+        detailTabs.addTab("Book", viewBook);
 
         JPanel navigationPanel = createNavigationPanel();
         JPanel centerPanel = new JPanel(new BorderLayout());
@@ -192,22 +202,22 @@ public class View_GameTab extends JPanel implements PropertyChangeListener {
         JPanel navigationPanel = new JPanel(new FlowLayout(FlowLayout.CENTER));
         JButton btnStart = createNavigationButton(
                 "icons/fast_rewind.svg",
-                I18n.tr("gameTab.seekBeginning"),
+                "Seek To Beginning",
                 controllerBoard.seekToBeginning()
         );
         JButton btnBack = createNavigationButton(
                 "icons/arrow_back.svg",
-                I18n.tr("gameTab.moveBack"),
+                "Move Back",
                 controllerBoard.moveBack()
         );
         JButton btnForward = createNavigationButton(
                 "icons/play_arrow.svg",
-                I18n.tr("gameTab.moveForward"),
+                "Move Forward",
                 controllerBoard.moveForward()
         );
         JButton btnEnd = createNavigationButton(
                 "icons/fast_forward.svg",
-                I18n.tr("gameTab.seekEnd"),
+                "Seek to End",
                 controllerBoard.seekToEnd()
         );
         navigationButtons.add(btnStart);
@@ -238,14 +248,14 @@ public class View_GameTab extends JPanel implements PropertyChangeListener {
         JPanel bottomControlBar = new JPanel(new BorderLayout());
         JPanel leftGroup = new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 2));
 
-        engineSwitch = new JToggleButton(I18n.tr("gameTab.startEngine"));
+        engineSwitch = new JToggleButton("Start Engine");
         engineSwitch.addActionListener(controllerEngine.toggleEngine(gameSession));
 
         addLineBtn = new JButton("+");
         addLineBtn.addActionListener(controllerEngine.incMultiPV(gameSession));
         removeLineBtn = new JButton("-");
         removeLineBtn.addActionListener(controllerEngine.decMultiPV(gameSession));
-        threadsBtn = new JButton(I18n.tr("gameTab.setThreads"));
+        threadsBtn = new JButton("Set # Threads");
         threadsBtn.addActionListener(controllerEngine.changeNrThreads(gameSession));
 
         engineSwitch.setFocusable(false);
@@ -261,7 +271,7 @@ public class View_GameTab extends JPanel implements PropertyChangeListener {
         JPanel rightGroup = new JPanel(new FlowLayout(FlowLayout.RIGHT, 5, 2));
         enginesBtn = new JButton();
         enginesBtn.setIcon(new FlatSVGIcon("icons/engine_18px.svg"));
-        enginesBtn.setToolTipText(I18n.tr("gameTab.selectEngine"));
+        enginesBtn.setToolTipText("Select Engine");
         enginesBtn.setFocusable(false);
         enginesBtn.addActionListener(controllerEngine.editEngines());
         rightGroup.add(enginesBtn);
@@ -343,19 +353,66 @@ public class View_GameTab extends JPanel implements PropertyChangeListener {
         chessboard.repaint();
     }
 
+    // Escape HTML markup characters so raw PGN header values render verbatim in Swing labels.
+    private static String escapeHtml(String text) {
+        if (text == null || text.isEmpty()) {
+            return "";
+        }
+
+        StringBuilder escaped = new StringBuilder(text.length());
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            switch (c) {
+                case '&':
+                    escaped.append(HTML_AMP);
+                    break;
+                case '<':
+                    escaped.append(HTML_LT);
+                    break;
+                case '>':
+                    escaped.append(HTML_GT);
+                    break;
+                default:
+                    escaped.append(c);
+                    break;
+            }
+        }
+        return escaped.toString();
+    }
+
+    // Resolve theme-aware selection color so highlighted moves remain legible in dark themes.
+    private static Color resolveHighlightColor() {
+        Color color = UIManager.getColor(UI_TEXTPANE_SEL_BG);
+        if (color == null) {
+            color = UIManager.getColor(UI_LIST_SEL_BG);
+        }
+        return (color != null) ? color : Color.LIGHT_GRAY;
+    }
+
+    @Override
+    public void updateUI() {
+        super.updateUI();
+        if (viewMoves != null && gameSession != null) {
+            updateHighlightedMove();
+        }
+    }
+
     private void updatePgnHeaders() {
-        HashMap<String, String> pgnHeaders = gameSession.getGame().getPgnHeaders();
-        String newGameInfo = "<html><div style='text-align:center;'>" +
-                pgnHeaders.get("White") + " - " +
-                pgnHeaders.get("Black") + "<br>" +
-                pgnHeaders.get("Site");
-        if (!pgnHeaders.get("Date").isEmpty()) {
-            newGameInfo += ", " + pgnHeaders.get("Date");
+        Game game = gameSession.getGame();
+        String white = escapeHtml(game.getHeader(TAG_WHITE));
+        String black = escapeHtml(game.getHeader(TAG_BLACK));
+        String site = escapeHtml(game.getHeader(TAG_SITE));
+        String date = game.getHeader(TAG_DATE);
+
+        StringBuilder headerHtml = new StringBuilder("<html><div style='text-align:center;'>");
+        headerHtml.append(white).append(" - ").append(black).append("<br>").append(site);
+        if (!date.isEmpty()) {
+            headerHtml.append(", ").append(escapeHtml(date));
         }
 
         // Find the most recent ECO-recognized position in the current game line.
-        var currentNode = gameSession.getGame().getCurrentNode();
-        var rootNode = gameSession.getGame().getRootNode();
+        var currentNode = game.getCurrentNode();
+        var rootNode = game.getRootNode();
 
         if (currentNode != null && currentNode != rootNode) {
             EcoClassifier.EcoLine opening = null;
@@ -372,13 +429,18 @@ public class View_GameTab extends JPanel implements PropertyChangeListener {
                 node = node.getParent();
             }
 
-            String openingText = opening == null
-                    ? I18n.tr("gameTab.openingUnknown")
-                    : opening.getName() + " · " + opening.getEco();
-
-            newGameInfo += "<br>" + openingText;
+            headerHtml.append("<br>");
+            if (opening == null) {
+                headerHtml.append(escapeHtml(I18n.tr("gameTab.openingUnknown")));
+            } else {
+                headerHtml.append(escapeHtml(opening.getName()))
+                        .append(" · ")
+                        .append(escapeHtml(opening.getEco()));
+            }
         }
-        gameHeader.setText(newGameInfo + "</div></html>");
+
+        headerHtml.append("</div></html>");
+        gameHeader.setText(headerHtml.toString());
     }
 
     private void updateHighlightedMove() {
@@ -404,7 +466,7 @@ public class View_GameTab extends JPanel implements PropertyChangeListener {
             currentHighlight = highlighter.addHighlight(
                     element.getStartOffset(),
                     element.getEndOffset(),
-                    new DefaultHighlighter.DefaultHighlightPainter(Color.LIGHT_GRAY)
+                    new DefaultHighlighter.DefaultHighlightPainter(resolveHighlightColor())
             );
         } catch (BadLocationException exception) {
             throw new IllegalStateException("Unable to highlight the current move", exception);
@@ -430,11 +492,11 @@ public class View_GameTab extends JPanel implements PropertyChangeListener {
             case Model_JFXChess.MODE_PLAY_BLACK:
             case Model_JFXChess.MODE_PLAYOUT_POSITION:
             case Model_JFXChess.MODE_GAME_ANALYSIS:
-                engineSwitch.setText(I18n.tr("gameTab.stopEngine"));
+                engineSwitch.setText("Stop Engine");
                 engineSwitch.setSelected(true);
                 break;
             case Model_JFXChess.MODE_ENTER_MOVES:
-                engineSwitch.setText(I18n.tr("gameTab.startEngine"));
+                engineSwitch.setText("Start Engine");
                 engineSwitch.setSelected(false);
                 break;
             default:

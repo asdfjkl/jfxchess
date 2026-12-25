@@ -754,7 +754,8 @@ public class Scid5ChessDatabase implements ChessDatabase {
                             newInfo.setResult(srcInfo.getResult());
                             newInfo.setEcoCode(srcInfo.getEcoCode());
                             newInfo.setHalfMoves(srcInfo.getHalfMoves());
-                            newInfo.setFlags(srcInfo.getFlags());
+                            // Clear FLAG_DELETE so imported games remain live when reopened.
+                            newInfo.setFlags(srcInfo.getFlags() & ~Scid5GameInfo.FLAG_DELETE);
                             newInfo.setCommentRating(srcInfo.getCommentRating());
                             newInfo.setVariationRating(srcInfo.getVariationRating());
                             newInfo.setNagRating(srcInfo.getNagRating());

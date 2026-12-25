@@ -716,8 +716,13 @@ public class TwoCbhChessDatabase implements ChessDatabase {
             String[] outFen = new String[1];
             wIdx = TwoCbhMoveTable.decodeSetup(payload, read, outFen);
             if (outFen[0] != null) {
-                curBoard = new Board(outFen[0]);
-                game.setHeader("SetUp", "1");
+                try {
+                    curBoard = new Board(outFen[0]);
+                    game.setHeader("SetUp", "1");
+                } catch (IllegalArgumentException e) {
+                    game.getRootNode().setBoard(new Board(true));
+                    return;
+                }
             } else {
                 curBoard = new Board(true);
             }
@@ -780,7 +785,11 @@ public class TwoCbhChessDatabase implements ChessDatabase {
             prevNode = curNode;
             prevBoard.copy(curBoard);
             Board nextBoard = curBoard.makeCopy();
-            nextBoard.apply(m);
+            try {
+                nextBoard.apply(m);
+            } catch (IllegalArgumentException e) {
+                break;
+            }
 
             GameNode nextNode = new GameNode();
             nextNode.setMove(m);
@@ -1370,15 +1379,15 @@ public class TwoCbhChessDatabase implements ChessDatabase {
         try {
             for (int i = 0; i < total; i++) {
                 GameInfo info = infos.get(i);
-                if (info == null) {
+                if (info == null || info.getId() == null) {
+                    continue;
+                }
+                if (!seen.add(info.getId())) {
                     continue;
                 }
                 TwoCbhGameInfo target = findEntryById(info.getId());
                 if (target == null) {
                     throw new IllegalArgumentException("Game not found in 2CBH database: " + info.getId());
-                }
-                if (!seen.add(target.getId())) {
-                    continue;
                 }
 
                 long recOffset = TWO_CBH_HEADER_SIZE + ((long) target.getRawIndex() * TWO_CBH_RECORD_SIZE);
@@ -1896,26 +1905,25 @@ public class TwoCbhChessDatabase implements ChessDatabase {
         int wid = info.getWhiteId();
         int bid = info.getBlackId();
         if (!ignoreColor) {
-            if (whiteMask != null && (wid < 0 || wid >= whiteMask.length || !whiteMask[wid])) {
+            if (whiteMask != null && !maskHit(whiteMask, wid)) {
                 return false;
             }
-            if (blackMask != null && (bid < 0 || bid >= blackMask.length || !blackMask[bid])) {
+            if (blackMask != null && !maskHit(blackMask, bid)) {
                 return false;
             }
-        } else {
-            if (whiteMask != null) {
-                boolean wHit = (wid >= 0 && wid < whiteMask.length && whiteMask[wid])
-                        || (bid >= 0 && bid < whiteMask.length && whiteMask[bid]);
-                if (!wHit) {
-                    return false;
-                }
+        } else if (whiteMask != null && blackMask != null) {
+            boolean direct = maskHit(whiteMask, wid) && maskHit(blackMask, bid);
+            boolean swapped = maskHit(whiteMask, bid) && maskHit(blackMask, wid);
+            if (!direct && !swapped) {
+                return false;
             }
-            if (blackMask != null) {
-                boolean bHit = (wid >= 0 && wid < blackMask.length && blackMask[wid])
-                        || (bid >= 0 && bid < blackMask.length && blackMask[bid]);
-                if (!bHit) {
-                    return false;
-                }
+        } else if (whiteMask != null) {
+            if (!maskHit(whiteMask, wid) && !maskHit(whiteMask, bid)) {
+                return false;
+            }
+        } else if (blackMask != null) {
+            if (!maskHit(blackMask, wid) && !maskHit(blackMask, bid)) {
+                return false;
             }
         }
 
@@ -1966,6 +1974,10 @@ public class TwoCbhChessDatabase implements ChessDatabase {
             }
         }
         return true;
+    }
+
+    private static boolean maskHit(boolean[] mask, int id) {
+        return id >= 0 && id < mask.length && mask[id];
     }
 
     /**

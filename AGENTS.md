@@ -128,6 +128,7 @@ The GUI is structured around a clean, tabbed session and workspace architecture:
 
 - Run packaging scripts from within the `build/` directory:
   - Linux DEB: `build/build_deb.sh`
+  - macOS DMG: `build/build_macos.sh`
   - Generic JAR: `build/build_jar.sh`
   - Windows Inno Setup & jpackage: `build/build_win.bat` (creates installer via `winSetup.iss`)
 - `src/main/java/org/asdfjkl/jfxchess/lib/AppVersion.java` is the single source of truth
@@ -135,7 +136,8 @@ The GUI is structured around a clean, tabbed session and workspace architecture:
   `java build/SyncVersion.java` to update `pom.xml`, `README.md`, and all packaging files
   (`--check` verifies zero drift).
 - Do not check in generated packaging directories (`build/build_win/output`,
-  `build/build_win/jar`).
+  `build/build_win/jar`, `build/build_macos/staging`, `build/build_macos/runtime`,
+  `build/build_macos/app-image`, `build/build_macos/output/*.dmg`).
 
 ## Change validation and testing
 

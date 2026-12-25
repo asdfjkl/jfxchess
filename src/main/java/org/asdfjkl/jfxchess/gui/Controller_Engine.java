@@ -43,6 +43,7 @@ public class Controller_Engine implements PropertyChangeListener {
     private static final String PROP_SESSION_ADDED = "sessionAdded";
     private static final String PROP_SESSION_REMOVED = "sessionRemoved";
     private static final String PROP_ENGINE_INFO_FROM_THREAD = "engineInfoFromThread";
+    private static final String PROP_GAME_CHANGED = "gameChanged";
     private static final String PREFIX_INFO = "INFO";
     private static final String PREFIX_BESTMOVE_PIPE = "BESTMOVE|";
     private static final String CMD_STOP = "stop";
@@ -101,6 +102,7 @@ public class Controller_Engine implements PropertyChangeListener {
     private final Model_JFXChess model;
     private final Set<EngineSession> registeredEngineSessions = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Map<GameSession, EngineSession> trackedSessionEngines = new IdentityHashMap<>();
+    private final Map<GameSession, Game> trackedSessionGames = new IdentityHashMap<>();
     private final Map<EngineSession, PropertyChangeListener> engineSessionListeners = new IdentityHashMap<>();
     private Workspace observedWorkspace;
     private final PropertyChangeListener workspaceListener = this::onWorkspaceChanged;
@@ -222,6 +224,7 @@ public class Controller_Engine implements PropertyChangeListener {
         observedWorkspace = ws;
         // Skip idle MODE_ENTER_MOVES tabs; attach listeners lazily when an engine starts.
         for (GameSession s : ws.getSessions()) {
+            trackedSessionGames.putIfAbsent(s, s.getGame());
             if (isEngineActiveMode(s)) {
                 ensureSessionEngineListener(s);
             }
@@ -232,13 +235,18 @@ public class Controller_Engine implements PropertyChangeListener {
     private void onWorkspaceChanged(PropertyChangeEvent evt) {
         if (PROP_SESSION_ADDED.equals(evt.getPropertyName())) {
             GameSession added = (GameSession) evt.getNewValue();
+            if (added != null) {
+                trackedSessionGames.putIfAbsent(added, added.getGame());
+            }
             if (isEngineActiveMode(added)) {
                 ensureSessionEngineListener(added);
             }
             return;
         }
         if (PROP_SESSION_REMOVED.equals(evt.getPropertyName())) {
-            detachSessionEngineListener((GameSession) evt.getOldValue());
+            GameSession removed = (GameSession) evt.getOldValue();
+            trackedSessionGames.remove(removed);
+            detachSessionEngineListener(removed);
         }
     }
 
@@ -249,6 +257,9 @@ public class Controller_Engine implements PropertyChangeListener {
     private void listenToActiveEngineSession() {
         initWorkspaceListeners();
         GameSession active = model.getGameSession();
+        if (active != null) {
+            trackedSessionGames.putIfAbsent(active, active.getGame());
+        }
         if (isEngineActiveMode(active)) {
             ensureSessionEngineListener(active);
         }
@@ -306,6 +317,8 @@ public class Controller_Engine implements PropertyChangeListener {
             return StartResult.MISSING_BINARY;
         }
 
+        EngineSession engineSession = session.getEngineSession();
+        long prevStartAttempts = engineSession.getStartAttemptCount();
         sendCommand(session, "start " + enginePath);
         int countMs = 0;
         do {
@@ -316,9 +329,11 @@ public class Controller_Engine implements PropertyChangeListener {
                 Thread.currentThread().interrupt();
                 break;
             }
-        } while (!session.getEngineSession().isEngineRunning() && countMs < ENGINE_START_TIMEOUT_MS);
+        } while (engineSession.getStartAttemptCount() == prevStartAttempts
+                && countMs < ENGINE_START_TIMEOUT_MS);
 
-        if (!session.getEngineSession().isEngineRunning()) {
+        if (engineSession.getStartAttemptCount() == prevStartAttempts
+                || !engineSession.isEngineRunning()) {
             return StartResult.MISSING_BINARY;
         }
 
@@ -933,11 +948,6 @@ public class Controller_Engine implements PropertyChangeListener {
             return;
         }
 
-        game.removeAllComments();
-        game.removeAllVariants();
-        game.removeAllAnnotations();
-        session.resetAnalysisState();
-
         Engine analysisEngine = model.selectedAnalysisEngine.makeCopy();
         if (analysisEngine.supportsUciLimitStrength()) {
             analysisEngine.setUciLimitStrength(false);
@@ -949,15 +959,21 @@ public class Controller_Engine implements PropertyChangeListener {
         if (session == model.getGameSession()) {
             model.activeEngine = analysisEngine;
         }
-        restartEngine(session, analysisEngine);
+
+        StartResult startResult = restartEngine(session, analysisEngine);
+        if (startResult == StartResult.MISSING_BINARY && model.mainFrameRef != null) {
+            handleMissingEngine(session);
+            return;
+        }
         setMultiPV(session, GAME_ANALYSIS_MULTIPV);
 
+        game.removeAllComments();
+        game.removeAllVariants();
+        game.removeAllAnnotations();
+        session.resetAnalysisState();
+
         session.setFlipBoard(false);
-        if (session == model.getGameSession()) {
-            model.setBlockGUI(true);
-        } else {
-            session.setBlockGui(true);
-        }
+        setSessionBlockGui(session, GuiLock.LOCK);
 
         game.goToRoot();
         session.seekToEnd();
@@ -1011,11 +1027,12 @@ public class Controller_Engine implements PropertyChangeListener {
         }
         session.cancelPendingBookMove();
         // first check if we can apply a bookmove
-        long zobrist = session.getGame().getCurrentNode().getBoard().getZobrist();
+        Board currentBoard = session.getGame().getCurrentNode().getBoard();
+        long zobrist = currentBoard.getZobrist();
         int currentDepth = session.getGame().getCurrentNode().getDepth();
         boolean maxDepthReached = currentDepth > bookMaxPliesForEngine(session.getActiveEngine());
 
-        String bookMove = model.extBook.getRandomMove(zobrist);
+        String bookMove = model.extBook.getRandomMove(currentBoard);
         if ((bookMove != null) && (!maxDepthReached)) {
             // Delay book move on the Swing EDT so board/UI mutations stay thread-safe.
             long rawDelayMs = (long) session.getComputerThinkTimeSecs() * MS_PER_SECOND;
@@ -1138,13 +1155,11 @@ public class Controller_Engine implements PropertyChangeListener {
             // it is a relict from thread/gui synchronisation mismatch; we just dismiss it
             return;
         }
-        if (mode != Model_JFXChess.MODE_GAME_ANALYSIS) {
-            // Unlock GUI after a move in play/playout/analysis modes;
-            // game analysis keeps the session GUI locked until completion.
-            session.setBlockGui(false);
-            if (session == model.getGameSession()) {
-                model.setBlockGUI(false);
-            }
+        if (mode != Model_JFXChess.MODE_GAME_ANALYSIS
+                && mode != Model_JFXChess.MODE_PLAYOUT_POSITION) {
+            // Unlock GUI after a move in play/analysis modes;
+            // game analysis and playout keep the session GUI locked until completion.
+            setSessionBlockGui(session, GuiLock.UNLOCK);
         }
 
         if (mode == Model_JFXChess.MODE_PLAY_WHITE ||
@@ -1517,6 +1532,35 @@ public class Controller_Engine implements PropertyChangeListener {
     }
 
 
+    // Refresh active analysis or stop play/playout when a session's game is replaced.
+    private void handleGameChanged() {
+        listenToActiveEngineSession();
+        GameSession session = model.getGameSession();
+        if (session == null) {
+            return;
+        }
+
+        Game currentGame = session.getGame();
+        Game previousGame = trackedSessionGames.put(session, currentGame);
+        if (previousGame == null || previousGame == currentGame) {
+            return;
+        }
+
+        int mode = session.getMode();
+        if (mode == Model_JFXChess.MODE_ANALYSIS) {
+            handleNewBoardPositionModeAnalysis(session);
+            return;
+        }
+
+        if (mode == Model_JFXChess.MODE_PLAY_WHITE
+                || mode == Model_JFXChess.MODE_PLAY_BLACK
+                || mode == Model_JFXChess.MODE_PLAYOUT_POSITION
+                || mode == Model_JFXChess.MODE_GAME_ANALYSIS) {
+            activateEnterMovesMode(session);
+            setSessionBlockGui(session, GuiLock.UNLOCK);
+        }
+    }
+
     // this is to get the engine info thread safe as a String
     // via the evt new value
     // but also to listen to position changes that occur in the model
@@ -1526,8 +1570,8 @@ public class Controller_Engine implements PropertyChangeListener {
         if (evt.getPropertyName().equals("engineInfoFromThread")) {
             handleNewEngineInfo((String) evt.getNewValue());
         }
-        if (evt.getPropertyName().equals("gameChanged")) {
-            listenToActiveEngineSession();
+        if (PROP_GAME_CHANGED.equals(evt.getPropertyName())) {
+            handleGameChanged();
         }
         if (evt.getPropertyName().equals("currentGameNodeChanged")) {
             handleNewBoardPosition();
@@ -1554,6 +1598,13 @@ public class Controller_Engine implements PropertyChangeListener {
             }
             if (!targetSession.isBlockGui()) {
                 Engine activeEngine = targetSession.getActiveEngine();
+                if (activeEngine == null && model.selectedAnalysisEngine != null) {
+                    activeEngine = model.selectedAnalysisEngine.makeCopy();
+                    targetSession.setActiveEngine(activeEngine);
+                    if (targetSession == model.getGameSession()) {
+                        model.activeEngine = activeEngine;
+                    }
+                }
                 if (activeEngine != null && activeEngine.supportsMultiThread()) {
                     activateEnterMovesMode(targetSession);
                     int currentNrThreads = activeEngine.getNrThreads();
@@ -1561,11 +1612,17 @@ public class Controller_Engine implements PropertyChangeListener {
                     if (maxCpusAvail <= 0) {
                         maxCpusAvail = 1;
                     }
-                    int maxThreads = Math.min(maxCpusAvail, activeEngine.getMaxThreads());
+                    int minThreads = 1;
+                    int maxThreads = Math.max(minThreads, Math.min(maxCpusAvail, activeEngine.getMaxThreads()));
+                    int initialThreads = Math.max(minThreads, Math.min(maxThreads, currentNrThreads));
+                    DialogThreads dlgThreads;
                     model.setShortcutsEnabled(false);
-                    DialogThreads dlgThreads = new DialogThreads(model.mainFrameRef, 1, maxThreads, currentNrThreads);
-                    dlgThreads.setVisible(true);
-                    model.setShortcutsEnabled(true);
+                    try {
+                        dlgThreads = new DialogThreads(model.mainFrameRef, minThreads, maxThreads, initialThreads);
+                        dlgThreads.setVisible(true);
+                    } finally {
+                        model.setShortcutsEnabled(true);
+                    }
                     if (dlgThreads.isConfirmed()) {
                         int newNrThreads = dlgThreads.getNrThreads();
                         if (newNrThreads != currentNrThreads) {

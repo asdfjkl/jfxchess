@@ -32,6 +32,11 @@ public class DialogSearchGames extends JDialog {
     private final JCheckBox cbSearchPosition;
 
     private final JButton okButton;
+    private static final int DEFAULT_WIDTH = 860;
+    private static final int DEFAULT_HEIGHT = 580;
+    private static final int MIN_WIDTH = 540;
+    private static final int MIN_HEIGHT = 400;
+
     private final JButton cancelButton;
 
     private SearchPattern pattern;
@@ -46,7 +51,8 @@ public class DialogSearchGames extends JDialog {
         this.pattern = (pattern != null) ? pattern : new SearchPattern();
 
         setLayout(new BorderLayout(5, 5));
-        setSize(860, 580);
+        setSize(DEFAULT_WIDTH, DEFAULT_HEIGHT);
+        setMinimumSize(new Dimension(MIN_WIDTH, MIN_HEIGHT));
         setLocationRelativeTo(parent);
 
         // --- Tabs ---

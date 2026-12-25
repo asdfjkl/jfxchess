@@ -25,6 +25,7 @@ import org.asdfjkl.jfxchess.lib.Game;
 import org.asdfjkl.jfxchess.lib.GameInfo;
 import org.asdfjkl.jfxchess.lib.PgnPrinter;
 import org.asdfjkl.jfxchess.lib.PlayerSide;
+import org.asdfjkl.jfxchess.lib.ProgressListener;
 import org.asdfjkl.jfxchess.lib.SearchPattern;
 
 import javax.swing.*;
@@ -46,6 +47,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
 
 // Docked right-hand database browser panel hosting the game list and actions.
 public class View_Database extends JPanel {
@@ -78,6 +80,10 @@ public class View_Database extends JPanel {
     private static final int BTN_GAP = 6;
     private static final int BTN_BAR_PAD = 6;
     private static final int DOUBLE_CLICK_COUNT = 2;
+    private static final int PROGRESS_MIN = 0;
+    private static final int PROGRESS_MAX = 100;
+    private static final String TITLE_DELETING_GAMES = "Deleting Games";
+    private static final String TITLE_DELETE_ERROR = "Delete Games";
 
     private static final int[] BASE_COL_WIDTHS = {
             42, 110, 46, 110, 46, 52, 115, 76
@@ -350,10 +356,15 @@ public class View_Database extends JPanel {
         table.addMouseListener(new MouseAdapter() {
             @Override
             public void mouseClicked(MouseEvent e) {
-                if (SwingUtilities.isLeftMouseButton(e)
-                        && e.getClickCount() == DOUBLE_CLICK_COUNT) {
-                    openSelectedGames();
+                if (!SwingUtilities.isLeftMouseButton(e)
+                        || e.getClickCount() != DOUBLE_CLICK_COUNT) {
+                    return;
                 }
+                int row = table.rowAtPoint(e.getPoint());
+                if (row < 0) {
+                    return;
+                }
+                openSelectedGames();
             }
 
             @Override
@@ -515,7 +526,7 @@ public class View_Database extends JPanel {
 
     private void deleteSelectedGames() {
         List<GameInfo> selected = getSelectedGames();
-        if (selected.isEmpty() || controllerPgn == null) {
+        if (selected.isEmpty() || database == null || database.isReadOnly()) {
             return;
         }
 
@@ -546,12 +557,93 @@ public class View_Database extends JPanel {
             return;
         }
 
-        controllerPgn.deleteGames(selected);
+        ChessDatabase targetDb = database;
+        List<GameInfo> gamesToDelete = new ArrayList<>(selected);
+
+        SwingWorker<Void, Integer> worker = new SwingWorker<>() {
+            @Override
+            protected Void doInBackground() throws Exception {
+                targetDb.deleteGames(gamesToDelete, new ProgressListener() {
+                    @Override
+                    public void onProgress(int percent) {
+                        setProgress(Math.max(PROGRESS_MIN, Math.min(PROGRESS_MAX, percent)));
+                    }
+
+                    @Override
+                    public boolean isCancelled() {
+                        return isWorkerCancelled();
+                    }
+                });
+                return null;
+            }
+
+            private boolean isWorkerCancelled() {
+                return super.isCancelled();
+            }
+
+            @Override
+            protected void done() {
+                // Defer completion handling so DialogProgress disposes cleanly on state=DONE first.
+                SwingUtilities.invokeLater(() -> onDeleteFinished(this, owner, gamesToDelete));
+            }
+        };
+
+        suspendShortcuts();
+        try {
+            DialogProgress dlgProgress = new DialogProgress(owner, worker, TITLE_DELETING_GAMES);
+            worker.execute();
+            dlgProgress.setVisible(true);
+        } finally {
+            resumeShortcuts();
+        }
+    }
+
+    private void onDeleteFinished(SwingWorker<Void, Integer> worker,
+                                  Window owner,
+                                  List<GameInfo> deletedGames) {
+        if (worker.isCancelled()) {
+            if (workspace == null) {
+                reloadTableRows();
+                updateButtonsState();
+            }
+            return;
+        }
+
+        try {
+            worker.get();
+        } catch (ExecutionException ex) {
+            Throwable cause = (ex.getCause() != null) ? ex.getCause() : ex;
+            cause.printStackTrace();
+            JOptionPane.showMessageDialog(
+                    owner,
+                    "Error deleting games: " + cause.getMessage(),
+                    TITLE_DELETE_ERROR,
+                    JOptionPane.ERROR_MESSAGE
+            );
+            if (workspace == null) {
+                reloadTableRows();
+                updateButtonsState();
+            }
+            return;
+        } catch (Exception ex) {
+            ex.printStackTrace();
+            JOptionPane.showMessageDialog(
+                    owner,
+                    "Error deleting games: " + ex.getMessage(),
+                    TITLE_DELETE_ERROR,
+                    JOptionPane.ERROR_MESSAGE
+            );
+            if (workspace == null) {
+                reloadTableRows();
+                updateButtonsState();
+            }
+            return;
+        }
 
         // Standalone mode (no workspace listener) removes deleted rows directly.
         if (workspace == null) {
             Set<UUID> deletedIds = new HashSet<>();
-            for (GameInfo info : selected) {
+            for (GameInfo info : deletedGames) {
                 if (info != null && info.getId() != null) {
                     deletedIds.add(info.getId());
                 }
@@ -576,8 +668,8 @@ public class View_Database extends JPanel {
             resumeShortcuts();
         }
 
-        pattern = dlgSearch.getSearchPattern();
         if (dlgSearch.isConfirmed()) {
+            pattern = dlgSearch.getSearchPattern();
             searchGames(pattern);
         }
     }
@@ -721,12 +813,21 @@ public class View_Database extends JPanel {
         String posKey = buildPositionKey(currentBoard);
         long dbRev = database.getRevision();
         if (posKey.equals(lastLivePosKey) && dbRev == lastLiveDbRev && !liveSearchInFlight) {
+            titleLabel.setText(formatLiveTitle(database, tableModel.getRowCount()));
             return;
         }
 
         // Cancel obsolete work immediately when position changes rapidly.
         liveCoordinator.cancel();
         liveSearchInFlight = false;
+
+        // Returning to the already-displayed cached position while a newer search was
+        // in flight requires restoring the live title instead of leaving "(Filtering...)".
+        if (posKey.equals(lastLivePosKey) && dbRev == lastLiveDbRev) {
+            liveDebounceTimer.stop();
+            titleLabel.setText(formatLiveTitle(database, tableModel.getRowCount()));
+            return;
+        }
 
         if (mode == TriggerMode.IMMEDIATE) {
             liveDebounceTimer.stop();
@@ -749,6 +850,7 @@ public class View_Database extends JPanel {
         String posKey = buildPositionKey(currentBoard);
         long dbRev = database.getRevision();
         if (posKey.equals(lastLivePosKey) && dbRev == lastLiveDbRev && !liveSearchInFlight) {
+            titleLabel.setText(formatLiveTitle(database, tableModel.getRowCount()));
             return;
         }
 
@@ -758,17 +860,23 @@ public class View_Database extends JPanel {
     }
 
     private void onLiveViewResult(LiveViewCoordinator.LiveViewResult result) {
-        if (!isLiveViewRunnable()) {
-            return;
-        }
         if (result.generation() != liveCoordinator.getGeneration()) {
-            return;
-        }
-        if (database == null || result.dbRevision() != database.getRevision()) {
             return;
         }
 
         liveSearchInFlight = false;
+
+        if (!isLiveViewRunnable() || database == null || result.dbRevision() != database.getRevision()) {
+            titleLabel.setText(formatDatabaseTitle(database));
+            return;
+        }
+
+        if (result.games() == null) {
+            titleLabel.setText(formatDatabaseTitle(database));
+            updateButtonsState();
+            return;
+        }
+
         lastLivePosKey = result.positionKey();
         lastLiveDbRev = result.dbRevision();
         tableModel.setDataDirect(result.games());
@@ -806,7 +914,8 @@ public class View_Database extends JPanel {
         String prop = evt.getPropertyName();
         boolean isDbChanged = PROP_ACTIVE_DB_CHANGED.equals(prop);
         boolean isSidebarChanged = Model_JFXChess.PROP_DB_SIDEBAR_STATE.equals(prop);
-        if (!isDbChanged && !isSidebarChanged) {
+        boolean isNodeChanged = PROP_NODE_CHANGED.equals(prop);
+        if (!isDbChanged && !isSidebarChanged && !isNodeChanged) {
             return;
         }
 
@@ -817,6 +926,13 @@ public class View_Database extends JPanel {
 
         if (isDbChanged) {
             setDatabase(model.getActiveDatabase());
+            return;
+        }
+
+        if (isNodeChanged) {
+            if (chkLiveView.isSelected() && isLiveViewRunnable()) {
+                scheduleLiveSearch(TriggerMode.DEBOUNCED);
+            }
             return;
         }
 

@@ -151,11 +151,6 @@ public class Scid5FastSearchScanner {
         this.targetWhitePieces = wCount;
         this.targetBlackPieces = bCount;
         this.canCheckHomePawns = !disableHomePawn;
-
-        for (int i = 0; i < MAX_VAR_DEPTH; i++) {
-            savedCurPos[i] = new ScidPosition();
-            savedPrevPos[i] = new ScidPosition();
-        }
     }
 
     public boolean matches(ScidPosition pos) {
@@ -309,7 +304,9 @@ public class Scid5FastSearchScanner {
             return true;
         }
 
-        prevPos.copyFrom(scidPos);
+        if (trackHistory) {
+            prevPos.copyFrom(scidPos);
+        }
         varDepth = 0;
         varOverflow = 0;
 
@@ -338,6 +335,10 @@ public class Scid5FastSearchScanner {
                     }
                     // Save current and parent positions, then rewind one ply to branch parent.
                     if (varDepth < MAX_VAR_DEPTH) {
+                        if (savedCurPos[varDepth] == null) {
+                            savedCurPos[varDepth] = new ScidPosition();
+                            savedPrevPos[varDepth] = new ScidPosition();
+                        }
                         savedCurPos[varDepth].copyFrom(scidPos);
                         savedPrevPos[varDepth].copyFrom(prevPos);
                         varDepth++;

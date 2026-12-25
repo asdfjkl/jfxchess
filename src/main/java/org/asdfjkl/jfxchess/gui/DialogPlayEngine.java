@@ -42,6 +42,9 @@ public class DialogPlayEngine extends JDialog {
         super(parent, I18n.tr("dialog.engine.title"), true);
 
         this.uciEngines = engines;
+        if (engines != null && !engines.isEmpty()) {
+            this.elo = engines.getFirst().getUciElo();
+        }
         buildUI();
 
         setSize(480, 500);
@@ -135,16 +138,23 @@ public class DialogPlayEngine extends JDialog {
         radioPanel.add(sidePanel);
         radioPanel.add(startPanel);
 
-        // Create slider
-        Engine internalEngine = uciEngines.getFirst();
-        eloSlider = new JSlider(JSlider.HORIZONTAL, internalEngine.getMinUciElo(),
-                internalEngine.getMaxUciElo(), internalEngine.getUciElo());
+        // Create slider with clamped bounds so empty lists or odd defaults never throw
+        int initMin = 0;
+        int initMax = 0;
+        int initElo = 0;
+        if (!uciEngines.isEmpty()) {
+            Engine internalEngine = uciEngines.getFirst();
+            initMin = internalEngine.getMinUciElo();
+            initMax = Math.max(initMin, internalEngine.getMaxUciElo());
+            initElo = Math.max(initMin, Math.min(initMax, internalEngine.getUciElo()));
+        }
+        eloSlider = new JSlider(JSlider.HORIZONTAL, initMin, initMax, initElo);
         eloSlider.setMajorTickSpacing(200);
         eloSlider.setMinorTickSpacing(10);
         eloSlider.setPaintTicks(true);
         eloSlider.setPaintLabels(false);
         eloSlider.setSnapToTicks(true);
-        JLabel eloValueLabel = new JLabel("Elo " + internalEngine.getUciElo());
+        JLabel eloValueLabel = new JLabel("Elo " + initElo);
         eloValueLabel.setPreferredSize(new Dimension(50, 20));
         // Listen for slider changes
         eloSlider.addChangeListener(e -> {
@@ -219,13 +229,16 @@ public class DialogPlayEngine extends JDialog {
 
         selectedEngineIdx = index;
         Engine selectedEngine = uciEngines.get(index);
-        if(!selectedEngine.supportsUciLimitStrength()) {
+        if (!selectedEngine.supportsUciLimitStrength()) {
             eloSlider.setEnabled(false);
         } else {
             eloSlider.setEnabled(true);
-            eloSlider.setMinimum(selectedEngine.getMinUciElo());
-            eloSlider.setMaximum(selectedEngine.getMaxUciElo());
-            eloSlider.setValue(selectedEngine.getUciElo());
+            int minElo = selectedEngine.getMinUciElo();
+            int maxElo = Math.max(minElo, selectedEngine.getMaxUciElo());
+            int curElo = Math.max(minElo, Math.min(maxElo, selectedEngine.getUciElo()));
+            eloSlider.setMinimum(minElo);
+            eloSlider.setMaximum(maxElo);
+            eloSlider.setValue(curElo);
         }
 
         // Slider listener fires only on change; sync Elo without dragging

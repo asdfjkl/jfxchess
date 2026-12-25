@@ -21,12 +21,23 @@ package org.asdfjkl.jfxchess.gui;
 import javax.swing.*;
 import java.awt.*;
 import java.text.NumberFormat;
+import java.text.ParseException;
 import java.time.MonthDay;
 import java.time.Year;
 import java.util.HashMap;
 import java.util.Map;
 
 public class DialogEditGameData extends JDialog {
+
+    private static final int MIN_YEAR = 0;
+    private static final int MAX_YEAR = 9999;
+    private static final int UNKNOWN_YEAR = 0;
+    private static final int MAX_VALID_YEAR = 3000;
+    private static final String TAG_WHITE = "White";
+    private static final String TAG_BLACK = "Black";
+    private static final String TAG_WHITE_ELO = "WhiteElo";
+    private static final String TAG_BLACK_ELO = "BlackElo";
+    private static final String UNKNOWN_YEAR_STR = "????";
 
     private boolean confirmed = false;
 
@@ -75,7 +86,7 @@ public class DialogEditGameData extends JDialog {
     private void initSpinners() {
 
         yearSpinner = new JSpinner(
-                new SpinnerNumberModel(Year.now().getValue(), 1000, 9999, 1));
+                new SpinnerNumberModel(Year.now().getValue(), MIN_YEAR, MAX_YEAR, 1));
         installPlainNumberEditor(yearSpinner, "0000");
 
         monthSpinner = new JSpinner(
@@ -271,6 +282,7 @@ public class DialogEditGameData extends JDialog {
         JButton cancelButton = new JButton(I18n.tr("common.cancel"));
 
         okButton.addActionListener(e -> {
+            commitSpinners();
             confirmed = true;
             dispose();
         });
@@ -327,57 +339,86 @@ public class DialogEditGameData extends JDialog {
 
     public HashMap<String, String> getData() {
 
-        HashMap<String, String> pgnHeaders = new HashMap<>();
+        // Start from existing headers so non-dialog tags (ECO, Annotator, FEN, etc.) survive.
+        HashMap<String, String> headers = new HashMap<>(this.pgnHeaders);
 
-        pgnHeaders.put("Site", site.getText());
-        if( (Integer) roundSpinner.getValue() >= 0) {
-            pgnHeaders.put("Round", Integer.toString((Integer) roundSpinner.getValue()));
+        headers.put("Site", site.getText());
+        if ((Integer) roundSpinner.getValue() >= 0) {
+            headers.put("Round", Integer.toString((Integer) roundSpinner.getValue()));
         }
 
-        if(!whiteSurname.getText().isEmpty() && !whiteFirstName.getText().isEmpty()) {
-            pgnHeaders.put("White", whiteSurname.getText()+", "+whiteFirstName.getText());
-        } else if(!whiteSurname.getText().isEmpty() && whiteFirstName.getText().isEmpty()) {
-            pgnHeaders.put("White", whiteSurname.getText());
-        } else if(whiteSurname.getText().isEmpty() && !whiteFirstName.getText().isEmpty()) {
-            pgnHeaders.put("White", whiteFirstName.getText());
+        if (!whiteSurname.getText().isEmpty() && !whiteFirstName.getText().isEmpty()) {
+            headers.put(TAG_WHITE, whiteSurname.getText() + ", " + whiteFirstName.getText());
+        } else if (!whiteSurname.getText().isEmpty() && whiteFirstName.getText().isEmpty()) {
+            headers.put(TAG_WHITE, whiteSurname.getText());
+        } else if (whiteSurname.getText().isEmpty() && !whiteFirstName.getText().isEmpty()) {
+            headers.put(TAG_WHITE, whiteFirstName.getText());
+        } else {
+            headers.remove(TAG_WHITE);
         }
 
-        if(!blackSurname.getText().isEmpty() && !blackFirstName.getText().isEmpty()) {
-            pgnHeaders.put("Black", blackSurname.getText()+", "+blackFirstName.getText());
-        } else if(!blackSurname.getText().isEmpty() && blackFirstName.getText().isEmpty()) {
-            pgnHeaders.put("Black", blackSurname.getText());
-        } else if(blackSurname.getText().isEmpty() && !blackFirstName.getText().isEmpty()) {
-            pgnHeaders.put("Black", blackFirstName.getText());
+        if (!blackSurname.getText().isEmpty() && !blackFirstName.getText().isEmpty()) {
+            headers.put(TAG_BLACK, blackSurname.getText() + ", " + blackFirstName.getText());
+        } else if (!blackSurname.getText().isEmpty() && blackFirstName.getText().isEmpty()) {
+            headers.put(TAG_BLACK, blackSurname.getText());
+        } else if (blackSurname.getText().isEmpty() && !blackFirstName.getText().isEmpty()) {
+            headers.put(TAG_BLACK, blackFirstName.getText());
+        } else {
+            headers.remove(TAG_BLACK);
         }
 
-        if( (Integer) eloWhiteSpinner.getValue() > 0) {
-            pgnHeaders.put("WhiteElo", Integer.toString((Integer) eloWhiteSpinner.getValue()));
+        int whiteElo = (Integer) eloWhiteSpinner.getValue();
+        if (whiteElo > 0) {
+            headers.put(TAG_WHITE_ELO, Integer.toString(whiteElo));
+        } else {
+            headers.remove(TAG_WHITE_ELO);
         }
-        if( (Integer) eloBlackSpinner.getValue() >= 0) {
-            pgnHeaders.put("BlackElo", Integer.toString((Integer) eloBlackSpinner.getValue()));
+
+        int blackElo = (Integer) eloBlackSpinner.getValue();
+        if (blackElo > 0) {
+            headers.put(TAG_BLACK_ELO, Integer.toString(blackElo));
+        } else {
+            headers.remove(TAG_BLACK_ELO);
         }
 
         String tmpDate = "";
-        if((Integer) yearSpinner.getValue() > 0 && (Integer )yearSpinner.getValue() < 3000) {
-            tmpDate += String.format("%04d", (Integer) yearSpinner.getValue());
+        int year = (Integer) yearSpinner.getValue();
+        if (year > UNKNOWN_YEAR && year < MAX_VALID_YEAR) {
+            tmpDate += String.format("%04d", year);
         } else {
-            tmpDate += "????";
+            tmpDate += UNKNOWN_YEAR_STR;
         }
-        if((Integer) monthSpinner.getValue() > 0 && (Integer) monthSpinner.getValue() <= 12) {
+        if ((Integer) monthSpinner.getValue() > 0 && (Integer) monthSpinner.getValue() <= 12) {
             tmpDate += "." + String.format("%02d", (Integer) monthSpinner.getValue());
         } else {
             tmpDate += "." + "??";
         }
-        if((Integer) daySpinner.getValue() > 0 && (Integer) daySpinner.getValue() <= 31) {
+        if ((Integer) daySpinner.getValue() > 0 && (Integer) daySpinner.getValue() <= 31) {
             tmpDate += "." + String.format("%02d", (Integer) daySpinner.getValue());
         } else {
             tmpDate += "." + "??";
         }
-        pgnHeaders.put("Date", tmpDate);
-        pgnHeaders.put("Event", event.getText());
-        pgnHeaders.put("Result", getResult());
+        headers.put("Date", tmpDate);
+        headers.put("Event", event.getText());
+        headers.put("Result", getResult());
 
-        return pgnHeaders;
+        return headers;
+    }
+
+    // Flush uncommitted edits typed directly into spinner text fields before closing.
+    private void commitSpinners() {
+        JSpinner[] spinners = {
+            yearSpinner, monthSpinner, daySpinner,
+            roundSpinner, eloWhiteSpinner, eloBlackSpinner
+        };
+
+        for (JSpinner spinner : spinners) {
+            try {
+                spinner.commitEdit();
+            } catch (ParseException ignored) {
+                // Keep the last valid committed spinner value.
+            }
+        }
     }
 
     private void installPlainNumberEditor(JSpinner spinner, String pattern) {

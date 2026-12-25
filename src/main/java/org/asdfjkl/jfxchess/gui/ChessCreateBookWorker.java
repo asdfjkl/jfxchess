@@ -88,6 +88,11 @@ public class ChessCreateBookWorker extends SwingWorker<BookBuildResult, Void> {
 
     @Override
     protected void done() {
+        // Defer callbacks and dialogs so queued state=DONE disposes DialogProgress first.
+        SwingUtilities.invokeLater(this::finishOnEdt);
+    }
+
+    private void finishOnEdt() {
         if (isCancelled()) {
             return;
         }

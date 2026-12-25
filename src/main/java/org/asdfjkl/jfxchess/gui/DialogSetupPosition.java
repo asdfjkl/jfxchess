@@ -32,6 +32,8 @@ import java.util.List;
 
 public class DialogSetupPosition extends JDialog implements SetupPositionListener {
 
+    private static final String NO_EP_SQUARE = "-";
+
     Model_JFXChess model;
     private JButton btnOk;
     private JButton btnCancel;
@@ -40,8 +42,14 @@ public class DialogSetupPosition extends JDialog implements SetupPositionListene
     private JRadioButton rbBlack;
     private JCheckBox jcbWhite00;
     private JCheckBox jcbWhite000;
+    private static final int DEFAULT_WIDTH = 800;
+    private static final int DEFAULT_HEIGHT = 500;
+    private static final int MIN_WIDTH = 520;
+    private static final int MIN_HEIGHT = 360;
+
     private JCheckBox jcbBlack00;
     private JCheckBox jcbBlack000;
+    private JComboBox<String> epCombo;
     private boolean confirmed;
 
     public DialogSetupPosition(Frame parent, Model_JFXChess model) {
@@ -54,7 +62,8 @@ public class DialogSetupPosition extends JDialog implements SetupPositionListene
         add(createMainPanel(), BorderLayout.CENTER);
         add(createBottomButtons(), BorderLayout.SOUTH);
 
-        setSize(800, 500);
+        setSize(DEFAULT_WIDTH, DEFAULT_HEIGHT);
+        setMinimumSize(new Dimension(MIN_WIDTH, MIN_HEIGHT));
         setLocationRelativeTo(parent);
     }
 
@@ -161,15 +170,20 @@ public class DialogSetupPosition extends JDialog implements SetupPositionListene
         JPanel panel = new JPanel(new FlowLayout(FlowLayout.LEFT));
         panel.setBorder(new TitledBorder(I18n.tr("dialog.en_passant_square")));
 
-        JComboBox<String> combo = new JComboBox<>(createEnPassantOptions());
-        panel.add(combo);
+        // Initialize from current board before attaching listener (btnOk is created later).
+        epCombo = new JComboBox<>(createEnPassantOptions());
+        Board currentBoard = model.getGame().getCurrentNode().getBoard();
+        epCombo.setSelectedItem(currentBoard.getEnPassantSquare());
+        panel.add(epCombo);
 
-        combo.addActionListener(e -> {
-            try {
-                String epSquare = combo.getSelectedItem().toString();
-                viewSetupPosition.setEnPassantSquare(epSquare);
+        epCombo.addActionListener(e -> {
+            Object selected = epCombo.getSelectedItem();
+            if (selected == null) {
+                return;
+            }
+            viewSetupPosition.setEnPassantSquare(selected.toString());
+            if (btnOk != null) {
                 btnOk.setEnabled(viewSetupPosition.isConsistent());
-            } catch(NullPointerException ignored) {
             }
         });
         return panel;
@@ -177,7 +191,7 @@ public class DialogSetupPosition extends JDialog implements SetupPositionListene
 
     private String[] createEnPassantOptions() {
         List<String> squares = new ArrayList<>();
-        squares.add("-");
+        squares.add(NO_EP_SQUARE);
 
         for (char f='a'; f<='h'; f++)
             squares.add(f + "3");
@@ -247,6 +261,7 @@ public class DialogSetupPosition extends JDialog implements SetupPositionListene
             jcbWhite000.setSelected(true);
             jcbBlack00.setSelected(true);
             jcbBlack000.setSelected(true);
+            epCombo.setSelectedItem(NO_EP_SQUARE);
             btnOk.setEnabled(true);
         });
 
@@ -257,16 +272,23 @@ public class DialogSetupPosition extends JDialog implements SetupPositionListene
             jcbWhite000.setSelected(false);
             jcbBlack00.setSelected(false);
             jcbBlack000.setSelected(false);
+            epCombo.setSelectedItem(NO_EP_SQUARE);
             btnOk.setEnabled(viewSetupPosition.isConsistent());
         });
 
         btnCurrentPosition.addActionListener(e -> {
             Board b = model.getGame().getCurrentNode().getBoard();
             viewSetupPosition.copyBoard(b);
+            if (b.turn == CONSTANTS.WHITE) {
+                rbWhite.setSelected(true);
+            } else {
+                rbBlack.setSelected(true);
+            }
             jcbWhite00.setSelected(b.canCastleWhiteKing());
             jcbWhite000.setSelected(b.canCastleWhiteQueen());
             jcbBlack00.setSelected(b.canCastleBlackKing());
             jcbBlack000.setSelected(b.canCastleBlackQueen());
+            epCombo.setSelectedItem(b.getEnPassantSquare());
             viewSetupPosition.repaint();
             btnOk.setEnabled(viewSetupPosition.isConsistent());
         });

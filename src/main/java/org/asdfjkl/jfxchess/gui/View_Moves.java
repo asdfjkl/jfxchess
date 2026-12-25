@@ -24,6 +24,7 @@ import org.asdfjkl.jfxchess.lib.GameNode;
 import javax.swing.*;
 import javax.swing.event.HyperlinkEvent;
 import javax.swing.text.AttributeSet;
+import javax.swing.text.DefaultHighlighter;
 import javax.swing.text.Element;
 import javax.swing.text.html.HTML;
 import javax.swing.text.html.HTMLDocument;
@@ -65,6 +66,8 @@ public class View_Moves extends JEditorPane implements PropertyChangeListener {
         setEditorKit(kit);
         setEditable(false);
         setFocusable(false);
+        // Non-UIResource highlighter survives BasicTextUI.installDefaults() during theme switches.
+        setHighlighter(new DefaultHighlighter());
 
         if (model.isUseCustomFontSizeMoveView()) {
             updateFontSize(model.getFontSizeMoveView());
@@ -89,6 +92,9 @@ public class View_Moves extends JEditorPane implements PropertyChangeListener {
 
 
     public void onLinkClick(HyperlinkEvent e) {
+        if (gameSession.isBlockGui()) {
+            return;
+        }
         if (e == null || e.getEventType() != HyperlinkEvent.EventType.ACTIVATED) {
             return;
         }
@@ -108,6 +114,9 @@ public class View_Moves extends JEditorPane implements PropertyChangeListener {
     }
 
     private void handleRightClick(MouseEvent e) {
+        if (gameSession.isBlockGui()) {
+            return;
+        }
         JEditorPane pane = (JEditorPane) e.getSource();
         int pos = pane.viewToModel2D(e.getPoint());
         if (pos < 0 || !(pane.getDocument() instanceof HTMLDocument)) {
@@ -237,7 +246,7 @@ public class View_Moves extends JEditorPane implements PropertyChangeListener {
         contextMenu.add(deleteAllBoardMarkings);
         contextMenu.add(deleteAllVariants);
 
-        addEditComment.addActionListener(controller_UI.editComment());
+        addEditComment.addActionListener(controller_UI.editComment(nodeId));
         deleteComment.addActionListener(controller_UI.deleteComment(nodeId));
         blunder.addActionListener(controller_UI.addMoveAnnotation(nodeId, CONSTANTS.NAG_BLUNDER));
         mistake.addActionListener(controller_UI.addMoveAnnotation(nodeId, CONSTANTS.NAG_MISTAKE));
