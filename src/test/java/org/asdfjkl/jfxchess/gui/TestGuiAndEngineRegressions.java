@@ -4772,7 +4772,7 @@ public final class TestGuiAndEngineRegressions {
         Game originalGame = session.getGame();
 
         // 1. Null, empty, blank, and garbage clipboard values must not throw or detach DB ref.
-        for (String ignoredInput : new String[]{ null, "", "   \n\t  ", garbageText }) {
+        for (String ignoredInput : new String[]{ null, "", "   \n\t  ", garbageText, "42", "1.", "; note" }) {
             mockClipboard.set(ignoredInput);
             ctrlUi.pasteFenOrGame().actionPerformed(null);
             assertEquals(originalGame, session.getGame(),
