@@ -1,0 +1,20 @@
+1) add "extbook.bin" to "build/build_macos/book/extbook.bin"          <- (extended) polyglot opening book
+2) add "stockfish" to "build/build_macos/engine/stockfish"            <- internal engine (macOS binary matching host arch or universal)
+3) add "stockfish5" to "build/build_macos/engine/stockfish5"          <- engine for bots (macOS binary matching host arch or universal)
+
+Build:
+  cd build && ./build_macos.sh
+  Output: build/build_macos/output/JFXChess-<version>-<arch>.dmg
+
+Optional Developer ID signing (default is ad-hoc signing for local testing):
+  1) List available signing certificates in Keychain:
+       security find-identity -v -p codesigning
+  2) Build with your "Developer ID Application" identity (omit or include prefix):
+       MAC_SIGN_IDENTITY="Your Name (TEAMID)" ./build_macos.sh
+     Optional custom keychain:
+       MAC_SIGN_KEYCHAIN=/path/to/login.keychain-db MAC_SIGN_IDENTITY="Your Name (TEAMID)" ./build_macos.sh
+  3) For public distribution without Gatekeeper warnings, notarize and staple the DMG:
+       xcrun notarytool submit build_macos/output/JFXChess-<version>-<arch>.dmg --keychain-profile "<profile>" --wait
+       xcrun stapler staple build_macos/output/JFXChess-<version>-<arch>.dmg
+  Note: Unnotarized/ad-hoc builds downloaded from the internet require users to run:
+       xattr -cr /Applications/JFXChess.app

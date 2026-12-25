@@ -227,6 +227,11 @@ public final class SyncVersion {
                         VersionFormat.THREE_PART,
                         Presence.REQUIRED),
                 new SyncTarget(
+                        "build/build_macos.sh",
+                        Pattern.compile(JPACKAGE_VERSION_REGEX),
+                        VersionFormat.THREE_PART,
+                        Presence.REQUIRED),
+                new SyncTarget(
                         "build/build_win.bat",
                         Pattern.compile(JPACKAGE_VERSION_REGEX),
                         VersionFormat.THREE_PART,
