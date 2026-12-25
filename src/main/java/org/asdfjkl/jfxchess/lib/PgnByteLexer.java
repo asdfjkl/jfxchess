@@ -281,14 +281,18 @@ public class PgnByteLexer implements AutoCloseable {
                 }
 
                 // If none of the above, it's a move number (e.g. "1.", "12.", "4..."):
-                // Skip all digits and dots
+                // Skip leading digits, then trailing dots, stopping before any next digit
+                // so compact tokens like "4.0-0", "4...0-0-0", or "10.1-0" stay intact.
                 while (ensureBytes(1)) {
                     byte cb = buffer[bufferPos];
-                    if ((cb >= '0' && cb <= '9') || cb == '.') {
+                    if (cb >= '0' && cb <= '9') {
                         bufferPos++;
                     } else {
                         break;
                     }
+                }
+                while (ensureBytes(1) && buffer[bufferPos] == '.') {
+                    bufferPos++;
                 }
                 continue; // loop to next token
             }
