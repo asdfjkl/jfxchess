@@ -94,32 +94,35 @@ public class Scid5MoveEncoder {
         ByteArrayOutputStream tagsStream = new ByteArrayOutputStream();
         encodeExtraTags(game, tagsStream);
 
-        // 2. Check starting position
+        // 2. Check starting position (trust validated rootBoard over stale [FEN] header).
         boolean hasCustomStart = false;
         String customFen = null;
         Board rootBoard = game.getRootNode().getBoard();
         if (rootBoard != null && !rootBoard.isInitialPosition()) {
             hasCustomStart = true;
             customFen = rootBoard.fen();
-        } else {
+        } else if (rootBoard == null) {
             String fenHeader = game.getHeader("FEN");
             if (fenHeader != null && !fenHeader.isBlank()) {
-                if (!fenHeader.trim().startsWith("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq")) {
-                    hasCustomStart = true;
-                    customFen = fenHeader.trim();
+                try {
+                    Board parsed = new Board(fenHeader.trim());
+                    if (!parsed.isInitialPosition()) {
+                        hasCustomStart = true;
+                        customFen = parsed.fen();
+                    }
+                } catch (IllegalArgumentException ignored) {
+                    // Keep standard starting position when FEN is invalid.
                 }
-            }
-            if (!hasCustomStart && ("1".equals(game.getHeader("SetUp")) || "1".equals(game.getHeader("Setup")))) {
-                hasCustomStart = true;
-                customFen = (rootBoard != null) ? rootBoard.fen() : null;
             }
         }
 
         ScidPosition scidPos = new ScidPosition();
-        if (hasCustomStart) {
+        if (hasCustomStart && customFen != null) {
             result.flags |= Scid5GameInfo.FLAG_CUSTOM_START;
             scidPos.setupFen(customFen);
         } else {
+            hasCustomStart = false;
+            customFen = null;
             scidPos.stdStart();
         }
 
