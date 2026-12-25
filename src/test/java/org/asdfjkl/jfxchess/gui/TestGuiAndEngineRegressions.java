@@ -1202,6 +1202,10 @@ public final class TestGuiAndEngineRegressions {
                     "Playout with started engine must set blockGui=true");
             assertTrue(waitUntil(() -> hasLogPrefix(logPlayout, "go movetime "), CHILD_BOOT_TIMEOUT_MS),
                     "Playout with started engine must query engine");
+            long playoutRootZobrist = sPlayout.getGame().getCurrentNode().getBoard().getZobrist();
+            ctrl.handleBestMove(sPlayout, "BESTMOVE|e2e4|0|e2e4|false|0|" + playoutRootZobrist);
+            assertTrue(sPlayout.isBlockGui(),
+                    "Playout must keep GUI locked after move 1");
             ctrl.stopEngine(sPlayout);
 
             // (f) Missing binary in headless mode (mainFrameRef == null) must NEVER lock GUI.
@@ -1688,8 +1692,8 @@ public final class TestGuiAndEngineRegressions {
                     "Both consecutive BESTMOVE events must execute without coalescing/dropping");
             assertEquals("e5", session.getGame().getCurrentNode().getSan(),
                     "Second consecutive BESTMOVE must apply 1... e5");
-            assertTrue(!session.isBlockGui(),
-                    "BESTMOVE must unlock blockGui on EDT");
+            assertTrue(session.isBlockGui(),
+                    "Playout Position must keep blockGui locked across consecutive BESTMOVE events");
         } finally {
             ws.closeAllSessions();
         }

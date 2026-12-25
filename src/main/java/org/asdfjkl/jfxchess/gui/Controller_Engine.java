@@ -1151,13 +1151,11 @@ public class Controller_Engine implements PropertyChangeListener {
             // it is a relict from thread/gui synchronisation mismatch; we just dismiss it
             return;
         }
-        if (mode != Model_JFXChess.MODE_GAME_ANALYSIS) {
-            // Unlock GUI after a move in play/playout/analysis modes;
-            // game analysis keeps the session GUI locked until completion.
-            session.setBlockGui(false);
-            if (session == model.getGameSession()) {
-                model.setBlockGUI(false);
-            }
+        if (mode != Model_JFXChess.MODE_GAME_ANALYSIS
+                && mode != Model_JFXChess.MODE_PLAYOUT_POSITION) {
+            // Unlock GUI after a move in play/analysis modes;
+            // game analysis and playout keep the session GUI locked until completion.
+            setSessionBlockGui(session, GuiLock.UNLOCK);
         }
 
         if (mode == Model_JFXChess.MODE_PLAY_WHITE ||
