@@ -8559,6 +8559,7 @@ public class TestCases {
                 String[] scriptsRequiring2x = {
                         "build/build_app_image.sh",
                         "build/build_app_image/build_inside_docker.sh",
+                        "build/build_macos.sh",
                         "build/build_win.bat"
                 };
                 for (String script : scriptsRequiring2x) {

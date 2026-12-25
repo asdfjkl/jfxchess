@@ -1726,6 +1726,14 @@ public final class TestGuiAndEngineRegressions {
                 }
                 return null;
             }
+
+            @Override
+            public String getRandomMove(Board board) {
+                if (board == null) {
+                    return null;
+                }
+                return getRandomMove(board.getZobrist());
+            }
         };
         Controller_Engine ctrl = new Controller_Engine(model);
 
@@ -1784,6 +1792,14 @@ public final class TestGuiAndEngineRegressions {
                     return "e7e5";
                 }
                 return null;
+            }
+
+            @Override
+            public String getRandomMove(Board board) {
+                if (board == null) {
+                    return null;
+                }
+                return getRandomMove(board.getZobrist());
             }
         };
         Controller_Engine ctrl = new Controller_Engine(model);
