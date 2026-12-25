@@ -1919,26 +1919,25 @@ public class CbhChessDatabase implements ChessDatabase {
         int wid = info.getWhiteId();
         int bid = info.getBlackId();
         if (!ignoreColor) {
-            if (whiteMask != null && (wid < 0 || wid >= whiteMask.length || !whiteMask[wid])) {
+            if (whiteMask != null && !maskHit(whiteMask, wid)) {
                 return false;
             }
-            if (blackMask != null && (bid < 0 || bid >= blackMask.length || !blackMask[bid])) {
+            if (blackMask != null && !maskHit(blackMask, bid)) {
                 return false;
             }
-        } else {
-            if (whiteMask != null) {
-                boolean wHit = (wid >= 0 && wid < whiteMask.length && whiteMask[wid])
-                        || (bid >= 0 && bid < whiteMask.length && whiteMask[bid]);
-                if (!wHit) {
-                    return false;
-                }
+        } else if (whiteMask != null && blackMask != null) {
+            boolean direct = maskHit(whiteMask, wid) && maskHit(blackMask, bid);
+            boolean swapped = maskHit(whiteMask, bid) && maskHit(blackMask, wid);
+            if (!direct && !swapped) {
+                return false;
             }
-            if (blackMask != null) {
-                boolean bHit = (wid >= 0 && wid < blackMask.length && blackMask[wid])
-                        || (bid >= 0 && bid < blackMask.length && blackMask[bid]);
-                if (!bHit) {
-                    return false;
-                }
+        } else if (whiteMask != null) {
+            if (!maskHit(whiteMask, wid) && !maskHit(whiteMask, bid)) {
+                return false;
+            }
+        } else if (blackMask != null) {
+            if (!maskHit(blackMask, wid) && !maskHit(blackMask, bid)) {
+                return false;
             }
         }
 
@@ -1989,6 +1988,10 @@ public class CbhChessDatabase implements ChessDatabase {
             }
         }
         return true;
+    }
+
+    private static boolean maskHit(boolean[] mask, int id) {
+        return id >= 0 && id < mask.length && mask[id];
     }
 
     /**
