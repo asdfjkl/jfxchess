@@ -1595,6 +1595,13 @@ public class Controller_Engine implements PropertyChangeListener {
             }
             if (!targetSession.isBlockGui()) {
                 Engine activeEngine = targetSession.getActiveEngine();
+                if (activeEngine == null && model.selectedAnalysisEngine != null) {
+                    activeEngine = model.selectedAnalysisEngine.makeCopy();
+                    targetSession.setActiveEngine(activeEngine);
+                    if (targetSession == model.getGameSession()) {
+                        model.activeEngine = activeEngine;
+                    }
+                }
                 if (activeEngine != null && activeEngine.supportsMultiThread()) {
                     activateEnterMovesMode(targetSession);
                     int currentNrThreads = activeEngine.getNrThreads();
