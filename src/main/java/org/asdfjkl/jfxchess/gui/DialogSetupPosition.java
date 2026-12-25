@@ -42,6 +42,11 @@ public class DialogSetupPosition extends JDialog implements SetupPositionListene
     private JRadioButton rbBlack;
     private JCheckBox jcbWhite00;
     private JCheckBox jcbWhite000;
+    private static final int DEFAULT_WIDTH = 800;
+    private static final int DEFAULT_HEIGHT = 500;
+    private static final int MIN_WIDTH = 520;
+    private static final int MIN_HEIGHT = 360;
+
     private JCheckBox jcbBlack00;
     private JCheckBox jcbBlack000;
     private JComboBox<String> epCombo;
@@ -57,7 +62,8 @@ public class DialogSetupPosition extends JDialog implements SetupPositionListene
         add(createMainPanel(), BorderLayout.CENTER);
         add(createBottomButtons(), BorderLayout.SOUTH);
 
-        setSize(800, 500);
+        setSize(DEFAULT_WIDTH, DEFAULT_HEIGHT);
+        setMinimumSize(new Dimension(MIN_WIDTH, MIN_HEIGHT));
         setLocationRelativeTo(parent);
     }
 
