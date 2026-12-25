@@ -29,12 +29,14 @@ import javax.swing.SwingUtilities;
 import java.beans.PropertyChangeListener;
 import java.beans.PropertyChangeSupport;
 import java.io.IOException;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
@@ -185,6 +187,8 @@ public class Workspace {
             try {
                 if (Files.exists(canonicalPath)) {
                     database = ChessDatabase.openDatabase(canonicalPath.toString());
+                } else if (isCompanionDatabasePath(path)) {
+                    throw new IOException("Database header file not found: " + canonicalPath.getFileName());
                 } else {
                     database = ChessDatabase.createDatabase(canonicalPath.toString());
                 }
@@ -211,16 +215,51 @@ public class Workspace {
         }
     }
 
+    private static boolean isCompanionDatabasePath(Path path) {
+        String lower = path.toString().toLowerCase(Locale.ROOT);
+        return lower.endsWith(".sn5") || lower.endsWith(".sg5");
+    }
+
     private static Path normalizeDatabasePath(Path path) {
         Path canonicalPath = Objects.requireNonNull(path, "path")
                 .toAbsolutePath()
                 .normalize();
         String filename = canonicalPath.toString();
-        String lower = filename.toLowerCase();
+        String lower = filename.toLowerCase(Locale.ROOT);
         if (lower.endsWith(".sn5") || lower.endsWith(".sg5")) {
-            return Path.of(filename.substring(0, filename.length() - 4) + ".si5");
+            return resolveHeaderSibling(canonicalPath, 4, ".si5");
         }
         return canonicalPath;
+    }
+
+    // Match existing primary header case-insensitively (e.g. FOO.SI5) before defaulting to lowercase.
+    private static Path resolveHeaderSibling(Path companionPath, int extLen, String primaryExt) {
+        String full = companionPath.toString();
+        Path lowerTarget = Path.of(full.substring(0, full.length() - extLen) + primaryExt);
+        if (Files.exists(lowerTarget)) {
+            return lowerTarget;
+        }
+        Path upperTarget = Path.of(full.substring(0, full.length() - extLen)
+                + primaryExt.toUpperCase(Locale.ROOT));
+        if (Files.exists(upperTarget)) {
+            return upperTarget;
+        }
+        Path parent = lowerTarget.getParent();
+        Path targetFileName = lowerTarget.getFileName();
+        if (parent == null || targetFileName == null || !Files.isDirectory(parent)) {
+            return lowerTarget;
+        }
+        String wanted = targetFileName.toString();
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(parent)) {
+            for (Path entry : stream) {
+                Path entryName = entry.getFileName();
+                if (entryName != null && entryName.toString().equalsIgnoreCase(wanted)) {
+                    return entry.toAbsolutePath().normalize();
+                }
+            }
+        } catch (IOException ignored) {
+        }
+        return lowerTarget;
     }
 
     public List<ChessDatabase> getDatabases() {
