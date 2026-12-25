@@ -1552,7 +1552,8 @@ public class Controller_Engine implements PropertyChangeListener {
 
         if (mode == Model_JFXChess.MODE_PLAY_WHITE
                 || mode == Model_JFXChess.MODE_PLAY_BLACK
-                || mode == Model_JFXChess.MODE_PLAYOUT_POSITION) {
+                || mode == Model_JFXChess.MODE_PLAYOUT_POSITION
+                || mode == Model_JFXChess.MODE_GAME_ANALYSIS) {
             activateEnterMovesMode(session);
             setSessionBlockGui(session, GuiLock.UNLOCK);
         }
