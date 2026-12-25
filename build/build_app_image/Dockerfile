@@ -16,13 +16,15 @@ ARG MAVEN_SHA512="a555254d6b53d267965a3404ecb14e53c3827c09c3b94b5678835887ab4045
 ARG APPIMAGETOOL_URL="https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
 ARG RUNTIME_URL="https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64"
 
-# Install build tools, ELF audit utilities, and X11 extension libs from glibc 2.35 base.
+# Install build tools, ELF audit utilities, fonts for headless Swing tests, and X11 extension libs from glibc 2.35 base.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         binutils \
         ca-certificates \
         curl \
         desktop-file-utils \
         file \
+        fontconfig \
+        fonts-dejavu-core \
         libxext6 \
         libxi6 \
         libxrender1 \
@@ -59,6 +61,9 @@ RUN mkdir -p /opt/appimagetool /opt/appimage-runtime \
 ENV JAVA_HOME=/opt/temurin-21
 ENV MAVEN_HOME=/opt/maven
 ENV PATH="${JAVA_HOME}/bin:${MAVEN_HOME}/bin:${PATH}"
+
+# Create non-root user for Maven builds/tests (root bypasses read-only file checks).
+RUN useradd -m -s /bin/bash builder
 
 COPY build_inside_docker.sh /usr/local/bin/build_inside_docker.sh
 RUN chmod +x /usr/local/bin/build_inside_docker.sh

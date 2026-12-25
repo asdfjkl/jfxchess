@@ -15,6 +15,9 @@ readonly INPUT_DIR="${WORK_ROOT}/input"
 readonly JPKG_OUT_DIR="${WORK_ROOT}/jpkg-out"
 readonly APPDIR="${WORK_ROOT}/JFXChess.AppDir"
 readonly AUDIT_EXTRACT_DIR="${WORK_ROOT}/audit-extract"
+readonly BUILD_USER="builder"
+readonly BUILD_USER_HOME="/home/${BUILD_USER}"
+readonly M2_CACHE_DIR="${BUILD_USER_HOME}/.m2"
 
 readonly JLINK_MODULES="java.base,java.datatransfer,java.desktop,java.logging,java.net.http,java.prefs,java.xml,jdk.charsets,jdk.crypto.ec"
 readonly MAX_GLIBC_VERSION="2.35"
@@ -57,12 +60,17 @@ read_app_version() {
          }' "${SRC_DIR}/pom.xml"
 }
 
-# Build fat JAR with Maven using Temurin 21.
+# Build fat JAR and run Surefire gate as non-root so read-only file tests hold.
 build_fat_jar() {
-    (
-        cd "${SRC_DIR}"
-        mvn -B clean package
-    )
+    mkdir -p "${M2_CACHE_DIR}"
+    chown -R "${BUILD_USER}:${BUILD_USER}" "${SRC_DIR}" "${M2_CACHE_DIR}"
+
+    runuser -u "${BUILD_USER}" -- env \
+        HOME="${BUILD_USER_HOME}" \
+        JAVA_HOME="${JAVA_HOME}" \
+        MAVEN_HOME="${MAVEN_HOME}" \
+        PATH="${PATH}" \
+        bash -euo pipefail -c "cd '${SRC_DIR}' && mvn -B clean package"
 }
 
 # Create a minimal Temurin 21 JRE containing only modules JFXChess needs.

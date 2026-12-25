@@ -15,6 +15,7 @@ readonly ASSETS_DIR="${BUILDER_DIR}/assets"
 readonly OUTPUT_DIR="app-image"
 readonly DOCKER_IMAGE="jfxchess-appimage-builder:ubuntu22.04"
 readonly M2_CACHE_VOLUME="jfxchess-appimage-m2-cache"
+readonly CONTAINER_M2_DIR="/home/builder/.m2"
 
 # Fail fast if Docker is missing or daemon is unreachable.
 check_docker() {
@@ -69,7 +70,7 @@ main() {
         -e HOST_GID="$(id -g)" \
         -v "${REPO_ROOT}:/workspace:ro" \
         -v "${REPO_ROOT}/build/${OUTPUT_DIR}:/out:rw" \
-        -v "${M2_CACHE_VOLUME}:/root/.m2" \
+        -v "${M2_CACHE_VOLUME}:${CONTAINER_M2_DIR}" \
         "${DOCKER_IMAGE}"
 
     echo "AppImage ready in build/${OUTPUT_DIR}/"
