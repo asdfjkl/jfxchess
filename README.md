@@ -29,6 +29,8 @@ Current Version: 27.1.0
 * Linux
   - install Ubuntu [.deb](https://github.com/asdfjkl/jfxchess/releases) 
   - or [generic Linux installer](https://github.com/asdfjkl/jfxchess/releases)
+* MacOS
+  - download [.dmg](https://github.com/asdfjkl/jfxchess/releases) 
  
 JFXChess works with [Lumbra's Gigabase](https://lumbrasgigabase.com/en/) - download `.si5`
 
