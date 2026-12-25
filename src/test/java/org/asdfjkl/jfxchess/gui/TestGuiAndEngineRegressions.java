@@ -3618,6 +3618,18 @@ public final class TestGuiAndEngineRegressions {
                     g2.dispose();
                 }
             }
+            // (e) B08: View_SearchPositionBoard must paint cleanly at 0x0 and tiny sizes (squareSize <= 0).
+            View_SearchPositionBoard searchBoardView = new View_SearchPositionBoard(model);
+            for (int dim : new int[]{ 0, tinyDim }) {
+                searchBoardView.setSize(dim, dim);
+                BufferedImage img = new BufferedImage(10, 10, BufferedImage.TYPE_INT_ARGB);
+                Graphics2D g2 = img.createGraphics();
+                try {
+                    searchBoardView.paintComponent(g2);
+                } finally {
+                    g2.dispose();
+                }
+            }
         } finally {
             view.dispose();
             session.close();
