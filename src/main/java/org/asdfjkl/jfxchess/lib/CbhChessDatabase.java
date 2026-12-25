@@ -1402,15 +1402,15 @@ public class CbhChessDatabase implements ChessDatabase {
         try {
             for (int i = 0; i < total; i++) {
                 GameInfo info = infos.get(i);
-                if (info == null) {
+                if (info == null || info.getId() == null) {
+                    continue;
+                }
+                if (!seen.add(info.getId())) {
                     continue;
                 }
                 CbhGameInfo target = findEntryById(info.getId());
                 if (target == null) {
                     throw new IllegalArgumentException("Game not found in CBH database: " + info.getId());
-                }
-                if (!seen.add(target.getId())) {
-                    continue;
                 }
 
                 long recOffset = CBH_HEADER_SIZE + ((long) target.getRawIndex() * CBH_RECORD_SIZE);

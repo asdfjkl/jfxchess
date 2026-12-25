@@ -1370,15 +1370,15 @@ public class TwoCbhChessDatabase implements ChessDatabase {
         try {
             for (int i = 0; i < total; i++) {
                 GameInfo info = infos.get(i);
-                if (info == null) {
+                if (info == null || info.getId() == null) {
+                    continue;
+                }
+                if (!seen.add(info.getId())) {
                     continue;
                 }
                 TwoCbhGameInfo target = findEntryById(info.getId());
                 if (target == null) {
                     throw new IllegalArgumentException("Game not found in 2CBH database: " + info.getId());
-                }
-                if (!seen.add(target.getId())) {
-                    continue;
                 }
 
                 long recOffset = TWO_CBH_HEADER_SIZE + ((long) target.getRawIndex() * TWO_CBH_RECORD_SIZE);
