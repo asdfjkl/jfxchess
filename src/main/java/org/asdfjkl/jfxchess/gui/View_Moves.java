@@ -24,6 +24,7 @@ import org.asdfjkl.jfxchess.lib.GameNode;
 import javax.swing.*;
 import javax.swing.event.HyperlinkEvent;
 import javax.swing.text.AttributeSet;
+import javax.swing.text.DefaultHighlighter;
 import javax.swing.text.Element;
 import javax.swing.text.html.HTML;
 import javax.swing.text.html.HTMLDocument;
@@ -65,6 +66,8 @@ public class View_Moves extends JEditorPane implements PropertyChangeListener {
         setEditorKit(kit);
         setEditable(false);
         setFocusable(false);
+        // Non-UIResource highlighter survives BasicTextUI.installDefaults() during theme switches.
+        setHighlighter(new DefaultHighlighter());
 
         if (model.isUseCustomFontSizeMoveView()) {
             updateFontSize(model.getFontSizeMoveView());

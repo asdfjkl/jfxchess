@@ -5029,10 +5029,10 @@ public final class TestGuiAndEngineRegressions {
                     Color listSel = new Color(0x33, 0x55, 0x77);
                     UIManager.put("TextPane.selectionBackground", darkSel);
                     UIManager.put("List.selectionBackground", listSel);
-                    tab.updateUI();
+                    SwingUtilities.updateComponentTreeUI(tab);
 
                     Highlighter.Highlight[] highlights = viewMoves.getHighlighter().getHighlights();
-                    assertEquals(1, highlights.length, "Active move must have exactly 1 highlight");
+                    assertEquals(1, highlights.length, "Active move must have exactly 1 highlight after full tree UI update");
                     Color applied = ((DefaultHighlighter.DefaultHighlightPainter) highlights[0].getPainter())
                             .getColor();
                     assertEquals(darkSel, applied,
@@ -5040,7 +5040,7 @@ public final class TestGuiAndEngineRegressions {
 
                     UIManager.put("TextPane.selectionBackground", null);
                     UIManager.getLookAndFeelDefaults().remove("TextPane.selectionBackground");
-                    tab.updateUI();
+                    SwingUtilities.updateComponentTreeUI(tab);
                     highlights = viewMoves.getHighlighter().getHighlights();
                     assertEquals(1, highlights.length, "Active move must remain highlighted on fallback");
                     Color fallbackApplied = ((DefaultHighlighter.DefaultHighlightPainter) highlights[0].getPainter())
