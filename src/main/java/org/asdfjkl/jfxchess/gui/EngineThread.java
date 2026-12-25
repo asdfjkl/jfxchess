@@ -77,6 +77,7 @@ public class EngineThread extends Thread {
 
     private final BlockingQueue<String> cmdQueue;
     volatile Process engineProcess;
+    private volatile long startAttemptCount = 0L;
     BufferedReader engineOutput;
     BufferedWriter engineInput;
     private long lastInfoUpdate = 0;
@@ -102,6 +103,10 @@ public class EngineThread extends Thread {
 
     public synchronized boolean engineIsOn() {
         return (engineProcess != null && engineProcess.isAlive());
+    }
+
+    long getStartAttemptCount() {
+        return startAttemptCount;
     }
 
     public void setSharedString(String newValue) {
@@ -309,6 +314,8 @@ public class EngineThread extends Thread {
             discardOutput = false;
         } catch (IOException e) {
             e.printStackTrace(System.out);
+        } finally {
+            startAttemptCount++;
         }
         this.engineInfo.strength = -1;
     }

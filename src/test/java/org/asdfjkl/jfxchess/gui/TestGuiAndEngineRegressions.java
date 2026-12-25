@@ -1114,6 +1114,16 @@ public final class TestGuiAndEngineRegressions {
             Controller_Engine.StartResult liveRes = ctrl.restartEngine(sWOnB, engWOnB);
             assertEquals(Controller_Engine.StartResult.STARTED, liveRes,
                     "restartEngine on live engine binary must return STARTED");
+
+            // Regression B06: switching from a running engine to a corrupt existing file must fail, not see old process.
+            Path badBinary = tempDir.resolve("not_an_executable.bin");
+            Files.writeString(badBinary, "corrupt");
+            Engine badEng = new Engine();
+            badEng.setName("BadBinary");
+            badEng.setPath(badBinary.toAbsolutePath().toString());
+            Controller_Engine.StartResult badRes = ctrl.restartEngine(sWOnB, badEng);
+            assertEquals(Controller_Engine.StartResult.MISSING_BINARY, badRes,
+                    "restartEngine to unlaunchable existing file while old engine is running must return MISSING_BINARY");
             ctrl.stopEngine(sWOnB);
 
             Path logWOnB2 = tempDir.resolve("play_w_on_b2.log");

@@ -318,6 +318,8 @@ public class Controller_Engine implements PropertyChangeListener {
             return StartResult.MISSING_BINARY;
         }
 
+        EngineSession engineSession = session.getEngineSession();
+        long prevStartAttempts = engineSession.getStartAttemptCount();
         sendCommand(session, "start " + enginePath);
         int countMs = 0;
         do {
@@ -328,9 +330,11 @@ public class Controller_Engine implements PropertyChangeListener {
                 Thread.currentThread().interrupt();
                 break;
             }
-        } while (!session.getEngineSession().isEngineRunning() && countMs < ENGINE_START_TIMEOUT_MS);
+        } while (engineSession.getStartAttemptCount() == prevStartAttempts
+                && countMs < ENGINE_START_TIMEOUT_MS);
 
-        if (!session.getEngineSession().isEngineRunning()) {
+        if (engineSession.getStartAttemptCount() == prevStartAttempts
+                || !engineSession.isEngineRunning()) {
             return StartResult.MISSING_BINARY;
         }
 
