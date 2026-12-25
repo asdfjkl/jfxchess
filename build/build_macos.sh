@@ -43,8 +43,12 @@ readonly SPLASH_2X_FILE="splash@2x.png"
 
 readonly JLINK_MODULES="java.base,java.datatransfer,java.desktop,java.logging,java.prefs,java.xml,jdk.charsets"
 readonly DEV_ID_PREFIX="Developer ID Application: "
+readonly FLATLAF_NATIVES_DIR="com/formdev/flatlaf/natives"
+readonly SIGN_MODE_FORCE="force"
+readonly SIGN_MODE_IF_UNSIGNED="if-unsigned"
 
 HOST_ARCH=""
+FLATLAF_DYLIB_NAME=""
 JDK_HOME=""
 SIGN_USER_NAME=""
 SIGN_FULL_ID=""
@@ -57,6 +61,7 @@ check_host() {
     fi
 
     HOST_ARCH="$(uname -m)"
+    FLATLAF_DYLIB_NAME="libflatlaf-macos-${HOST_ARCH}.dylib"
 }
 
 # Locate JDK 21 (jlink + jpackage), Maven, and optional signing identity.
@@ -81,6 +86,11 @@ resolve_toolchain() {
 
     if ! command -v mvn >/dev/null 2>&1; then
         echo "Error: mvn not found in PATH." >&2
+        exit 1
+    fi
+
+    if ! command -v zip >/dev/null 2>&1 || ! command -v unzip >/dev/null 2>&1; then
+        echo "Error: zip and unzip are required in PATH." >&2
         exit 1
     fi
 
@@ -161,9 +171,10 @@ build_fat_jar() {
     )
 }
 
-# Sign a bundled engine binary (Developer ID if configured, else ad-hoc when unsigned).
-sign_engine_bin() {
+# Sign a bundled Mach-O binary (Developer ID if configured, else ad-hoc).
+sign_macho_bin() {
     local bin_path="$1"
+    local sign_mode="$2"
 
     chmod +x "${bin_path}"
     xattr -dr com.apple.quarantine "${bin_path}" 2>/dev/null || true
@@ -177,9 +188,26 @@ sign_engine_bin() {
         return 0
     fi
 
-    if ! codesign --verify --strict "${bin_path}" >/dev/null 2>&1; then
+    if [ "${sign_mode}" = "${SIGN_MODE_FORCE}" ] || ! codesign --verify --strict "${bin_path}" >/dev/null 2>&1; then
         codesign --force --sign - "${bin_path}"
     fi
+}
+
+# Extract host FlatLaf dylib out of the staged JAR and strip all embedded natives
+# so Apple notarization and Hardened Runtime Library Validation succeed.
+stage_flatlaf_native() {
+    local staged_jar="${STAGING_DIR}/${APP_MAIN_JAR}"
+    local jar_entry="${FLATLAF_NATIVES_DIR}/${FLATLAF_DYLIB_NAME}"
+    local out_dylib="${STAGING_DIR}/${FLATLAF_DYLIB_NAME}"
+
+    unzip -p "${staged_jar}" "${jar_entry}" > "${out_dylib}"
+    if [ ! -s "${out_dylib}" ]; then
+        echo "Error: Failed to extract ${jar_entry} from ${staged_jar}." >&2
+        exit 1
+    fi
+
+    zip -q -d "${staged_jar}" "${FLATLAF_NATIVES_DIR}/*" "${FLATLAF_NATIVES_DIR}/"
+    sign_macho_bin "${out_dylib}" "${SIGN_MODE_FORCE}"
 }
 
 # Assemble a clean jpackage input directory free of .gitkeep and .DS_Store files.
@@ -193,8 +221,9 @@ stage_payload() {
     cp "${ENGINE_SRC_DIR}/${ENGINE_MAIN}" "${STAGING_DIR}/engine/${ENGINE_MAIN}"
     cp "${ENGINE_SRC_DIR}/${ENGINE_BOT}" "${STAGING_DIR}/engine/${ENGINE_BOT}"
 
-    sign_engine_bin "${STAGING_DIR}/engine/${ENGINE_MAIN}"
-    sign_engine_bin "${STAGING_DIR}/engine/${ENGINE_BOT}"
+    stage_flatlaf_native
+    sign_macho_bin "${STAGING_DIR}/engine/${ENGINE_MAIN}" "${SIGN_MODE_IF_UNSIGNED}"
+    sign_macho_bin "${STAGING_DIR}/engine/${ENGINE_BOT}" "${SIGN_MODE_IF_UNSIGNED}"
 }
 
 # Build a trimmed JDK 21 runtime image using jlink.
@@ -228,11 +257,15 @@ build_app_image() {
         --main-class "${APP_MAIN_CLASS}" \
         --runtime-image "${RUNTIME_DIR}" \
         --icon "${ICON_FILE}" \
-        --app-version 26.12.0 \
+        --app-version 27.1.0 \
         --mac-package-identifier "${APP_ID}" \
         --mac-package-name "${APP_NAME}" \
         --mac-app-category "${APP_CATEGORY}" \
         --java-options '-splash:$APPDIR/splash.png' \
+        --java-options '-Dapple.laf.useScreenMenuBar=true' \
+        --java-options '-Dapple.awt.application.name=JFXChess' \
+        --java-options '-Dapple.awt.application.appearance=system' \
+        --java-options '-Dflatlaf.nativeLibraryPath=$APPDIR' \
         --copyright "${APP_COPYRIGHT}" \
         ${sign_opts[@]+"${sign_opts[@]}"} \
         -d "${APP_IMAGE_DIR}"
@@ -275,12 +308,14 @@ build_dmg_pkg() {
     echo "=== Package ready: build/${arch_dmg} ==="
 }
 
-# Verify bundle layout, executable engines, and absence of stray metadata files.
+# Verify bundle layout, executable engines, signed FlatLaf dylib, and clean JAR.
 audit_bundle() {
-    local app_contents="${APP_IMAGE_DIR}/${APP_NAME}.app/Contents/app"
+    local app_bundle="${APP_IMAGE_DIR}/${APP_NAME}.app"
+    local app_contents="${app_bundle}/Contents/app"
     local expected_file
     for expected_file in \
         "${app_contents}/${APP_MAIN_JAR}" \
+        "${app_contents}/${FLATLAF_DYLIB_NAME}" \
         "${app_contents}/${SPLASH_FILE}" \
         "${app_contents}/${SPLASH_2X_FILE}" \
         "${app_contents}/book/${BOOK_FILE}" \
@@ -297,6 +332,17 @@ audit_bundle() {
         echo "Error: Bundled engine binary is not executable." >&2
         exit 1
     fi
+
+    local jar_natives
+    jar_natives="$(unzip -Z1 "${app_contents}/${APP_MAIN_JAR}" | grep -iE '\.(dylib|jnilib|dll|so)$' || true)"
+    if [ -n "${jar_natives}" ]; then
+        echo "Error: Embedded native libraries remain inside bundled JAR:" >&2
+        echo "${jar_natives}" >&2
+        exit 1
+    fi
+
+    codesign --verify --strict "${app_contents}/${FLATLAF_DYLIB_NAME}"
+    codesign --verify --deep --strict "${app_bundle}"
 
     local stray_files
     stray_files="$(find "${app_contents}" \( -name '.gitkeep' -o -name '.DS_Store' \))"

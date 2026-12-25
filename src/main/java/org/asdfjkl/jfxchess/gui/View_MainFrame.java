@@ -68,18 +68,25 @@ public class View_MainFrame extends JFrame
     private JButton btnTbDatabasePrevGame;
     private JButton btnTbDatabaseNextGame;
 
-    KeyStroke pasteKey = KeyStroke.getKeyStroke(KeyEvent.VK_V, InputEvent.CTRL_DOWN_MASK);
-    KeyStroke copyKey = KeyStroke.getKeyStroke(KeyEvent.VK_C, InputEvent.CTRL_DOWN_MASK);
-    KeyStroke openKey = KeyStroke.getKeyStroke(KeyEvent.VK_O, InputEvent.CTRL_DOWN_MASK);
-    KeyStroke saveKey = KeyStroke.getKeyStroke(KeyEvent.VK_S, InputEvent.CTRL_DOWN_MASK);
-    KeyStroke flipKey = KeyStroke.getKeyStroke(KeyEvent.VK_F, InputEvent.CTRL_DOWN_MASK);
-    KeyStroke setupPosKey = KeyStroke.getKeyStroke(KeyEvent.VK_E, InputEvent.CTRL_DOWN_MASK);
+    private final int menuShortcutMask = MacOsIntegration.getMenuShortcutMask();
+    private MacOsIntegration.DesktopSupport desktopSupport = MacOsIntegration.DesktopSupport.NONE;
+    private boolean exiting = false;
+
+    KeyStroke pasteKey = KeyStroke.getKeyStroke(KeyEvent.VK_V, menuShortcutMask);
+    KeyStroke copyKey = KeyStroke.getKeyStroke(KeyEvent.VK_C, menuShortcutMask);
+    KeyStroke openKey = KeyStroke.getKeyStroke(KeyEvent.VK_O, menuShortcutMask);
+    KeyStroke saveKey = KeyStroke.getKeyStroke(KeyEvent.VK_S, menuShortcutMask);
+    KeyStroke flipKey = KeyStroke.getKeyStroke(KeyEvent.VK_F, menuShortcutMask);
+    KeyStroke setupPosKey = KeyStroke.getKeyStroke(KeyEvent.VK_E, menuShortcutMask);
     KeyStroke moveForwardKey = KeyStroke.getKeyStroke(KeyEvent.VK_RIGHT, 0);
     KeyStroke moveBackKey = KeyStroke.getKeyStroke(KeyEvent.VK_LEFT, 0);
     KeyStroke seekFirstKey = KeyStroke.getKeyStroke(KeyEvent.VK_HOME, 0);
     KeyStroke seekEndKey = KeyStroke.getKeyStroke(KeyEvent.VK_END, 0);
-    KeyStroke turnEngineOnKey = KeyStroke.getKeyStroke(KeyEvent.VK_A, InputEvent.CTRL_DOWN_MASK);
-    KeyStroke turnEngineOffKey = KeyStroke.getKeyStroke(KeyEvent.VK_M, InputEvent.CTRL_DOWN_MASK);
+    KeyStroke turnEngineOnKey = KeyStroke.getKeyStroke(KeyEvent.VK_A, menuShortcutMask);
+    KeyStroke turnEngineOffKey = KeyStroke.getKeyStroke(
+            MacOsIntegration.getStopEngineKeyCode(),
+            menuShortcutMask
+    );
 
     Map<KeyStroke, ActionListener> shortcuts = new HashMap<>();
 
@@ -95,27 +102,9 @@ public class View_MainFrame extends JFrame
 
         addWindowListener(new WindowAdapter() {
             public void windowClosing(WindowEvent e) {
-                if (!controller_Report.confirmExit(View_MainFrame.this)) {
-                    return;
+                if (requestExit()) {
+                    System.exit(0);
                 }
-                try {
-                    model.save();
-                } catch (Throwable ex) {
-                    System.err.println("[ERROR] Failed to save configuration on exit: " + ex);
-                    ex.printStackTrace(System.err);
-                }
-                try {
-                    model.closeActiveDatabase();
-                } catch (Throwable ex) {
-                    System.err.println("[ERROR] Failed to close active database on exit: " + ex);
-                }
-                try {
-                    workspace.closeAllSessions();
-                } catch (Throwable ex) {
-                    System.err.println("[ERROR] Failed to close sessions on exit: " + ex);
-                }
-                dispose();
-                System.exit(0);
             }
         });
 
@@ -176,6 +165,14 @@ public class View_MainFrame extends JFrame
         // ===== Main Content =====
         JComponent mainContent = createMainContent();
 
+        // ===== macOS Application Menu Handlers =====
+        desktopSupport = MacOsIntegration.installDesktopHandlers(
+                () -> controller_UI.showAbout().actionPerformed(
+                        new ActionEvent(this, ActionEvent.ACTION_PERFORMED, "about")
+                ),
+                this::requestExit
+        );
+
         // ===== Menu Bar =====
         setJMenuBar(createMenuBar());
 
@@ -224,10 +221,12 @@ public class View_MainFrame extends JFrame
         JMenuItem jmiPrintPosition =  new JMenuItem("Print Position");
         gameMenu.add(jmiPrintPosition);
         jmiPrintPosition.addActionListener(controller_UI.printFen());
-        gameMenu.addSeparator();
-        JMenuItem jmiQuit = new JMenuItem("Quit");
-        jmiQuit.addActionListener(e -> { dispatchEvent(new WindowEvent(this, WindowEvent.WINDOW_CLOSING)); });
-        gameMenu.add(jmiQuit);
+        if (!desktopSupport.nativeQuit()) {
+            gameMenu.addSeparator();
+            JMenuItem jmiQuit = new JMenuItem("Quit");
+            jmiQuit.addActionListener(e -> { dispatchEvent(new WindowEvent(this, WindowEvent.WINDOW_CLOSING)); });
+            gameMenu.add(jmiQuit);
+        }
 
         JMenu editMenu = new JMenu("Edit");
         JMenuItem jmiCopyGame = new JMenuItem("Copy Game");
@@ -471,9 +470,11 @@ public class View_MainFrame extends JFrame
         jmiPreviousGameinDatabase.addActionListener(controller_Pgn.goToPrevGameInDatabase());
 
         JMenu helpMenu = new JMenu("Help");
-        JMenuItem jmiAbout = new JMenuItem("About");
-        jmiAbout.addActionListener(controller_UI.showAbout());
-        helpMenu.add(jmiAbout);
+        if (!desktopSupport.nativeAbout()) {
+            JMenuItem jmiAbout = new JMenuItem("About");
+            jmiAbout.addActionListener(controller_UI.showAbout());
+            helpMenu.add(jmiAbout);
+        }
         JMenuItem jmiUrl = new JMenuItem("JFXChess Homepage");
         jmiUrl.addActionListener(controller_UI.goToHomepage());
         helpMenu.add(jmiUrl);
@@ -863,8 +864,37 @@ public class View_MainFrame extends JFrame
         return model.getVerticalDividerRatio();
     }
 
+    // Confirm unsaved reports, persist state, close DB/engines, and dispose frame.
+    private boolean requestExit() {
+        if (exiting) {
+            return true;
+        }
+        if (!controller_Report.confirmExit(View_MainFrame.this)) {
+            return false;
+        }
+        exiting = true;
+        try {
+            model.save();
+        } catch (Throwable ex) {
+            System.err.println("[ERROR] Failed to save configuration on exit: " + ex);
+            ex.printStackTrace(System.err);
+        }
+        try {
+            model.closeActiveDatabase();
+        } catch (Throwable ex) {
+            System.err.println("[ERROR] Failed to close active database on exit: " + ex);
+        }
+        try {
+            workspace.closeAllSessions();
+        } catch (Throwable ex) {
+            System.err.println("[ERROR] Failed to close sessions on exit: " + ex);
+        }
+        dispose();
+        return true;
+    }
+
     public void assignKeyShortcuts() {
-        // Keyboard Shortcuts
+        // Board navigation keys (not bound to JMenuItem accelerators).
         shortcuts.put(
                 moveForwardKey,
                 selectedSessionBoardCommand(Controller_Board::moveForward)
@@ -881,6 +911,13 @@ public class View_MainFrame extends JFrame
                 seekEndKey,
                 selectedSessionBoardCommand(Controller_Board::seekToEnd)
         );
+
+        // macOS native screen menu bar dispatches JMenuItem accelerators directly;
+        // skipping them here prevents double-firing (e.g. Flip Board flipping twice).
+        if (MacOsIntegration.isScreenMenuBarActive()) {
+            return;
+        }
+
         shortcuts.put(
                 copyKey,
                 controller_UI.copyPgnToClipboard()

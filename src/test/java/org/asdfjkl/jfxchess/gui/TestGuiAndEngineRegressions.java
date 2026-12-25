@@ -19,6 +19,7 @@
 package org.asdfjkl.jfxchess.gui;
 
 import com.formdev.flatlaf.FlatLaf;
+import com.formdev.flatlaf.util.SystemInfo;
 import org.asdfjkl.jfxchess.lib.AppVersion;
 import org.asdfjkl.jfxchess.lib.Arrow;
 import org.asdfjkl.jfxchess.lib.Board;
@@ -41,6 +42,7 @@ import javax.swing.JComboBox;
 import javax.swing.JLabel;
 import javax.swing.JList;
 import javax.swing.JMenu;
+import javax.swing.JMenuBar;
 import javax.swing.JMenuItem;
 import javax.swing.JPopupMenu;
 import javax.swing.JRadioButton;
@@ -57,13 +59,16 @@ import javax.swing.text.Highlighter;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Container;
+import java.awt.Desktop;
 import java.awt.Font;
 import java.awt.Graphics2D;
 import java.awt.GraphicsEnvironment;
+import java.awt.Toolkit;
 import java.awt.Window;
 import java.awt.image.BufferedImage;
 import java.awt.event.ActionListener;
 import java.awt.event.InputEvent;
+import java.awt.event.KeyEvent;
 import java.awt.event.MouseEvent;
 import java.awt.geom.Rectangle2D;
 import java.beans.PropertyChangeEvent;
@@ -199,6 +204,7 @@ public final class TestGuiAndEngineRegressions {
         blockGuiGuardTest();
         pasteSetupGameChangedTest();
         gameTabHeaderAndHighlightTest();
+        macOsIntegrationTest();
         System.out.println("TestGuiAndEngineRegressions: ALL PASSED");
     }
 
@@ -5077,6 +5083,127 @@ public final class TestGuiAndEngineRegressions {
         } finally {
             session.close();
         }
+    }
+
+    // Verify macOS integration helpers, shortcut mapping, and platform menu layout.
+    public static void macOsIntegrationTest() {
+        System.out.println("TEST: macOS integration properties, shortcuts, and menu layout");
+
+        final String propScreenMenu = "apple.laf.useScreenMenuBar";
+        final String propAppName = "apple.awt.application.name";
+        final String propAppearance = "apple.awt.application.appearance";
+
+        int expectedMask = GraphicsEnvironment.isHeadless()
+                ? (SystemInfo.isMacOS ? InputEvent.META_DOWN_MASK : InputEvent.CTRL_DOWN_MASK)
+                : Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx();
+        assertEquals(expectedMask, MacOsIntegration.getMenuShortcutMask(),
+                "Menu shortcut mask must match platform Toolkit mask");
+
+        int expectedStopKey = SystemInfo.isMacOS ? KeyEvent.VK_K : KeyEvent.VK_M;
+        assertEquals(expectedStopKey, MacOsIntegration.getStopEngineKeyCode(),
+                "Stop engine key must avoid Cmd+M on macOS and keep Ctrl+M elsewhere");
+
+        assertTrue(!MacOsIntegration.DesktopSupport.NONE.nativeAbout()
+                        && !MacOsIntegration.DesktopSupport.NONE.nativeQuit(),
+                "DesktopSupport.NONE must disable both native menu flags");
+
+        String origScreenMenu = System.getProperty(propScreenMenu);
+        String origAppName = System.getProperty(propAppName);
+        String origAppearance = System.getProperty(propAppearance);
+        try {
+            System.clearProperty(propScreenMenu);
+            System.clearProperty(propAppName);
+            System.clearProperty(propAppearance);
+
+            MacOsIntegration.configureEarlyProperties();
+            if (SystemInfo.isMacOS) {
+                assertEquals("true", System.getProperty(propScreenMenu),
+                        "configureEarlyProperties must enable screen menu bar on macOS");
+                assertEquals("JFXChess", System.getProperty(propAppName),
+                        "configureEarlyProperties must set app name on macOS");
+                assertEquals("system", System.getProperty(propAppearance),
+                        "configureEarlyProperties must set system appearance on macOS");
+                assertTrue(MacOsIntegration.isScreenMenuBarActive(),
+                        "isScreenMenuBarActive must be true when enabled on macOS");
+            } else {
+                assertEquals(null, System.getProperty(propScreenMenu),
+                        "configureEarlyProperties must be a no-op off macOS");
+                assertTrue(!MacOsIntegration.isScreenMenuBarActive(),
+                        "isScreenMenuBarActive must be false off macOS");
+            }
+        } finally {
+            restoreSystemProp(propScreenMenu, origScreenMenu);
+            restoreSystemProp(propAppName, origAppName);
+            restoreSystemProp(propAppearance, origAppearance);
+        }
+
+        if (GraphicsEnvironment.isHeadless()) {
+            return;
+        }
+
+        Model_JFXChess model = new Model_JFXChess();
+        Workspace ws = new Workspace();
+        model.setWorkspace(ws);
+        model.openGameInNewSession(model.getGame());
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                View_MainFrame frame = new View_MainFrame(model);
+                try {
+                    JMenuBar menuBar = frame.getJMenuBar();
+                    assertTrue(menuBar != null, "View_MainFrame must have a JMenuBar");
+
+                    boolean expectNativeQuit = SystemInfo.isMacOS
+                            && Desktop.isDesktopSupported()
+                            && Desktop.getDesktop().isSupported(Desktop.Action.APP_QUIT_HANDLER);
+                    boolean expectNativeAbout = SystemInfo.isMacOS
+                            && Desktop.isDesktopSupported()
+                            && Desktop.getDesktop().isSupported(Desktop.Action.APP_ABOUT);
+
+                    assertEquals(!expectNativeQuit, hasMenuItem(menuBar, "Game", "Quit"),
+                            "Game -> Quit must be hidden only when native Quit handler is active");
+                    assertEquals(!expectNativeAbout, hasMenuItem(menuBar, "Help", "About"),
+                            "Help -> About must be hidden only when native About handler is active");
+                    assertTrue(hasMenuItem(menuBar, "Help", "JFXChess Homepage"),
+                            "Help -> JFXChess Homepage must remain visible on all platforms");
+                    assertEquals(
+                            javax.swing.KeyStroke.getKeyStroke(expectedStopKey, expectedMask),
+                            frame.turnEngineOffKey,
+                            "Stop Engine accelerator must use platform key code and modifier mask");
+                } finally {
+                    frame.dispose();
+                }
+            });
+        } catch (AssertionError ae) {
+            throw ae;
+        } catch (Exception ex) {
+            throw new AssertionError("macOsIntegrationTest failed", ex);
+        } finally {
+            ws.closeAllSessions();
+        }
+    }
+
+    private static void restoreSystemProp(String key, String value) {
+        if (value == null) {
+            System.clearProperty(key);
+        } else {
+            System.setProperty(key, value);
+        }
+    }
+
+    private static boolean hasMenuItem(JMenuBar menuBar, String menuText, String itemText) {
+        for (int i = 0; i < menuBar.getMenuCount(); i++) {
+            JMenu menu = menuBar.getMenu(i);
+            if (menu == null || !menuText.equals(menu.getText())) {
+                continue;
+            }
+            for (int j = 0; j < menu.getItemCount(); j++) {
+                JMenuItem item = menu.getItem(j);
+                if (item != null && itemText.equals(item.getText())) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static final int BOOK_TIER_MAX_ELO = 2200;
