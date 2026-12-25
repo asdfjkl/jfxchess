@@ -26,6 +26,7 @@ public class App {
     private ApplicationModel applicationModel;
 
     public static void main(String[] args) {
+        MacOsIntegration.configureEarlyProperties();
 
         SwingUtilities.invokeLater(() -> {
             new App().start();
@@ -48,6 +49,10 @@ public class App {
         }
         View_MainFrame frame = new View_MainFrame(model);
         model.mainFrameRef = frame;
+        java.net.URL dockIconUrl = App.class.getResource("/icons/app_icon@3x.png");
+        if (dockIconUrl != null) {
+            MacOsIntegration.installDevDockIcon(new ImageIcon(dockIconUrl).getImage());
+        }
         frame.setGeometry(model.getScreenGeometry());
         model.setGame(model.getGame());
         frame.setVisible(true);

@@ -22,8 +22,8 @@ package org.asdfjkl.jfxchess.lib;
 // After changing MAJOR, MINOR, or PATCH, run: java build/SyncVersion.java
 public final class AppVersion {
 
-    public static final int MAJOR = 26;
-    public static final int MINOR = 12;
+    public static final int MAJOR = 27;
+    public static final int MINOR = 01;
     public static final int PATCH = 0;
 
     // Scales used to pack MAJOR.MINOR.PATCH into one Preferences int (e.g. 26.12.0 -> 261200).

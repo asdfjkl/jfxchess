@@ -21,7 +21,7 @@ JFXChess is a cross-platform chess graphical user interface.
 
 ## Download
 
-Current Version: 26.12.0
+Current Version: 27.1.0
 
 * Windows
   - Exe [Installer](https://github.com/asdfjkl/jfxchess/releases)
