@@ -303,6 +303,9 @@ public class View_SetupPosition extends JPanel {
         double squareHeight = (this.getHeight() - (2 * borderMargin) - (2* outerMargin)) / 8.0;
 
         squareSize = (int) Math.min(squareWidth, squareHeight);
+        if (squareSize <= 0) {
+            return;
+        }
 
         xOffset = outerMargin;
         innerXOffset = (xOffset + borderMargin);

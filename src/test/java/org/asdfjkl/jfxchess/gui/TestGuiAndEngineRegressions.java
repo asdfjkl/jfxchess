@@ -3605,6 +3605,19 @@ public final class TestGuiAndEngineRegressions {
             assertTrue(view.squareSize > 0, "Resizing back from tiny to 500x500 must restore squareSize");
             assertTrue(arrowImg.getRGB(debugRectX, debugRectY) != Color.MAGENTA.getRGB(),
                     "drawArrow() must not paint stray debug rectangle at (50, 50)");
+
+            // (d) B07: View_SetupPosition must paint cleanly at 0x0 and tiny sizes (squareSize <= 0).
+            View_SetupPosition setupView = new View_SetupPosition(model);
+            for (int dim : new int[]{ 0, tinyDim }) {
+                setupView.setSize(dim, dim);
+                BufferedImage img = new BufferedImage(10, 10, BufferedImage.TYPE_INT_ARGB);
+                Graphics2D g2 = img.createGraphics();
+                try {
+                    setupView.paintComponent(g2);
+                } finally {
+                    g2.dispose();
+                }
+            }
         } finally {
             view.dispose();
             session.close();
