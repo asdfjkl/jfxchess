@@ -41,6 +41,10 @@ public class EngineSession {
         return engineThread.engineIsOn();
     }
 
+    long getStartAttemptCount() {
+        return engineThread.getStartAttemptCount();
+    }
+
     public void setPvLines(int count) {
         engineThread.engineInfoSetPVLines(count);
     }
