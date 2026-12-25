@@ -57,13 +57,6 @@ public class App {
                     model.getVerticalDividerRatio()
             );
             model.restoreDatabaseWithProgress(frame);
-            if (model.isDatabaseModifiedWarning()) {
-                model.setDatabaseModifiedWarning(false);
-                JOptionPane.showMessageDialog(frame,
-                        "Database has been modified on disk. All currently opened games are detached from database.",
-                        "Database Modified",
-                        JOptionPane.INFORMATION_MESSAGE);
-            }
         });
         // trigger custom font update
         if(model.isUseCustomFontSizeMoveView()) {

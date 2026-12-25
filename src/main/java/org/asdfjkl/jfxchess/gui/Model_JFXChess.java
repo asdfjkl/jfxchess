@@ -34,6 +34,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.asdfjkl.jfxchess.lib.CONSTANTS.*;
 
@@ -1251,6 +1252,10 @@ private boolean shortcutsEnabled = true;
         }
     }
 
+    private static final String MSG_DB_MODIFIED =
+            "Database has been modified on disk. All currently opened games are detached from database.";
+    private static final String TITLE_DB_MODIFIED = "Database Modified";
+
     public void restoreDatabaseWithProgress(JFrame parentFrame) {
         if (pendingDbPath == null || pendingDbPath.isEmpty() || workspace == null) {
             if (workspace != null) {
@@ -1267,26 +1272,104 @@ private boolean shortcutsEnabled = true;
             return;
         }
 
+        final String savedDbModified = pendingDbModified;
+        final List<Integer> savedDbIndices = pendingRestoredDbIndices;
+
         try {
             ChessDatabase db = workspace.getOrCreateDatabase(dbPath);
-            ChessScanWorker worker = new ChessScanWorker(db, entriesFromWorker -> {
-                applyRestoredDatabase(db, dbPath, pendingDbModified, pendingRestoredDbIndices);
-            });
+            RestoreScanWorker worker = new RestoreScanWorker(
+                    db,
+                    entriesFromWorker -> onRestoreScanFinished(
+                            db, dbPath, savedDbModified, savedDbIndices, parentFrame),
+                    () -> cleanupAbortedRestore(db)
+            );
             DialogProgress dlgProgress = new DialogProgress(parentFrame, worker, "Scanning Database");
             worker.execute();
             dlgProgress.setVisible(true);
-
-            if (worker.isCancelled() || getActiveDatabase() == null) {
-                if (worker.isCancelled()) {
-                    workspace.closeAndRemoveDatabase(db.getPath());
-                    setActiveDatabase(null);
-                }
-                detachAllSessions();
-            }
         } catch (Exception e) {
             e.printStackTrace();
             setActiveDatabase(null);
             detachAllSessions();
+        }
+    }
+
+    private void onRestoreScanFinished(ChessDatabase db,
+                                       Path dbPath,
+                                       String lastDbModified,
+                                       List<Integer> restoredDbIndices,
+                                       JFrame parentFrame) {
+        applyRestoredDatabase(db, dbPath, lastDbModified, restoredDbIndices);
+
+        // Show modification warning after DialogProgress has been disposed.
+        if (parentFrame != null && isDatabaseModifiedWarning()) {
+            setDatabaseModifiedWarning(false);
+            JOptionPane.showMessageDialog(parentFrame,
+                    MSG_DB_MODIFIED,
+                    TITLE_DB_MODIFIED,
+                    JOptionPane.INFORMATION_MESSAGE);
+        }
+    }
+
+    private void cleanupAbortedRestore(ChessDatabase db) {
+        if (workspace != null && db != null && db != getActiveDatabase()) {
+            workspace.closeAndRemoveDatabase(db.getPath());
+        }
+        setActiveDatabase(null);
+        detachAllSessions();
+    }
+
+    private enum RestoreScanState {
+        PENDING,
+        RUNNING,
+        FINISHED,
+        CLEANED
+    }
+
+    // Waits until doInBackground() exits (or never starts) before closing a cancelled/failed DB.
+    private static final class RestoreScanWorker extends ChessScanWorker {
+
+        private final AtomicReference<RestoreScanState> state =
+                new AtomicReference<>(RestoreScanState.PENDING);
+        private final Runnable onAbort;
+        private volatile boolean failed;
+
+        private RestoreScanWorker(ChessDatabase database,
+                                  ChessScanListener listener,
+                                  Runnable onAbort) {
+            super(database, listener);
+            this.onAbort = onAbort;
+        }
+
+        @Override
+        protected ArrayList<GameInfo> doInBackground() throws Exception {
+            if (!state.compareAndSet(RestoreScanState.PENDING, RestoreScanState.RUNNING)) {
+                return new ArrayList<>();
+            }
+            try {
+                return super.doInBackground();
+            } catch (Exception | Error e) {
+                failed = true;
+                throw e;
+            } finally {
+                state.set(RestoreScanState.FINISHED);
+                SwingUtilities.invokeLater(this::cleanupIfAborted);
+            }
+        }
+
+        @Override
+        protected void done() {
+            super.done();
+            SwingUtilities.invokeLater(this::cleanupIfAborted);
+        }
+
+        private void cleanupIfAborted() {
+            if (!isCancelled() && !failed) {
+                return;
+            }
+            if (state.compareAndSet(RestoreScanState.FINISHED, RestoreScanState.CLEANED)
+                    || state.compareAndSet(RestoreScanState.PENDING, RestoreScanState.CLEANED)) {
+                onAbort.run();
+            }
         }
     }
 
