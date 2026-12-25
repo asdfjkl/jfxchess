@@ -338,7 +338,9 @@ public class Controller_UI {
                 PgnReader reader = new PgnReader();
                 Game g = reader.readGame(pasteString);
                 // Accept as a pasted game if it has moves or a custom root FEN.
-                if (g.getRootNode().hasChild() || !g.getRootNode().getBoard().isInitialPosition()) {
+                GameNode root = (g != null) ? g.getRootNode() : null;
+                Board rootBoard = (root != null) ? root.getBoard() : null;
+                if (root != null && (root.hasChild() || (rootBoard != null && !rootBoard.isInitialPosition()))) {
                     model.getGameSession().setPgnSourceReference(null);
                     model.setGame(g);
                 }
