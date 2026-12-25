@@ -1451,6 +1451,24 @@ public class TestCases {
                 || scannedNags.get(1) != CONSTANTS.NAG_MISTAKE) {
             throw new AssertionError("scanGame on 0-0! / 0-0-0? emitted unexpected NAGs: " + scannedNags);
         }
+
+        // Regression B12: compact move numbers without space before 0-0, 0-0-0, or result
+        String compactZeroCastle = "1.e4 d5 2.Nf3 Nc6 3.Be2 Bf5 4.d3 Qd7 5.0-0 5...0-0-0 6.1-0\n";
+        Game gCompact = reader.readGame(compactZeroCastle);
+        GameNode compactCur = gCompact.getRootNode();
+        for (int ply = 0; ply < 9; ply++) {
+            compactCur = compactCur.getVariation(0);
+        }
+        if (!"O-O".equals(compactCur.getSan())) {
+            throw new AssertionError("Expected compact 5.0-0 -> O-O, got " + compactCur.getSan());
+        }
+        compactCur = compactCur.getVariation(0);
+        if (!"O-O-O".equals(compactCur.getSan())) {
+            throw new AssertionError("Expected compact 5...0-0-0 -> O-O-O, got " + compactCur.getSan());
+        }
+        if (gCompact.getResult() != CONSTANTS.RES_WHITE_WINS) {
+            throw new AssertionError("Expected compact 6.1-0 -> RES_WHITE_WINS, got " + gCompact.getResult());
+        }
     }
 
     public void pgnMiddleGReadWriteCompareTest() {
