@@ -98,11 +98,11 @@ public class TabSearchPosition extends JPanel {
 
     private JPanel createTurnPanel() {
         JPanel panel = new JPanel(new GridLayout(3, 1));
-        panel.setBorder(new TitledBorder("Turn"));
+        panel.setBorder(new TitledBorder(I18n.tr("search.position.turn")));
 
-        rbWhite = new JRadioButton("White");
-        rbBlack = new JRadioButton("Black");
-        rbAny = new JRadioButton("Any Side", true);
+        rbWhite = new JRadioButton(I18n.tr("common.white"));
+        rbBlack = new JRadioButton(I18n.tr("common.black"));
+        rbAny = new JRadioButton(I18n.tr("search.position.anySide"), true);
 
         ButtonGroup group = new ButtonGroup();
         group.add(rbWhite);
@@ -128,10 +128,10 @@ public class TabSearchPosition extends JPanel {
     private JPanel createActionButtons() {
         JPanel panel = new JPanel(new GridLayout(4, 1, 0, 5));
 
-        JButton btnFlipBoard = new JButton("Flip Board");
-        JButton btnInitialPosition = new JButton("Initial Position");
-        JButton btnClearBoard = new JButton("Clear Board");
-        JButton btnCurrentPosition = new JButton("Current Position");
+        JButton btnFlipBoard = new JButton(I18n.tr("board.flip"));
+        JButton btnInitialPosition = new JButton(I18n.tr("board.initialPosition"));
+        JButton btnClearBoard = new JButton(I18n.tr("board.clear"));
+        JButton btnCurrentPosition = new JButton(I18n.tr("board.currentPosition"));
 
         panel.add(btnFlipBoard);
         panel.add(btnInitialPosition);

@@ -42,16 +42,16 @@ public class DialogSave extends JDialog {
     public DialogSave(Frame parent,
                       boolean appendCurrentEnabled,
                       boolean replaceCurrentEnabled) {
-        super(parent, "Save Game", true);
+        super(parent, I18n.tr("save.title"), true);
 
         setLayout(new GridLayout(3, 1, 5, 5));
         ((JComponent) getContentPane()).setBorder(
                 BorderFactory.createEmptyBorder(10, 10, 10, 10)
         );
 
-        JButton btnReplace = new JButton("Save (Replace)");
-        JButton btnAppend = new JButton("Save as New (Append)");
-        JButton btnCancel = new JButton("Cancel");
+        JButton btnReplace = new JButton(I18n.tr("save.replace"));
+        JButton btnAppend = new JButton(I18n.tr("save.append"));
+        JButton btnCancel = new JButton(I18n.tr("common.cancel"));
 
         btnReplace.setEnabled(replaceCurrentEnabled);
         btnAppend.setEnabled(appendCurrentEnabled);

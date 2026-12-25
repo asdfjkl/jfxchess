@@ -17,6 +17,7 @@
  */
 
 package org.asdfjkl.jfxchess.gui;
+import java.util.Locale;
 
 import org.asdfjkl.jfxchess.lib.PlayerReport;
 
@@ -248,7 +249,7 @@ public final class EloChartPainter {
     private static void drawEmptyMessage(Graphics2D g2, Palette pal, int width, int height) {
         g2.setColor(pal.muted);
         g2.setFont(new Font(Font.SANS_SERIF, Font.ITALIC, 12));
-        String msg = "No rating history available in database";
+        String msg = I18n.tr("report.chart.noHistory");
         FontMetrics fm = g2.getFontMetrics();
         int x = (width - fm.stringWidth(msg)) / 2;
         int y = (height + fm.getAscent()) / 2;
@@ -262,7 +263,7 @@ public final class EloChartPainter {
                                           int plotW) {
         StringBuilder sb = new StringBuilder();
         if (report.getFirstElo() > 0) {
-            sb.append("First: ").append(report.getFirstElo());
+            sb.append(String.format(Locale.ROOT, I18n.tr("report.ui.first"), report.getFirstElo()));
             if (report.getFirstEloYear() > 0) {
                 sb.append(" (").append(report.getFirstEloYear()).append(')');
             }
@@ -271,7 +272,7 @@ public final class EloChartPainter {
             if (sb.length() > 0) {
                 sb.append("   |   ");
             }
-            sb.append("Peak: ").append(report.getPeakElo());
+            sb.append(String.format(Locale.ROOT, I18n.tr("report.chart.peak"), report.getPeakElo()));
             if (report.getPeakEloYear() > 0) {
                 sb.append(" (").append(report.getPeakEloYear()).append(')');
             }
@@ -280,7 +281,7 @@ public final class EloChartPainter {
             if (sb.length() > 0) {
                 sb.append("   |   ");
             }
-            sb.append("Latest: ").append(report.getLatestElo());
+            sb.append(String.format(Locale.ROOT, I18n.tr("report.chart.latest"), report.getLatestElo()));
             if (report.getLatestEloYear() > 0) {
                 sb.append(" (").append(report.getLatestEloYear()).append(')');
             }

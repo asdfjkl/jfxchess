@@ -91,8 +91,8 @@ public class ChessExportGamesWorker extends SwingWorker<Void, Integer> {
             e.printStackTrace();
             Throwable cause = e.getCause() != null ? e.getCause() : e;
             JOptionPane.showMessageDialog(parentComponent,
-                    "Error exporting games: " + cause.getMessage(),
-                    "Error",
+                    I18n.tr("pgn.t10.error.export.games"),
+                    I18n.tr("common.error"),
                     JOptionPane.ERROR_MESSAGE);
         }
     }

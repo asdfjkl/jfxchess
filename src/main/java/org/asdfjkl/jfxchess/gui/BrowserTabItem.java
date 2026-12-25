@@ -68,7 +68,7 @@ public class BrowserTabItem extends JPanel {
         titleLabel.setHorizontalAlignment(SwingConstants.LEFT);
         add(titleLabel, BorderLayout.CENTER);
 
-        closeButton = new TabIconButton(TabIconButton.Type.CLOSE, "Close tab");
+        closeButton = new TabIconButton(TabIconButton.Type.CLOSE, I18n.tr("tabs.closeTab"));
         closeButton.addActionListener(e -> onClose.accept(session));
 
         // Center closeButton vertically so BorderLayout.EAST does not stretch it out of square.
@@ -167,14 +167,14 @@ public class BrowserTabItem extends JPanel {
 
         StringBuilder sb = new StringBuilder("<html><b>");
         sb.append(white.isEmpty() ? "N.N." : white);
-        sb.append("</b> vs. <b>");
+        sb.append("</b> ").append(I18n.tr("report.ui.vs")).append(" <b>");
         sb.append(black.isEmpty() ? "N.N." : black);
         sb.append("</b>");
         if (!event.isEmpty()) {
-            sb.append("<br><i>Event: ").append(event).append("</i>");
+            sb.append("<br><i>").append(I18n.tr("table.event")).append(": ").append(event).append("</i>");
         }
         if (!date.isEmpty()) {
-            sb.append("<br>Date: ").append(date);
+            sb.append("<br>").append(I18n.tr("table.date")).append(": ").append(date);
         }
         sb.append("</html>");
 

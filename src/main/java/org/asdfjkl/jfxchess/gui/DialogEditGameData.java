@@ -56,7 +56,7 @@ public class DialogEditGameData extends JDialog {
 
     public DialogEditGameData(Frame parent,  HashMap<String, String> pgnHeaders) {
 
-        super(parent, "Game Information", true);
+        super(parent, I18n.tr("gameinfo.title"), true);
 
         for (Map.Entry<String, String> entry : pgnHeaders.entrySet()) {
             String key = entry.getKey();
@@ -191,12 +191,12 @@ public class DialogEditGameData extends JDialog {
         int row = 0;
 
         // Add rows
-        addRow(formPanel, gbc, row++, "White Firstname:", whiteFirstName);
-        addRow(formPanel, gbc, row++, "White Surname:", whiteSurname);
-        addRow(formPanel, gbc, row++, "Black Firstname:", blackFirstName);
-        addRow(formPanel, gbc, row++, "Black Surname:", blackSurname);
-        addRow(formPanel, gbc, row++, "Site:", site);
-        addRow(formPanel, gbc, row++, "Event:", event);
+        addRow(formPanel, gbc, row++, I18n.tr("gameinfo.white_firstname"), whiteFirstName);
+        addRow(formPanel, gbc, row++, I18n.tr("gameinfo.white_surname"), whiteSurname);
+        addRow(formPanel, gbc, row++, I18n.tr("gameinfo.black_firstname"), blackFirstName);
+        addRow(formPanel, gbc, row++, I18n.tr("gameinfo.black_surname"), blackSurname);
+        addRow(formPanel, gbc, row++, I18n.tr("gameinfo.site"), site);
+        addRow(formPanel, gbc, row++, I18n.tr("gameinfo.event"), event);
 
         // try to set defaults for text input (for spinners this is done in initSpinners()
         if(pgnHeaders.get("White") != null) {
@@ -227,13 +227,13 @@ public class DialogEditGameData extends JDialog {
             event.setText(pgnHeaders.get("Event"));
         }
 
-        addRow(formPanel, gbc, row++, "Year:", yearSpinner);
-        addRow(formPanel, gbc, row++, "Month:", monthSpinner);
-        addRow(formPanel, gbc, row++, "Day:", daySpinner);
-        addRow(formPanel, gbc, row++, "Round:", roundSpinner);
+        addRow(formPanel, gbc, row++, I18n.tr("gameinfo.year"), yearSpinner);
+        addRow(formPanel, gbc, row++, I18n.tr("gameinfo.month"), monthSpinner);
+        addRow(formPanel, gbc, row++, I18n.tr("gameinfo.day"), daySpinner);
+        addRow(formPanel, gbc, row++, I18n.tr("gameinfo.round"), roundSpinner);
 
-        addRow(formPanel, gbc, row++, "Elo White:", eloWhiteSpinner);
-        addRow(formPanel, gbc, row++, "Elo Black:", eloBlackSpinner);
+        addRow(formPanel, gbc, row++, I18n.tr("gameinfo.elo_white"), eloWhiteSpinner);
+        addRow(formPanel, gbc, row++, I18n.tr("gameinfo.elo_black"), eloBlackSpinner);
 
         // Result row
         JPanel resultPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 0));
@@ -264,11 +264,11 @@ public class DialogEditGameData extends JDialog {
         resultPanel.add(draw);
         resultPanel.add(unknown);
 
-        addRow(formPanel, gbc, row++, "Result:", resultPanel);
+        addRow(formPanel, gbc, row++, I18n.tr("gameinfo.result"), resultPanel);
 
         // Buttons
-        JButton okButton = new JButton("OK");
-        JButton cancelButton = new JButton("Cancel");
+        JButton okButton = new JButton(I18n.tr("common.ok"));
+        JButton cancelButton = new JButton(I18n.tr("common.cancel"));
 
         okButton.addActionListener(e -> {
             confirmed = true;

@@ -31,7 +31,10 @@ public class ExtPolyglotTableModel extends AbstractTableModel {
     private static final int COL_ELO = 3;
 
     private final String[] columns = {
-            "Move", "Count", "Win/Draw/Loss", "Elo"
+            I18n.tr("polyglot.column.move"),
+            I18n.tr("polyglot.column.count"),
+            I18n.tr("polyglot.column.wdl"),
+            I18n.tr("table.elo")
     };
 
     private List<PolyglotExtEntry> data;
@@ -86,7 +89,7 @@ public class ExtPolyglotTableModel extends AbstractTableModel {
             }
             case COL_COUNT -> entry.getPosCount();
             case COL_WDL -> entry;
-            case COL_ELO -> entry.getAvgELO();
+            case COL_ELO -> entry.getAvgELO() < 0 ? null : entry.getAvgELO();
             default -> null;
         };
     }

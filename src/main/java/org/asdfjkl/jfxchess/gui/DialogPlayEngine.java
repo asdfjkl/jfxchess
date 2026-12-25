@@ -39,7 +39,7 @@ public class DialogPlayEngine extends JDialog {
     private int elo = -1;
 
     public DialogPlayEngine(Frame parent, ArrayList<Engine> engines) {
-        super(parent, "Choose Engine", true);
+        super(parent, I18n.tr("dialog.engine.title"), true);
 
         this.uciEngines = engines;
         buildUI();
@@ -92,10 +92,10 @@ public class DialogPlayEngine extends JDialog {
 
         // Group 1
         JPanel sidePanel = new JPanel(new FlowLayout(FlowLayout.LEFT));
-        sidePanel.setBorder(BorderFactory.createTitledBorder("Choose your side"));
+        sidePanel.setBorder(BorderFactory.createTitledBorder(I18n.tr("dialog.choose_side")));
 
-        JRadioButton white = new JRadioButton("White", true);
-        JRadioButton black = new JRadioButton("Black");
+        JRadioButton white = new JRadioButton(I18n.tr("color.white"), true);
+        JRadioButton black = new JRadioButton(I18n.tr("color.black"));
 
         white.addActionListener(e -> {
             playerColor = CONSTANTS.WHITE;
@@ -113,10 +113,10 @@ public class DialogPlayEngine extends JDialog {
 
         // Group 2
         JPanel startPanel = new JPanel(new FlowLayout(FlowLayout.LEFT));
-        startPanel.setBorder(BorderFactory.createTitledBorder("Start from"));
+        startPanel.setBorder(BorderFactory.createTitledBorder(I18n.tr("dialog.start_from")));
 
-        JRadioButton initial = new JRadioButton("Initial Position", true);
-        JRadioButton current = new JRadioButton("Current Position");
+        JRadioButton initial = new JRadioButton(I18n.tr("position.initial"), true);
+        JRadioButton current = new JRadioButton(I18n.tr("position.current"));
 
         initial.addActionListener(e -> {
             playInitialPosition = true;
@@ -155,7 +155,7 @@ public class DialogPlayEngine extends JDialog {
 
         // Panel to visually group components ("UCI ELO")
         JPanel uciPanel = new JPanel();
-        uciPanel.setBorder(BorderFactory.createTitledBorder("Strength"));
+        uciPanel.setBorder(BorderFactory.createTitledBorder(I18n.tr("dialog.strength")));
         uciPanel.setLayout(new BorderLayout());
 
         uciPanel.add(eloSlider, BorderLayout.CENTER);
@@ -176,8 +176,8 @@ public class DialogPlayEngine extends JDialog {
 
         JPanel buttonPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT));
 
-        okButton = new JButton("OK");
-        JButton cancel = new JButton("Cancel");
+        okButton = new JButton(I18n.tr("common.ok"));
+        JButton cancel = new JButton(I18n.tr("common.cancel"));
 
         okButton.addActionListener(e -> {
             confirmed = true;

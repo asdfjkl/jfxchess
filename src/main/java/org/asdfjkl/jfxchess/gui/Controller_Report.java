@@ -44,7 +44,7 @@ import java.util.Objects;
 // Coordinator for Player Report selection, generation, window lifecycle, and exports.
 public class Controller_Report {
 
-    private static final String DIALOG_TITLE = "Player Report";
+    private static final String DIALOG_TITLE = I18n.tr("report.title");
     private static final int DEFAULT_BOOK_PLIES = EmbeddedOpeningBook.DEFAULT_MAX_PLIES;
 
     private final Model_JFXChess model;
@@ -63,7 +63,7 @@ public class Controller_Report {
         if (db == null || !db.isOpen()) {
             JOptionPane.showMessageDialog(
                     model.mainFrameRef,
-                    "Open a database first to generate a Player Report.",
+                    I18n.tr("report.open.database.first"),
                     DIALOG_TITLE,
                     JOptionPane.INFORMATION_MESSAGE
             );
@@ -86,7 +86,7 @@ public class Controller_Report {
                 }
         );
 
-        DialogProgress dlg = new DialogProgress(model.mainFrameRef, worker, "Scanning Players");
+        DialogProgress dlg = new DialogProgress(model.mainFrameRef, worker, I18n.tr("report.scanning.players"));
         model.setShortcutsEnabled(false);
         try {
             worker.execute();
@@ -111,7 +111,7 @@ public class Controller_Report {
     public void openSavedReport() {
         JFileChooser chooser = FileChooserFactory.create(model.getLastOpenedDirPath());
         FileNameExtensionFilter jsonFilter = new FileNameExtensionFilter(
-                "Player Report Files (*.jpr.json, *.json)", "json");
+                I18n.tr("report.file.filter"), "json");
         chooser.setFileFilter(jsonFilter);
         chooser.setAcceptAllFileFilterUsed(true);
 
@@ -135,7 +135,7 @@ public class Controller_Report {
             ex.printStackTrace();
             JOptionPane.showMessageDialog(
                     model.mainFrameRef,
-                    "Error loading player report: " + ex.getMessage(),
+                    I18n.tr("report.error.loading"),
                     DIALOG_TITLE,
                     JOptionPane.ERROR_MESSAGE
             );
@@ -154,9 +154,9 @@ public class Controller_Report {
                 ? initial.getParent().toFile()
                 : model.getLastSaveDirPath();
         JFileChooser chooser = FileChooserFactory.create(startDir);
-        chooser.setDialogTitle("Save Player Report - " + report.getPlayerName());
+        chooser.setDialogTitle(I18n.tr("report.save.title") + " - " + report.getPlayerName());
         FileNameExtensionFilter jsonFilter = new FileNameExtensionFilter(
-                "Player Report (*.jpr.json)", "json");
+                I18n.tr("report.save.filter"), "json");
         chooser.setFileFilter(jsonFilter);
         chooser.setAcceptAllFileFilterUsed(true);
         chooser.setSelectedFile(new File(chooser.getCurrentDirectory(), defaultName));
@@ -181,7 +181,7 @@ public class Controller_Report {
             ex.printStackTrace();
             JOptionPane.showMessageDialog(
                     frame,
-                    "Error saving player report: " + ex.getMessage(),
+                    I18n.tr("report.error.saving"),
                     DIALOG_TITLE,
                     JOptionPane.ERROR_MESSAGE
             );
@@ -191,8 +191,8 @@ public class Controller_Report {
 
     public void exportDocx(PlayerReport report, Window owner) {
         String defaultName = sanitizeFilename(report.getPlayerName()) + "_Report.docx";
-        Path target = chooseSavePath(owner, "Export Report to DOCX",
-                "Word Document (*.docx)", "docx", defaultName);
+        Path target = chooseSavePath(owner, I18n.tr("report.export.docx.title"),
+                I18n.tr("report.export.docx.filter"), "docx", defaultName);
         if (target == null) {
             return;
         }
@@ -205,16 +205,16 @@ public class Controller_Report {
             ReportDocxExporter.export(report, target);
             JOptionPane.showMessageDialog(
                     owner,
-                    "Exported editable report to:\n" + target,
-                    "Export DOCX",
+                    I18n.tr("report.export.docx.success") + "\n" + target,
+                    I18n.tr("report.export.docx"),
                     JOptionPane.INFORMATION_MESSAGE
             );
         } catch (Exception ex) {
             ex.printStackTrace();
             JOptionPane.showMessageDialog(
                     owner,
-                    "Error exporting DOCX: " + ex.getMessage(),
-                    "Export DOCX",
+                    I18n.tr("report.export.docx.error"),
+                    I18n.tr("report.export.docx"),
                     JOptionPane.ERROR_MESSAGE
             );
         }
@@ -222,8 +222,8 @@ public class Controller_Report {
 
     public void exportPdf(PlayerReport report, Window owner) {
         String defaultName = sanitizeFilename(report.getPlayerName()) + "_Report.pdf";
-        Path target = chooseSavePath(owner, "Export Report to PDF",
-                "PDF Document (*.pdf)", "pdf", defaultName);
+        Path target = chooseSavePath(owner, I18n.tr("report.export.pdf.title"),
+                I18n.tr("report.export.pdf.filter"), "pdf", defaultName);
         if (target == null) {
             return;
         }
@@ -236,16 +236,16 @@ public class Controller_Report {
             ReportPdfExporter.export(report, target);
             JOptionPane.showMessageDialog(
                     owner,
-                    "Exported PDF report to:\n" + target,
-                    "Export PDF",
+                    I18n.tr("report.export.pdf.success") + "\n" + target,
+                    I18n.tr("report.export.pdf"),
                     JOptionPane.INFORMATION_MESSAGE
             );
         } catch (Exception ex) {
             ex.printStackTrace();
             JOptionPane.showMessageDialog(
                     owner,
-                    "Error exporting PDF: " + ex.getMessage(),
-                    "Export PDF",
+                    I18n.tr("report.export.pdf.error"),
+                    I18n.tr("report.export.pdf"),
                     JOptionPane.ERROR_MESSAGE
             );
         }
@@ -256,17 +256,20 @@ public class Controller_Report {
         if (book.isEmpty()) {
             JOptionPane.showMessageDialog(
                     owner,
-                    "No opening moves recorded for " + side.name().toLowerCase() + " games.",
-                    "Save Opening Book",
+                    String.format(I18n.tr("report.book.no.moves"), I18n.tr(side == PlayerSide.WHITE ? "common.white" : "common.black")),
+                    I18n.tr("report.book.save"),
                     JOptionPane.INFORMATION_MESSAGE
             );
             return;
         }
 
         String sideTag = (side == PlayerSide.WHITE) ? "White" : "Black";
+        String sideLabel = I18n.tr(side == PlayerSide.WHITE
+                ? "report.book.side.white" : "report.book.side.black");
         String defaultName = sanitizeFilename(report.getPlayerName()) + "_" + sideTag + ".bin";
-        Path target = chooseSavePath(owner, "Save " + sideTag + " Opening Book",
-                "Extended Polyglot Book (*.bin)", "bin", defaultName);
+        Path target = chooseSavePath(owner,
+                String.format(I18n.tr("report.book.save.title"), sideLabel),
+                I18n.tr("report.book.save.filter"), "bin", defaultName);
         if (target == null) {
             return;
         }
@@ -279,10 +282,10 @@ public class Controller_Report {
             BookBuildResult res = PolyglotExtBuilder.writeEmbeddedBook(book, target, null);
             int loadNow = JOptionPane.showConfirmDialog(
                     owner,
-                    "Saved " + sideTag + " opening book (" + res.getPositionsWritten()
-                            + " positions, " + res.getEntriesWritten() + " move entries).\n"
-                            + "Load it into the Opening Book panel now?",
-                    "Opening Book Saved",
+                    String.format(I18n.tr("report.book.saved.prompt"),
+                            I18n.tr(side == PlayerSide.WHITE ? "common.white" : "common.black"),
+                            res.getPositionsWritten(), res.getEntriesWritten()),
+                    I18n.tr("report.book.saved.title"),
                     JOptionPane.YES_NO_OPTION,
                     JOptionPane.INFORMATION_MESSAGE
             );
@@ -293,8 +296,8 @@ public class Controller_Report {
             ex.printStackTrace();
             JOptionPane.showMessageDialog(
                     owner,
-                    "Error saving opening book: " + ex.getMessage(),
-                    "Save Opening Book",
+                    I18n.tr("report.book.error.saving"),
+                    I18n.tr("report.book.save"),
                     JOptionPane.ERROR_MESSAGE
             );
         }
@@ -311,13 +314,12 @@ public class Controller_Report {
 
         if (!unsaved.isEmpty()) {
             String msg = (unsaved.size() == 1)
-                    ? ("There is 1 unsaved Player Report (" + unsaved.get(0).getReport().getPlayerName()
-                    + "). Save before exiting?")
-                    : ("There are " + unsaved.size() + " unsaved Player Reports open. Save them before exiting?");
+                    ? String.format(I18n.tr("report.exit.one.unsaved"), unsaved.get(0).getReport().getPlayerName())
+                    : String.format(I18n.tr("report.exit.many.unsaved"), unsaved.size());
             int choice = JOptionPane.showConfirmDialog(
                     owner,
                     msg,
-                    "Unsaved Player Reports",
+                    I18n.tr("report.unsaved.title"),
                     JOptionPane.YES_NO_CANCEL_OPTION,
                     JOptionPane.QUESTION_MESSAGE
             );
@@ -363,7 +365,7 @@ public class Controller_Report {
         if (directory.size() == 0) {
             JOptionPane.showMessageDialog(
                     model.mainFrameRef,
-                    "No players found in the open database.",
+                    I18n.tr("report.no.players"),
                     DIALOG_TITLE,
                     JOptionPane.INFORMATION_MESSAGE
             );
@@ -401,7 +403,7 @@ public class Controller_Report {
                 report -> showReportFrame(report, Frame_PlayerReport.SaveState.UNSAVED, null)
         );
 
-        DialogProgress dlg = new DialogProgress(model.mainFrameRef, worker, "Generating Player Report");
+        DialogProgress dlg = new DialogProgress(model.mainFrameRef, worker, I18n.tr("report.generating"));
         model.setShortcutsEnabled(false);
         try {
             worker.execute();
@@ -452,8 +454,8 @@ public class Controller_Report {
         }
         int res = JOptionPane.showConfirmDialog(
                 owner,
-                "File already exists. Overwrite?",
-                "Confirm Overwrite",
+                I18n.tr("report.overwrite.message"),
+                I18n.tr("report.overwrite.title"),
                 JOptionPane.YES_NO_OPTION
         );
         return res == JOptionPane.YES_OPTION;

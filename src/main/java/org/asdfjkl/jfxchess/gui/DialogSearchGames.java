@@ -42,7 +42,7 @@ public class DialogSearchGames extends JDialog {
     }
 
     public DialogSearchGames(Window parent, SearchPattern pattern, Model_JFXChess model) {
-        super(parent, "Search Games", ModalityType.APPLICATION_MODAL);
+        super(parent, I18n.tr("searchgames.title"), ModalityType.APPLICATION_MODAL);
         this.pattern = (pattern != null) ? pattern : new SearchPattern();
 
         setLayout(new BorderLayout(5, 5));
@@ -54,8 +54,8 @@ public class DialogSearchGames extends JDialog {
         tabSearchGameData = new TabSearchGameData();
         tabSearchPosition = new TabSearchPosition(model);
 
-        tabbedPane.addTab("Game Data", tabSearchGameData);
-        tabbedPane.addTab("Position", tabSearchPosition);
+        tabbedPane.addTab(I18n.tr("searchgames.game_data"), tabSearchGameData);
+        tabbedPane.addTab(I18n.tr("searchgames.position"), tabSearchPosition);
 
         add(tabbedPane, BorderLayout.CENTER);
 
@@ -65,8 +65,8 @@ public class DialogSearchGames extends JDialog {
 
         // Filter Selection Checkboxes (horizontally next to each other)
         JPanel filterPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 15, 0));
-        cbSearchGameData = new JCheckBox("Search for Game Data");
-        cbSearchPosition = new JCheckBox("Search Position");
+        cbSearchGameData = new JCheckBox(I18n.tr("searchgames.search_game_data"));
+        cbSearchPosition = new JCheckBox(I18n.tr("searchgames.search_position"));
 
         filterPanel.add(cbSearchGameData);
         filterPanel.add(cbSearchPosition);
@@ -74,8 +74,8 @@ public class DialogSearchGames extends JDialog {
 
         // Action Buttons
         JPanel buttonPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
-        okButton = new JButton("Search");
-        cancelButton = new JButton("Cancel");
+        okButton = new JButton(I18n.tr("searchgames.search"));
+        cancelButton = new JButton(I18n.tr("common.cancel"));
 
         buttonPanel.add(okButton);
         buttonPanel.add(cancelButton);

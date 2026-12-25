@@ -71,7 +71,7 @@ public final class ReportPdfExporter {
     private static final int MAX_EXPORT_OPENINGS = 12;
     private static final int MAX_FIRST_MOVES = 5;
 
-    private static final String NO_OPENING_DATA = "No opening data recorded.";
+    private static final String NO_OPENING_DATA = I18n.tr("pdf.noOpeningData");
     private static final String TTC_EXTENSION = ".ttc";
     private static final String TTC_INDEX_SUFFIX = ",0";
     private static final String ENV_WINDIR = "WINDIR";
@@ -236,7 +236,7 @@ public final class ReportPdfExporter {
             try (BufferedOutputStream out = new BufferedOutputStream(Files.newOutputStream(tmp))) {
                 PdfWriter writer = PdfWriter.getInstance(doc, out);
                 writer.setPageEvent(new FooterHelper(report.getPlayerName(), fonts.small));
-                doc.addTitle(report.getPlayerName() + " - Player Report");
+                doc.addTitle(report.getPlayerName() + " - " + I18n.tr("pdf.playerReport"));
                 doc.addCreator("JFXChess");
                 doc.open();
 
@@ -259,7 +259,7 @@ public final class ReportPdfExporter {
         String fullTitle = r.getTitle().isEmpty()
                 ? r.getPlayerName()
                 : (r.getTitle() + " " + r.getPlayerName());
-        Paragraph title = makeParagraph(fullTitle + " — Player Report", f.title);
+        Paragraph title = makeParagraph(fullTitle + " — " + I18n.tr("pdf.playerReport"), f.title);
         title.setSpacingAfter(4f);
         doc.add(title);
 
@@ -269,30 +269,30 @@ public final class ReportPdfExporter {
 
         if (r.getAliases().size() > 1) {
             Paragraph aliases = makeParagraph(
-                    "Merged aliases: " + String.join(" · ", r.getAliases()), f.small);
+                    I18n.tr("pdf.mergedAliases") + String.join(" · ", r.getAliases()), f.small);
             aliases.setSpacingAfter(2f);
             doc.add(aliases);
         }
 
         Paragraph prov = makeParagraph(
-                "Source: " + orDash(r.getSourceDbName()) + "   |   Generated: " + orDash(r.getGeneratedAt()),
+                I18n.tr("pdf.source") + orDash(r.getSourceDbName()) + "   |   " + I18n.tr("pdf.generated") + orDash(r.getGeneratedAt()),
                 f.small);
         prov.setSpacingAfter(10f);
         doc.add(prov);
 
         // Overview KPIs
-        addHeading(doc, "Overview & Playing Style", f);
+        addHeading(doc, I18n.tr("pdf.overviewPlayingStyle"), f);
         doc.add(buildSummaryTable(r, f));
 
         // Recent Form
         if (!r.getRecentGames().isEmpty()) {
-            addHeading(doc, "Recent Form (Last " + r.getRecentGames().size() + " Games)", f);
+            addHeading(doc, String.format(I18n.tr("pdf.recentForm"), r.getRecentGames().size()), f);
             doc.add(buildRecentParagraph(r, f));
         }
 
         // Elo Progression Chart
         if (!r.getEloHistory().isEmpty()) {
-            addHeading(doc, "Elo Progression", f);
+            addHeading(doc, I18n.tr("pdf.eloProgression"), f);
             byte[] png = EloChartPainter.renderPngBytes(
                     r, EloChartPainter.EXPORT_WIDTH, EloChartPainter.EXPORT_HEIGHT);
             Image chartImg = Image.getInstance(png);
@@ -304,33 +304,33 @@ public final class ReportPdfExporter {
         }
 
         // Performance by Color
-        addHeading(doc, "Performance by Color", f);
+        addHeading(doc, I18n.tr("pdf.performanceByColor"), f);
         doc.add(buildColorTable(r, f));
 
         // Rating Categories
         if (!r.getRatingBuckets().isEmpty()) {
-            addHeading(doc, "Performance Against Rating Categories", f);
+            addHeading(doc, I18n.tr("pdf.performanceRatingCategories"), f);
             doc.add(buildRatingTable(r, f));
         }
 
         // Opening Repertoire as White
-        addHeading(doc, "Opening Repertoire as White", f);
-        addFirstMovesLine(doc, "First moves: ", r.getWhiteFirstMoves(), r.getWhiteStats().getGames(), f);
+        addHeading(doc, I18n.tr("pdf.openingRepertoireWhite"), f);
+        addFirstMovesLine(doc, I18n.tr("pdf.firstMoves"), r.getWhiteFirstMoves(), r.getWhiteStats().getGames(), f);
         doc.add(buildOpeningsTable(
                 r.getOpenings(PlayerSide.WHITE, PlayerReport.OpeningGrouping.FAMILY),
                 r.getWhiteStats().getGames(), f));
 
         // Opening Repertoire as Black
-        addHeading(doc, "Opening Repertoire as Black", f);
-        addFirstMovesLine(doc, "Replies vs 1. e4: ", r.getBlackVsE4(), sumShares(r.getBlackVsE4()), f);
-        addFirstMovesLine(doc, "Replies vs 1. d4: ", r.getBlackVsD4(), sumShares(r.getBlackVsD4()), f);
+        addHeading(doc, I18n.tr("pdf.openingRepertoireBlack"), f);
+        addFirstMovesLine(doc, I18n.tr("pdf.repliesE4"), r.getBlackVsE4(), sumShares(r.getBlackVsE4()), f);
+        addFirstMovesLine(doc, I18n.tr("pdf.repliesD4"), r.getBlackVsD4(), sumShares(r.getBlackVsD4()), f);
         doc.add(buildOpeningsTable(
                 r.getOpenings(PlayerSide.BLACK, PlayerReport.OpeningGrouping.FAMILY),
                 r.getBlackStats().getGames(), f));
 
         // Frequent Opponents
         if (!r.getTopOpponents().isEmpty()) {
-            addHeading(doc, "Most Frequent Opponents", f);
+            addHeading(doc, I18n.tr("pdf.mostFrequentOpponents"), f);
             doc.add(buildOpponentsTable(r.getTopOpponents(), f));
         }
     }
@@ -345,25 +345,25 @@ public final class ReportPdfExporter {
                 r.getScorePct(), r.getWins(), r.getDraws(), r.getLosses())
                 : "--";
         String gamesText = (r.getUnfinishedGames() > 0)
-                ? (r.getTotalGames() + " (" + r.getUnfinishedGames() + " unfinished)")
+                ? (r.getTotalGames() + " (" + r.getUnfinishedGames() + " " + I18n.tr("pdf.unfinished") + ")")
                 : Integer.toString(r.getTotalGames());
         String avgOpp = (r.getAvgOppElo() > 0)
-                ? (r.getAvgOppElo() + " (" + r.getRatedOppGames() + " rated)")
+                ? (r.getAvgOppElo() + " (" + r.getRatedOppGames() + " " + I18n.tr("pdf.rated") + ")")
                 : "--";
         String span = r.getFirstGameDate().isEmpty()
                 ? "--"
                 : (r.getFirstGameDate() + " – " + r.getLastGameDate());
         String style = (r.getStyleStats().getGamesWithMoves() > 0)
-                ? String.format(Locale.ROOT, "%.1f moves avg · %.1f%% draws",
+                ? String.format(Locale.ROOT, I18n.tr("pdf.averageMovesDrawsFormat"),
                 r.getStyleStats().getAvgMoves(), r.getStyleStats().getDrawPct())
-                : String.format(Locale.ROOT, "%.1f%% draws", r.getStyleStats().getDrawPct());
+                : String.format(Locale.ROOT, I18n.tr("pdf.drawsFormat"), r.getStyleStats().getDrawPct());
 
-        addKvRow(tbl, "Total Games", gamesText, "Score", scoreText, f, false);
-        addKvRow(tbl, "Latest Elo", formatEloYear(r.getLatestElo(), r.getLatestEloYear()),
-                "Peak Elo", formatEloYear(r.getPeakElo(), r.getPeakEloYear()), f, true);
-        addKvRow(tbl, "Avg Opp Elo", avgOpp,
-                "Performance (Rp)", PlayerReport.formatPerf(r.getPerfRating(), r.getPerfBound()), f, false);
-        addKvRow(tbl, "Date Span", span, "Playing Style", style, f, true);
+        addKvRow(tbl, I18n.tr("pdf.totalGames"), gamesText, I18n.tr("pdf.score"), scoreText, f, false);
+        addKvRow(tbl, I18n.tr("pdf.latestElo"), formatEloYear(r.getLatestElo(), r.getLatestEloYear()),
+                I18n.tr("pdf.peakElo"), formatEloYear(r.getPeakElo(), r.getPeakEloYear()), f, true);
+        addKvRow(tbl, I18n.tr("pdf.averageOpponentElo"), avgOpp,
+                I18n.tr("pdf.performanceRp"), PlayerReport.formatPerf(r.getPerfRating(), r.getPerfBound()), f, false);
+        addKvRow(tbl, I18n.tr("pdf.dateSpan"), span, I18n.tr("pdf.playingStyle"), style, f, true);
         return tbl;
     }
 
@@ -413,9 +413,9 @@ public final class ReportPdfExporter {
         tbl.setHeaderRows(1);
         tbl.setSpacingAfter(8f);
 
-        addHeaderCells(tbl, new String[]{"Color", "Games", "W", "D", "L", "Score", "Avg Opp", "Perf"}, f);
-        addColorRow(tbl, "White", r.getWhiteStats(), f, false);
-        addColorRow(tbl, "Black", r.getBlackStats(), f, true);
+        addHeaderCells(tbl, new String[]{I18n.tr("pdf.color"), I18n.tr("pdf.games"), I18n.tr("pdf.winsShort"), I18n.tr("pdf.drawsShort"), I18n.tr("pdf.lossesShort"), I18n.tr("pdf.score"), I18n.tr("pdf.averageOpponentShort"), I18n.tr("pdf.performanceShort")}, f);
+        addColorRow(tbl, I18n.tr("common.white"), r.getWhiteStats(), f, false);
+        addColorRow(tbl, I18n.tr("common.black"), r.getBlackStats(), f, true);
         return tbl;
     }
 
@@ -446,7 +446,7 @@ public final class ReportPdfExporter {
         tbl.setHeaderRows(1);
         tbl.setSpacingAfter(8f);
 
-        addHeaderCells(tbl, new String[]{"Opponent Elo", "Games", "Wins", "Draws", "Losses", "Score"}, f);
+        addHeaderCells(tbl, new String[]{I18n.tr("pdf.opponentElo"), I18n.tr("pdf.games"), I18n.tr("pdf.wins"), I18n.tr("pdf.draws"), I18n.tr("pdf.losses"), I18n.tr("pdf.score")}, f);
         List<PlayerReport.RatingBucket> buckets = r.getRatingBuckets();
         for (int i = 0; i < buckets.size(); i++) {
             PlayerReport.RatingBucket b = buckets.get(i);
@@ -479,7 +479,7 @@ public final class ReportPdfExporter {
         tbl.setHeaderRows(1);
         tbl.setSpacingAfter(OPENINGS_SPACING_AFTER);
 
-        addHeaderCells(tbl, new String[]{"Opening & Canonical Moves", "ECO", "Games", "Score", "W/D/L", "Perf"}, f);
+        addHeaderCells(tbl, new String[]{I18n.tr("pdf.openingCanonicalMoves"), "ECO", I18n.tr("pdf.games"), I18n.tr("pdf.score"), I18n.tr("pdf.wdl"), I18n.tr("pdf.performanceShort")}, f);
         int limit = Math.min(MAX_EXPORT_OPENINGS, list.size());
         for (int i = 0; i < limit; i++) {
             PlayerReport.OpeningStat o = list.get(i);
@@ -517,7 +517,7 @@ public final class ReportPdfExporter {
         tbl.setHeaderRows(1);
         tbl.setSpacingAfter(8f);
 
-        addHeaderCells(tbl, new String[]{"Opponent", "Games", "Wins", "Draws", "Losses", "Score"}, f);
+        addHeaderCells(tbl, new String[]{I18n.tr("pdf.opponent"), I18n.tr("pdf.games"), I18n.tr("pdf.wins"), I18n.tr("pdf.draws"), I18n.tr("pdf.losses"), I18n.tr("pdf.score")}, f);
         for (int i = 0; i < list.size(); i++) {
             PlayerReport.OpponentStat o = list.get(i);
             Color bg = ((i % 2) == 1) ? COLOR_ALT_ROW : Color.WHITE;
@@ -704,14 +704,14 @@ public final class ReportPdfExporter {
     private static String buildIdentityLine(PlayerReport r) {
         String status;
         if (r.getActivityStatus() == PlayerReport.ActivityStatus.ACTIVE) {
-            status = "Active (last game " + r.getLastGameYear() + ")";
+            status = I18n.tr("pdf.activeLastGame") + r.getLastGameYear() + ")";
         } else if (r.getActivityStatus() == PlayerReport.ActivityStatus.INACTIVE) {
-            status = "Inactive (last game " + r.getLastGameYear() + ")";
+            status = I18n.tr("pdf.inactiveLastGame") + r.getLastGameYear() + ")";
         } else {
-            status = "Activity: Unknown";
+            status = I18n.tr("pdf.activityUnknown");
         }
-        return "Status: " + status
-                + "   |   Country: " + orDash(r.getCountry())
+        return I18n.tr("pdf.status") + status
+                + "   |   " + I18n.tr("pdf.country") + orDash(r.getCountry())
                 + "   |   FIDE ID: " + orDash(r.getFideId());
     }
 
@@ -771,10 +771,10 @@ public final class ReportPdfExporter {
             cb.restoreState();
 
             ColumnText.showTextAligned(cb, Element.ALIGN_LEFT,
-                    makePhrase("JFXChess Player Report · " + playerName, footerFont),
+                    makePhrase("JFXChess " + I18n.tr("pdf.playerReport") + " · " + playerName, footerFont),
                     left, yText, 0f);
             ColumnText.showTextAligned(cb, Element.ALIGN_RIGHT,
-                    makePhrase("Page " + writer.getPageNumber(), footerFont),
+                    makePhrase(I18n.tr("pdf.page") + writer.getPageNumber(), footerFont),
                     right, yText, 0f);
         }
     }

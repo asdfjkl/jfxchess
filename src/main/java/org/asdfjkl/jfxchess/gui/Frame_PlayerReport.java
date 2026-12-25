@@ -48,8 +48,8 @@ public class Frame_PlayerReport extends JFrame {
     private static final int DEFAULT_HEIGHT = 740;
     private static final int MIN_WIDTH = 660;
     private static final int MIN_HEIGHT = 480;
-    private static final String CLOSE_PROMPT_TITLE = "Unsaved Player Report";
-    private static final String CLOSE_PROMPT_MESSAGE = "Save report before closing?";
+    private static final String CLOSE_PROMPT_TITLE = I18n.tr("report.unsaved.title");
+    private static final String CLOSE_PROMPT_MESSAGE = I18n.tr("report.close.save.prompt");
 
     private final PlayerReport report;
     private final View_PlayerReport view;
@@ -136,7 +136,7 @@ public class Frame_PlayerReport extends JFrame {
 
     private void updateWindowTitle() {
         String suffix = (saveState == SaveState.UNSAVED) ? " *" : "";
-        setTitle("Player Report - " + report.getPlayerName() + suffix);
+        setTitle(I18n.tr("report.title") + " - " + report.getPlayerName() + suffix);
     }
 
     // Guard against discarding an unsaved report when closing the window directly.

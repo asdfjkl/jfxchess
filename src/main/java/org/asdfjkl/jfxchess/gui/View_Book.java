@@ -43,8 +43,8 @@ public class View_Book extends JPanel implements PropertyChangeListener {
     private static final String EVT_GAME_CHANGED = "gameChanged";
     private static final String EVT_BOOK_CHANGED = "bookChanged";
 
-    private static final String BTN_SELECT_BOOK = "Select Book";
-    private static final String NO_BOOK_TEXT = "No book loaded";
+    private static final String BTN_SELECT_BOOK = I18n.tr("book.select");
+    private static final String NO_BOOK_TEXT = I18n.tr("book.none.loaded");
 
     private static final int COL_MOVE = 0;
     private static final int COL_COUNT = 1;

@@ -41,17 +41,17 @@ import java.util.concurrent.atomic.AtomicReference;
 
 public class Controller_Pgn {
 
-    private static final String EXPORT_DIALOG_TITLE = "Export Games";
-    private static final String BOOK_DIALOG_TITLE = "Create Opening Book";
+    private static final String EXPORT_DIALOG_TITLE = I18n.tr("pgn.t10.export.games");
+    private static final String BOOK_DIALOG_TITLE = I18n.tr("pgn.t10.create.book");
     private static final String DEFAULT_BOOK_FILENAME = "book.bin";
     private static final String REPLACE_RESULT_SUCCESS = "SUCCESS";
     private static final String REPLACE_RESULT_CANCELLED = "CANCELLED";
     private static final int EXPORT_OPT_SELECTION = 0;
     private static final int EXPORT_OPT_COMPLETE_DB = 1;
     private static final String[] EXPORT_SCOPE_OPTIONS = {
-            "Export Selection",
-            "Complete Database",
-            "Cancel"
+            I18n.tr("pgn.t10.export.selection"),
+            I18n.tr("pgn.t10.complete.database"),
+            I18n.tr("common.cancel")
     };
     private static final String EXT_PGN = ".pgn";
     private static final String EXT_SI5 = ".si5";
@@ -65,8 +65,8 @@ public class Controller_Pgn {
     private static final String[] TWO_CBH_COMPANIONS = {
             ".2cbh", ".2cbg", ".2cba", ".2lid"
     };
-    private static final String OVERWRITE_PROMPT = "File already exists. Overwrite?";
-    private static final String OVERWRITE_TITLE = "Confirm Overwrite";
+    private static final String OVERWRITE_PROMPT = I18n.tr("pgn.t10.overwrite.prompt");
+    private static final String OVERWRITE_TITLE = I18n.tr("pgn.t10.overwrite.title");
 
     private final PgnReader reader;
     private final Model_JFXChess model;
@@ -104,8 +104,8 @@ public class Controller_Pgn {
         } catch (Exception e) {
             e.printStackTrace();
             JOptionPane.showMessageDialog(model.mainFrameRef,
-                    "Error creating new database: " + e.getMessage(),
-                    "Error",
+                    I18n.tr("pgn.t10.error.create.database"),
+                    I18n.tr("common.error"),
                     JOptionPane.ERROR_MESSAGE);
             return false;
         }
@@ -114,10 +114,10 @@ public class Controller_Pgn {
     // Prompt for a new database path, normalize extension, and confirm overwrites.
     private String chooseNewDbFilename() {
         JFileChooser chooser = FileChooserFactory.create(model.getLastSaveDirPath());
-        FileNameExtensionFilter pgnFilter = new FileNameExtensionFilter("PGN Files (*.pgn)", "pgn");
-        FileNameExtensionFilter scidFilter = new FileNameExtensionFilter("SCID5 Databases (*.si5)", "si5");
-        FileNameExtensionFilter cbhFilter = new FileNameExtensionFilter("ChessBase Classic Databases (*.cbh)", "cbh");
-        FileNameExtensionFilter twoCbhFilter = new FileNameExtensionFilter("ChessBase Modern Databases (*.2cbh)", "2cbh");
+        FileNameExtensionFilter pgnFilter = new FileNameExtensionFilter(I18n.tr("pgn.t10.filter.pgn"), "pgn");
+        FileNameExtensionFilter scidFilter = new FileNameExtensionFilter(I18n.tr("pgn.t10.filter.scid5"), "si5");
+        FileNameExtensionFilter cbhFilter = new FileNameExtensionFilter(I18n.tr("pgn.t10.filter.cbh.classic"), "cbh");
+        FileNameExtensionFilter twoCbhFilter = new FileNameExtensionFilter(I18n.tr("pgn.t10.filter.cbh.modern"), "2cbh");
         chooser.addChoosableFileFilter(pgnFilter);
         chooser.addChoosableFileFilter(scidFilter);
         chooser.addChoosableFileFilter(cbhFilter);
@@ -304,8 +304,8 @@ public class Controller_Pgn {
             } catch (IOException ex) {
                 ex.printStackTrace();
                 JOptionPane.showMessageDialog(null,
-                        "Error closing database: " + ex.getMessage(),
-                        "Error",
+                        I18n.tr("pgn.t10.error.close.database"),
+                        I18n.tr("common.error"),
                         JOptionPane.ERROR_MESSAGE);
             }
         };
@@ -324,17 +324,17 @@ public class Controller_Pgn {
     private void openAndScanForImport(ChessDatabase targetDatabase) {
         if (targetDatabase == null || targetDatabase.isReadOnly()) {
             JOptionPane.showMessageDialog(model.mainFrameRef,
-                    "Cannot import games into a read-only database.",
-                    "Read-Only Database",
+                    I18n.tr("pgn.t10.error.import.readonly"),
+                    I18n.tr("pgn.t10.readonly.title"),
                     JOptionPane.ERROR_MESSAGE);
             return;
         }
         JFileChooser chooser = FileChooserFactory.create(model.getLastOpenedDirPath());
         FileNameExtensionFilter allDbsFilter = new FileNameExtensionFilter(
-                "Chess Databases (*.pgn, *.si5, *.cbh, *.2cbh)", "pgn", "si5", "cbh", "2cbh");
-        FileNameExtensionFilter pgnFilter = new FileNameExtensionFilter("PGN Files (*.pgn)", "pgn");
-        FileNameExtensionFilter scidFilter = new FileNameExtensionFilter("SCID5 Databases (*.si5)", "si5");
-        FileNameExtensionFilter cbFilter = new FileNameExtensionFilter("ChessBase Databases (*.cbh, *.2cbh)", "cbh", "2cbh");
+                I18n.tr("pgn.t10.filter.all.databases"), "pgn", "si5", "cbh", "2cbh");
+        FileNameExtensionFilter pgnFilter = new FileNameExtensionFilter(I18n.tr("pgn.t10.filter.pgn"), "pgn");
+        FileNameExtensionFilter scidFilter = new FileNameExtensionFilter(I18n.tr("pgn.t10.filter.scid5"), "si5");
+        FileNameExtensionFilter cbFilter = new FileNameExtensionFilter(I18n.tr("pgn.t10.filter.cbh"), "cbh", "2cbh");
         chooser.addChoosableFileFilter(allDbsFilter);
         chooser.addChoosableFileFilter(pgnFilter);
         chooser.addChoosableFileFilter(scidFilter);
@@ -354,8 +354,8 @@ public class Controller_Pgn {
                     String lower = filename.toLowerCase();
                     if (!isSupportedDatabaseExtension(lower)) {
                         JOptionPane.showMessageDialog(model.mainFrameRef,
-                                "Unsupported database format. Please select a .pgn, .si5, .cbh, or .2cbh file.",
-                                "Error",
+                                I18n.tr("pgn.t10.error.unsupported.format"),
+                                I18n.tr("common.error"),
                                 JOptionPane.ERROR_MESSAGE);
                         return;
                     }
@@ -363,8 +363,8 @@ public class Controller_Pgn {
                     if (sourceDatabase.getPath() != null && sourceDatabase.getPath().equals(targetDatabase.getPath())) {
                         sourceDatabase.close();
                         JOptionPane.showMessageDialog(model.mainFrameRef,
-                                "Cannot import a database into itself.",
-                                "Error",
+                                I18n.tr("pgn.t10.error.import.same"),
+                                I18n.tr("common.error"),
                                 JOptionPane.ERROR_MESSAGE);
                         return;
                     }
@@ -374,7 +374,7 @@ public class Controller_Pgn {
                             entriesFromWorker -> onScanImportSourceCompletion(sourceDatabase, targetDatabase),
                             () -> closeDbQuietly(sourceDatabase)
                     );
-                    DialogProgress dlgProgress = new DialogProgress(model.mainFrameRef, worker, "Scanning Database");
+                    DialogProgress dlgProgress = new DialogProgress(model.mainFrameRef, worker, I18n.tr("pgn.t10.progress.scanning"));
                     model.setShortcutsEnabled(false);
                     try {
                         worker.execute();
@@ -384,8 +384,8 @@ public class Controller_Pgn {
                     }
                 } else {
                     JOptionPane.showMessageDialog(model.mainFrameRef,
-                            "Error reading file.",
-                            "Error",
+                            I18n.tr("pgn.t10.error.read.file"),
+                            I18n.tr("common.error"),
                             JOptionPane.ERROR_MESSAGE);
                 }
             }
@@ -393,8 +393,8 @@ public class Controller_Pgn {
             model.setShortcutsEnabled(true);
             e.printStackTrace();
             JOptionPane.showMessageDialog(model.mainFrameRef,
-                    "Error opening source database: " + e.getMessage(),
-                    "Error",
+                    I18n.tr("pgn.t10.error.open.source"),
+                    I18n.tr("common.error"),
                     JOptionPane.ERROR_MESSAGE);
         }
     }
@@ -412,7 +412,7 @@ public class Controller_Pgn {
                     targetDatabase,
                     selectedGames
             );
-            DialogProgress dlgProgress = new DialogProgress(model.mainFrameRef, importWorker, "Importing Games");
+            DialogProgress dlgProgress = new DialogProgress(model.mainFrameRef, importWorker, I18n.tr("pgn.t10.progress.importing"));
             model.setShortcutsEnabled(false);
             importWorker.execute();
             dlgProgress.setVisible(true);
@@ -437,7 +437,7 @@ public class Controller_Pgn {
         }
         if (gamesToExport.isEmpty()) {
             JOptionPane.showMessageDialog(model.mainFrameRef,
-                    "No games to export.",
+                    I18n.tr("pgn.t10.error.no.games.export"),
                     EXPORT_DIALOG_TITLE,
                     JOptionPane.INFORMATION_MESSAGE);
             return;
@@ -454,16 +454,16 @@ public class Controller_Pgn {
                 : null;
         if (sourcePath != null && sourcePath.equals(targetPath)) {
             JOptionPane.showMessageDialog(model.mainFrameRef,
-                    "Cannot export a database into itself.",
-                    "Error",
+                    I18n.tr("pgn.t10.error.export.same"),
+                    I18n.tr("common.error"),
                     JOptionPane.ERROR_MESSAGE);
             return;
         }
 
         if (Files.exists(Path.of(targetFilename))) {
             int overwrite = confirmDialog(
-                    "File already exists. Overwrite?",
-                    "Confirm Overwrite",
+                    I18n.tr("pgn.t10.overwrite.prompt"),
+                    I18n.tr("pgn.t10.overwrite.title"),
                     JOptionPane.YES_NO_OPTION
             );
             if (overwrite != JOptionPane.YES_OPTION) {
@@ -477,7 +477,7 @@ public class Controller_Pgn {
                 gamesToExport,
                 model.mainFrameRef
         );
-        DialogProgress dlgProgress = new DialogProgress(model.mainFrameRef, exportWorker, "Exporting Games");
+        DialogProgress dlgProgress = new DialogProgress(model.mainFrameRef, exportWorker, I18n.tr("pgn.t10.progress.exporting"));
         model.setShortcutsEnabled(false);
         try {
             exportWorker.execute();
@@ -490,7 +490,7 @@ public class Controller_Pgn {
     public void createOpeningBook(List<GameInfo> selectedGames) {
         ChessDatabase sourceDatabase = getCurrentDatabase();
         if (sourceDatabase == null || !sourceDatabase.isOpen()) {
-            infoDialog("There is no database open to create an opening book from.", BOOK_DIALOG_TITLE);
+            infoDialog(I18n.tr("pgn.t10.error.no.database.book"), BOOK_DIALOG_TITLE);
             return;
         }
 
@@ -507,8 +507,8 @@ public class Controller_Pgn {
         Path targetPath = Path.of(targetFilename);
         if (Files.exists(targetPath)) {
             int overwrite = confirmDialog(
-                    "File already exists. Overwrite?",
-                    "Confirm Overwrite",
+                    I18n.tr("pgn.t10.overwrite.prompt"),
+                    I18n.tr("pgn.t10.overwrite.title"),
                     JOptionPane.YES_NO_OPTION
             );
             if (overwrite != JOptionPane.YES_OPTION) {
@@ -529,7 +529,7 @@ public class Controller_Pgn {
                 model.mainFrameRef,
                 this::showBookSummary
         );
-        DialogProgress dlgProgress = new DialogProgress(model.mainFrameRef, bookWorker, "Creating Opening Book");
+        DialogProgress dlgProgress = new DialogProgress(model.mainFrameRef, bookWorker, I18n.tr("pgn.t10.progress.creating.book"));
         model.setShortcutsEnabled(false);
         try {
             bookWorker.execute();
@@ -542,13 +542,13 @@ public class Controller_Pgn {
     private List<GameInfo> resolveBookGames(ChessDatabase sourceDatabase, List<GameInfo> selectedGames) {
         List<GameInfo> allGames = sourceDatabase.getIndex();
         if (allGames == null || allGames.isEmpty()) {
-            infoDialog("The open database contains no games.", BOOK_DIALOG_TITLE);
+            infoDialog(I18n.tr("pgn.t10.error.empty.database"), BOOK_DIALOG_TITLE);
             return null;
         }
 
         if (selectedGames == null || selectedGames.isEmpty()) {
             int res = confirmDialog(
-                    "No games are selected. Use all games from the database (" + allGames.size() + ")?",
+                    I18n.tr("pgn.t10.no.games.selected.prefix") + allGames.size() + ")?",
                     BOOK_DIALOG_TITLE,
                     JOptionPane.OK_CANCEL_OPTION
             );
@@ -559,10 +559,10 @@ public class Controller_Pgn {
         }
 
         JRadioButton rbSelected = new JRadioButton(
-                "Use selected games (" + selectedGames.size() + ")", true
+                I18n.tr("pgn.t10.use.selected.prefix") + selectedGames.size() + ")", true
         );
         JRadioButton rbAll = new JRadioButton(
-                "Use all games from database (" + allGames.size() + ")"
+                I18n.tr("pgn.t10.use.all.prefix") + allGames.size() + ")"
         );
         ButtonGroup group = new ButtonGroup();
         group.add(rbSelected);
@@ -570,7 +570,7 @@ public class Controller_Pgn {
 
         JPanel panel = new JPanel();
         panel.setLayout(new BoxLayout(panel, BoxLayout.Y_AXIS));
-        panel.add(new JLabel("Choose games to include in the opening book:"));
+        panel.add(new JLabel(I18n.tr("pgn.t10.choose.games.book")));
         panel.add(Box.createVerticalStrut(6));
         panel.add(rbSelected);
         panel.add(rbAll);
@@ -588,7 +588,7 @@ public class Controller_Pgn {
     private String chooseBookFile() {
         JFileChooser chooser = FileChooserFactory.create(model.getLastSaveDirPath());
         FileNameExtensionFilter binFilter = new FileNameExtensionFilter(
-                "Extended Polyglot Book (*.bin)", "bin"
+                I18n.tr("pgn.t10.filter.polyglot"), "bin"
         );
         chooser.setFileFilter(binFilter);
         chooser.setAcceptAllFileFilterUsed(false);
@@ -630,10 +630,10 @@ public class Controller_Pgn {
 
     private void showBookSummary(BookBuildResult result) {
         SwingUtilities.invokeLater(() -> {
-            String message = "Opening book created.\n"
-                    + "Games processed: " + result.getGamesProcessed() + "\n"
-                    + "Positions: " + result.getPositionsWritten() + "\n"
-                    + "Move entries: " + result.getEntriesWritten();
+            String message = I18n.tr("pgn.t10.book.created")
+                    + I18n.tr("pgn.t10.book.games.processed") + result.getGamesProcessed() + "\n"
+                    + I18n.tr("pgn.t10.book.positions") + result.getPositionsWritten() + "\n"
+                    + I18n.tr("pgn.t10.book.entries") + result.getEntriesWritten();
             infoDialog(message, BOOK_DIALOG_TITLE);
         });
     }
@@ -671,7 +671,7 @@ public class Controller_Pgn {
     private List<GameInfo> resolveExportGames(ChessDatabase sourceDatabase, List<GameInfo> selectedGames) {
         if (selectedGames == null || selectedGames.isEmpty()) {
             int result = confirmDialog(
-                    "No games selected. Export complete database?",
+                    I18n.tr("pgn.t10.export.no.selection"),
                     EXPORT_DIALOG_TITLE,
                     JOptionPane.YES_NO_OPTION
             );
@@ -681,10 +681,12 @@ public class Controller_Pgn {
             return sourceDatabase.getIndex();
         }
 
-        String selectionLabel = selectedGames.size() == 1
-                ? "1 game selected."
-                : selectedGames.size() + " games selected.";
-        String message = selectionLabel + " Export selection or complete database?";
+        String message = selectedGames.size() == 1
+                ? I18n.tr("pgn.t20.export.scope.one")
+                : java.text.MessageFormat.format(
+                        I18n.tr("pgn.t20.export.scope.many"),
+                        selectedGames.size()
+                );
 
         int choice = optionDialog(message, EXPORT_DIALOG_TITLE, EXPORT_SCOPE_OPTIONS);
         if (choice == EXPORT_OPT_SELECTION) {
@@ -698,10 +700,10 @@ public class Controller_Pgn {
 
     private String chooseExportFilename() {
         JFileChooser chooser = FileChooserFactory.create(model.getLastSaveDirPath());
-        FileNameExtensionFilter pgnFilter = new FileNameExtensionFilter("PGN Files (*.pgn)", "pgn");
-        FileNameExtensionFilter scidFilter = new FileNameExtensionFilter("SCID5 Databases (*.si5)", "si5");
-        FileNameExtensionFilter cbhFilter = new FileNameExtensionFilter("ChessBase Classic Databases (*.cbh)", "cbh");
-        FileNameExtensionFilter twoCbhFilter = new FileNameExtensionFilter("ChessBase Modern Databases (*.2cbh)", "2cbh");
+        FileNameExtensionFilter pgnFilter = new FileNameExtensionFilter(I18n.tr("pgn.t10.filter.pgn"), "pgn");
+        FileNameExtensionFilter scidFilter = new FileNameExtensionFilter(I18n.tr("pgn.t10.filter.scid5"), "si5");
+        FileNameExtensionFilter cbhFilter = new FileNameExtensionFilter(I18n.tr("pgn.t10.filter.cbh.classic"), "cbh");
+        FileNameExtensionFilter twoCbhFilter = new FileNameExtensionFilter(I18n.tr("pgn.t10.filter.cbh.modern"), "2cbh");
         chooser.addChoosableFileFilter(pgnFilter);
         chooser.addChoosableFileFilter(scidFilter);
         chooser.addChoosableFileFilter(cbhFilter);
@@ -815,8 +817,8 @@ public class Controller_Pgn {
         if (selectedFile == null || !selectedFile.exists()
                 || !selectedFile.isFile() || !selectedFile.canRead()) {
             JOptionPane.showMessageDialog(model.mainFrameRef,
-                    "Error reading file.",
-                    "Error",
+                    I18n.tr("pgn.t10.error.read.file"),
+                    I18n.tr("common.error"),
                     JOptionPane.ERROR_MESSAGE);
             return;
         }
@@ -830,8 +832,8 @@ public class Controller_Pgn {
         String lower = filename.toLowerCase(Locale.ROOT);
         if (!isSupportedDatabaseExtension(lower)) {
             JOptionPane.showMessageDialog(model.mainFrameRef,
-                    "Unsupported database format. Please select a .pgn, .si5, .cbh, or .2cbh file.",
-                    "Error",
+                    I18n.tr("pgn.t10.error.unsupported.format"),
+                    I18n.tr("common.error"),
                     JOptionPane.ERROR_MESSAGE);
             return;
         }
@@ -843,7 +845,7 @@ public class Controller_Pgn {
                     entriesFromWorker -> onScanPgnCompletion(database),
                     () -> cleanupAbortedOpen(database)
             );
-            DialogProgress dlgProgress = new DialogProgress(model.mainFrameRef, worker, "Scanning Database");
+            DialogProgress dlgProgress = new DialogProgress(model.mainFrameRef, worker, I18n.tr("pgn.t10.progress.scanning"));
             model.setShortcutsEnabled(false);
             try {
                 worker.execute();
@@ -854,8 +856,8 @@ public class Controller_Pgn {
         } catch (Exception e) {
             e.printStackTrace();
             JOptionPane.showMessageDialog(model.mainFrameRef,
-                    "Error opening database: " + e.getMessage(),
-                    "Error",
+                    I18n.tr("pgn.t14.error.open.database"),
+                    I18n.tr("common.error"),
                     JOptionPane.ERROR_MESSAGE);
         }
     }
@@ -863,10 +865,10 @@ public class Controller_Pgn {
     private void openAndScanPgn() {
         JFileChooser chooser = FileChooserFactory.create(model.getLastOpenedDirPath());
         FileNameExtensionFilter allDbsFilter = new FileNameExtensionFilter(
-                "Chess Databases (*.pgn, *.si5, *.cbh, *.2cbh)", "pgn", "si5", "cbh", "2cbh");
-        FileNameExtensionFilter pgnFilter = new FileNameExtensionFilter("PGN Files (*.pgn)", "pgn");
-        FileNameExtensionFilter scidFilter = new FileNameExtensionFilter("SCID5 Databases (*.si5)", "si5");
-        FileNameExtensionFilter cbFilter = new FileNameExtensionFilter("ChessBase Databases (*.cbh, *.2cbh)", "cbh", "2cbh");
+                I18n.tr("pgn.t10.filter.all.databases"), "pgn", "si5", "cbh", "2cbh");
+        FileNameExtensionFilter pgnFilter = new FileNameExtensionFilter(I18n.tr("pgn.t10.filter.pgn"), "pgn");
+        FileNameExtensionFilter scidFilter = new FileNameExtensionFilter(I18n.tr("pgn.t10.filter.scid5"), "si5");
+        FileNameExtensionFilter cbFilter = new FileNameExtensionFilter(I18n.tr("pgn.t10.filter.cbh"), "cbh", "2cbh");
         chooser.addChoosableFileFilter(allDbsFilter);
         chooser.addChoosableFileFilter(pgnFilter);
         chooser.addChoosableFileFilter(scidFilter);
@@ -886,8 +888,8 @@ public class Controller_Pgn {
             model.setShortcutsEnabled(true);
             e.printStackTrace();
             JOptionPane.showMessageDialog(model.mainFrameRef,
-                    "Error opening database: " + e.getMessage(),
-                    "Error",
+                    I18n.tr("pgn.t14.error.open.database"),
+                    I18n.tr("common.error"),
                     JOptionPane.ERROR_MESSAGE);
         }
     }
@@ -955,15 +957,16 @@ public class Controller_Pgn {
 
             ChessSaveGameWorker worker = new ChessSaveGameWorker(database, gameSession.getGame(), (savedInfo, error) -> {
                 if (error != null) {
+                    error.printStackTrace();
                     JOptionPane.showMessageDialog(model.mainFrameRef,
-                            "Error saving into new database: " + error.getMessage(),
-                            "Error",
+                            I18n.tr("pgn.t10.error.save.new.database"),
+                            I18n.tr("common.error"),
                             JOptionPane.ERROR_MESSAGE);
                 } else if (savedInfo != null) {
                     setCurrentSessionSource(gameSession, database, savedInfo);
                 }
             });
-            DialogProgress dlgProgress = new DialogProgress(model.mainFrameRef, worker, "Saving Game");
+            DialogProgress dlgProgress = new DialogProgress(model.mainFrameRef, worker, I18n.tr("pgn.t10.progress.saving.game"));
             try {
                 model.setShortcutsEnabled(false);
                 worker.execute();
@@ -974,8 +977,8 @@ public class Controller_Pgn {
         } catch (Exception e) {
             e.printStackTrace();
             JOptionPane.showMessageDialog(model.mainFrameRef,
-                    "Error saving into new database: " + e.getMessage(),
-                    "Error",
+                    I18n.tr("pgn.t10.error.save.new.database"),
+                    I18n.tr("common.error"),
                     JOptionPane.ERROR_MESSAGE);
         }
     }
@@ -991,29 +994,30 @@ public class Controller_Pgn {
         ChessDatabase database = getCurrentDatabase();
         if (database == null) {
             JOptionPane.showMessageDialog(model.mainFrameRef,
-                    "No chess database is open",
-                    "Error",
+                    I18n.tr("pgn.t10.error.no.database"),
+                    I18n.tr("common.error"),
                     JOptionPane.ERROR_MESSAGE);
             return;
         }
         if (database.isReadOnly()) {
             JOptionPane.showMessageDialog(model.mainFrameRef,
-                    "Cannot save to a read-only database.",
-                    "Read-Only Database",
+                    I18n.tr("pgn.t10.error.save.readonly"),
+                    I18n.tr("pgn.t10.readonly.title"),
                     JOptionPane.ERROR_MESSAGE);
             return;
         }
         ChessSaveGameWorker worker = new ChessSaveGameWorker(database, g, (savedInfo, error) -> {
             if (error != null) {
+                error.printStackTrace();
                 JOptionPane.showMessageDialog(model.mainFrameRef,
-                        "Error saving game: " + error.getMessage(),
-                        "Error",
+                        I18n.tr("pgn.t10.error.save.game"),
+                        I18n.tr("common.error"),
                         JOptionPane.ERROR_MESSAGE);
             } else if (savedInfo != null) {
                 setCurrentSessionSource(gameSession, database, savedInfo);
             }
         });
-        DialogProgress dlgProgress = new DialogProgress(model.mainFrameRef, worker, "Saving Game");
+        DialogProgress dlgProgress = new DialogProgress(model.mainFrameRef, worker, I18n.tr("pgn.t10.progress.saving.game"));
         worker.execute();
         dlgProgress.setVisible(true);
     }
@@ -1027,15 +1031,15 @@ public class Controller_Pgn {
                                    GameInfo currentGameInfo) {
         if (database == null || database.isReadOnly()) {
             JOptionPane.showMessageDialog(model.mainFrameRef,
-                    "Cannot save to a read-only database.",
-                    "Read-Only Database",
+                    I18n.tr("pgn.t10.error.save.readonly"),
+                    I18n.tr("pgn.t10.readonly.title"),
                     JOptionPane.ERROR_MESSAGE);
             return;
         }
         ChessReplaceGameWorker worker = new ChessReplaceGameWorker(database, gameSession.getGame(), currentGameInfo,
                 resultString -> onReplaceCurrentPgnFinished(
                         gameSession, database, currentGameInfo, resultString));
-        DialogProgress dlgProgress = new DialogProgress(model.mainFrameRef, worker, "Replacing Game");
+        DialogProgress dlgProgress = new DialogProgress(model.mainFrameRef, worker, I18n.tr("pgn.t10.progress.replacing.game"));
         worker.execute();
         dlgProgress.setVisible(true);
     }
@@ -1064,13 +1068,13 @@ public class Controller_Pgn {
                                              GameInfo currentGameInfo,
                                              String resultString) {
         if (!REPLACE_RESULT_SUCCESS.equals(resultString)) {
-            String msg = "Error replacing Game";
+            String msg = I18n.tr("pgn.t10.error.replace.game");
             if (!REPLACE_RESULT_CANCELLED.equals(resultString) && resultString != null) {
                 msg += "\n" + resultString;
             }
             JOptionPane.showMessageDialog(null,
                     msg,
-                    "Error",
+                    I18n.tr("common.error"),
                     JOptionPane.ERROR_MESSAGE);
             return;
         }
@@ -1088,8 +1092,8 @@ public class Controller_Pgn {
         } catch (IOException exception) {
             exception.printStackTrace();
             JOptionPane.showMessageDialog(model.mainFrameRef,
-                    "Error reloading replaced game: " + exception.getMessage(),
-                    "Error",
+                    I18n.tr("pgn.t10.error.reload.replaced"),
+                    I18n.tr("common.error"),
                     JOptionPane.ERROR_MESSAGE);
         }
     }
@@ -1112,7 +1116,7 @@ public class Controller_Pgn {
             return;
         }
         ChessScanWorker worker = new ChessScanWorker(database, entriesFromWorker -> { });
-        DialogProgress dlgProgress = new DialogProgress(model.mainFrameRef, worker, "Scanning Database");
+        DialogProgress dlgProgress = new DialogProgress(model.mainFrameRef, worker, I18n.tr("pgn.t10.progress.scanning"));
         worker.execute();
         dlgProgress.setVisible(true);
     }
@@ -1193,10 +1197,10 @@ public class Controller_Pgn {
     public void deleteGame(GameInfo gameInfo) {
         ChessDatabase database = getCurrentDatabase();
         if (database == null) {
-            throw new IllegalStateException("No chess database is open");
+            throw new IllegalStateException(I18n.tr("pgn.t10.error.no.database"));
         }
         if (database.isReadOnly()) {
-            throw new UnsupportedOperationException("Cannot delete games from a read-only database");
+            throw new UnsupportedOperationException(I18n.tr("pgn.error.readonly.delete"));
         }
         try {
             database.deleteGame(gameInfo);
@@ -1211,10 +1215,10 @@ public class Controller_Pgn {
         }
         ChessDatabase database = getCurrentDatabase();
         if (database == null) {
-            throw new IllegalStateException("No chess database is open");
+            throw new IllegalStateException(I18n.tr("pgn.t10.error.no.database"));
         }
         if (database.isReadOnly()) {
-            throw new UnsupportedOperationException("Cannot delete games from a read-only database");
+            throw new UnsupportedOperationException(I18n.tr("pgn.error.readonly.delete"));
         }
         try {
             database.deleteGames(games);

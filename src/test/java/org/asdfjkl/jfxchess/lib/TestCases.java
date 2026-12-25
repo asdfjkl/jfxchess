@@ -39,6 +39,7 @@ import org.asdfjkl.jfxchess.gui.ExpandableRightSidebarHost;
 import org.asdfjkl.jfxchess.gui.ExtPolyglotTableModel;
 import org.asdfjkl.jfxchess.gui.FileChooserFactory;
 import org.asdfjkl.jfxchess.gui.GameSession;
+import org.asdfjkl.jfxchess.gui.I18n;
 import org.asdfjkl.jfxchess.gui.HighDPIHelper;
 import org.asdfjkl.jfxchess.gui.Model_JFXChess;
 import org.asdfjkl.jfxchess.gui.PgnDocument;
@@ -8901,9 +8902,10 @@ public class TestCases {
     private static void verifyExportPromptFlows(Controller_Pgn controllerPgn, ChessDatabase db) throws Exception {
         String yesBtn = UIManager.getString("OptionPane.yesButtonText");
         String noBtn = UIManager.getString("OptionPane.noButtonText");
-        String noSelMsg = "No games selected. Export complete database?";
-        String oneSelMsg = "1 game selected. Export selection or complete database?";
-        String twoSelMsg = "2 games selected. Export selection or complete database?";
+        String noSelMsg = I18n.tr("pgn.t10.export.no.selection");
+        String oneSelMsg = I18n.tr("pgn.t20.export.scope.one");
+        String twoSelMsg = java.text.MessageFormat.format(
+                I18n.tr("pgn.t20.export.scope.many"), 2);
 
         List<GameInfo> singleSel = List.of(db.getIndex().get(0));
         List<GameInfo> multiSel = List.of(db.getIndex().get(0), db.getIndex().get(2));
@@ -9388,7 +9390,7 @@ public class TestCases {
 
             // 1. No DB open: LiveView disabled with .si5 tooltip.
             SwingUtilities.invokeAndWait(() -> {
-                JCheckBox chk = findCheckBoxByText(dbView, "LiveView");
+                JCheckBox chk = findCheckBoxByText(dbView, I18n.tr("database.liveView"));
                 if (chk == null) {
                     throw new AssertionError("LiveView checkbox not found in View_Database");
                 }
@@ -9405,7 +9407,7 @@ public class TestCases {
                 ChessDatabase targetDb = unsupported;
                 SwingUtilities.invokeAndWait(() -> {
                     model.setActiveDatabase(targetDb);
-                    JCheckBox chk = findCheckBoxByText(dbView, "LiveView");
+                    JCheckBox chk = findCheckBoxByText(dbView, I18n.tr("database.liveView"));
                     if (chk.isEnabled() || chk.isSelected()) {
                         throw new AssertionError("LiveView must be disabled for " + targetDb.getFilename());
                     }
@@ -9421,7 +9423,7 @@ public class TestCases {
             SwingUtilities.invokeAndWait(() -> {
                 model.setActiveDatabase(activeScid);
                 model.setDbSidebarState(SidebarState.EXPANDED);
-                JCheckBox chk = findCheckBoxByText(dbView, "LiveView");
+                JCheckBox chk = findCheckBoxByText(dbView, I18n.tr("database.liveView"));
                 if (!chk.isEnabled()) {
                     throw new AssertionError("LiveView must be enabled for SCID5 database");
                 }
@@ -9467,7 +9469,7 @@ public class TestCases {
 
             // Unchecking LiveView restores all 4 rows and re-enables Search button.
             SwingUtilities.invokeAndWait(() -> {
-                JCheckBox chk = findCheckBoxByText(dbView, "LiveView");
+                JCheckBox chk = findCheckBoxByText(dbView, I18n.tr("database.liveView"));
                 chk.doClick();
                 JButton btnSearch = findButtonByText(dbView, "Search");
                 if (!btnSearch.isEnabled()) {
@@ -9483,7 +9485,7 @@ public class TestCases {
             pgnDb.scanGames();
             ChessDatabase finalPgn = pgnDb;
             SwingUtilities.invokeAndWait(() -> {
-                JCheckBox chk = findCheckBoxByText(dbView, "LiveView");
+                JCheckBox chk = findCheckBoxByText(dbView, I18n.tr("database.liveView"));
                 chk.doClick();
                 model.setActiveDatabase(finalPgn);
                 if (chk.isSelected() || chk.isEnabled()) {

@@ -442,7 +442,8 @@ public class Controller_UI {
     public ActionListener selectBookFile() {
         return e -> {
             JFileChooser chooser = FileChooserFactory.create();
-            FileNameExtensionFilter binFilter = new FileNameExtensionFilter("Extended Polyglot Book", "bin");
+            FileNameExtensionFilter binFilter = new FileNameExtensionFilter(
+                    I18n.tr("book.filter.extendedPolyglot"), "bin");
             chooser.setFileFilter(binFilter);
             chooser.setAcceptAllFileFilterUsed(true);
             try {
@@ -456,8 +457,8 @@ public class Controller_UI {
                         model.setBook(selectedFile);
                     } else {
                         JOptionPane.showMessageDialog(null,
-                                "Error reading file.",
-                                "Error",
+                                I18n.tr("book.error.read"),
+                                I18n.tr("common.error"),
                                 JOptionPane.ERROR_MESSAGE);
                     }
                 }
@@ -546,7 +547,7 @@ public class Controller_UI {
     public ActionListener editComment() {
         return e -> {
             model.setShortcutsEnabled(false);
-            DialogEditComment dlgComment = new DialogEditComment(model.mainFrameRef, "Edit Comment");
+            DialogEditComment dlgComment = new DialogEditComment(model.mainFrameRef, I18n.tr("dialog.editComment.title"));
             GameNode currentNode = model.getGame().getCurrentNode();
             dlgComment.setText(currentNode.getComment());
             dlgComment.setVisible(true);

@@ -77,8 +77,8 @@ public class ChessImportGamesWorker extends SwingWorker<Void, Integer> {
         } catch (Exception e) {
             e.printStackTrace();
             JOptionPane.showMessageDialog(null,
-                    "Error importing games: " + e.getMessage(),
-                    "Error",
+                    I18n.tr("pgn.t10.error.import.games"),
+                    I18n.tr("common.error"),
                     JOptionPane.ERROR_MESSAGE);
         }
     }

@@ -12,14 +12,14 @@ public class DialogFontSize extends JDialog {
     private boolean confirmed = false;
 
     private final JRadioButton rbMoveDefault =
-            new JRadioButton("Default System Font Size");
+            new JRadioButton(I18n.tr("font.defaultSystemSize"));
     private final JRadioButton rbMoveCustom =
-            new JRadioButton("Custom Font Size");
+            new JRadioButton(I18n.tr("font.customSize"));
 
     private final JRadioButton rbEngineDefault =
-            new JRadioButton("Default System Font Size");
+            new JRadioButton(I18n.tr("font.defaultSystemSize"));
     private final JRadioButton rbEngineCustom =
-            new JRadioButton("Custom Font Size");
+            new JRadioButton(I18n.tr("font.customSize"));
 
     private final JComboBox<Integer> cbMove =
             new JComboBox<>(FONT_SIZES);
@@ -34,7 +34,7 @@ public class DialogFontSize extends JDialog {
             int currentEngineFont,
             boolean useCustomEngineFont)      {
 
-        super(owner, "Font Size", ModalityType.APPLICATION_MODAL);
+        super(owner, I18n.tr("font.title"), ModalityType.APPLICATION_MODAL);
 
         ButtonGroup moveGroup = new ButtonGroup();
         moveGroup.add(rbMoveDefault);
@@ -79,11 +79,11 @@ public class DialogFontSize extends JDialog {
 
         JPanel movePanel = new JPanel(new GridBagLayout());
         movePanel.setBorder(
-                BorderFactory.createTitledBorder("Move Editor"));
+                BorderFactory.createTitledBorder(I18n.tr("font.moveEditor")));
 
         JPanel enginePanel = new JPanel(new GridBagLayout());
         enginePanel.setBorder(
-                BorderFactory.createTitledBorder("Engine Output"));
+                BorderFactory.createTitledBorder(I18n.tr("font.engineOutput")));
 
         GridBagConstraints gbc = new GridBagConstraints();
         gbc.insets = new Insets(4, 8, 4, 8);
@@ -145,8 +145,8 @@ public class DialogFontSize extends JDialog {
         // Buttons
         // -------------------------------------------------
 
-        JButton okButton = new JButton("OK");
-        JButton cancelButton = new JButton("Cancel");
+        JButton okButton = new JButton(I18n.tr("common.ok"));
+        JButton cancelButton = new JButton(I18n.tr("common.cancel"));
 
         okButton.addActionListener(e -> {
             confirmed = true;

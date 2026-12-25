@@ -97,10 +97,10 @@ public class DialogSelectPlayer extends JDialog {
     }
 
     private static final DepthOption[] DEPTH_OPTIONS = {
-            new DepthOption("20 plies (10 moves)", 20),
-            new DepthOption("30 plies (15 moves)", 30),
-            new DepthOption("40 plies (20 moves)", EmbeddedOpeningBook.DEFAULT_MAX_PLIES),
-            new DepthOption("Full game", EmbeddedOpeningBook.FULL_GAME_PLIES)
+            new DepthOption(I18n.tr("player.depth20"), 20),
+            new DepthOption(I18n.tr("player.depth30"), 30),
+            new DepthOption(I18n.tr("player.depth40"), EmbeddedOpeningBook.DEFAULT_MAX_PLIES),
+            new DepthOption(I18n.tr("player.depthFullGame"), EmbeddedOpeningBook.FULL_GAME_PLIES)
     };
     private static final int DEFAULT_DEPTH_INDEX = 2; // 40 plies
 
@@ -126,7 +126,7 @@ public class DialogSelectPlayer extends JDialog {
         this.lblCount = new JLabel();
         this.cmbDepth = new JComboBox<>(DEPTH_OPTIONS);
         this.cmbDepth.setSelectedIndex(DEFAULT_DEPTH_INDEX);
-        this.btnGenerate = new JButton("Generate Report");
+        this.btnGenerate = new JButton(I18n.tr("player.generateReport"));
         this.filterTimer = new Timer(FILTER_DEBOUNCE_MS, e -> applyFilter());
         this.filterTimer.setRepeats(false);
 
@@ -176,7 +176,7 @@ public class DialogSelectPlayer extends JDialog {
     private void buildUi() {
         int pad = HighDPIHelper.scaleUI(OUTER_PAD);
 
-        JButton btnClear = new JButton("Clear");
+        JButton btnClear = new JButton(I18n.tr("common.clear"));
         btnClear.addActionListener(e -> {
             txtFilter.setText("");
             txtFilter.requestFocusInWindow();
@@ -189,7 +189,7 @@ public class DialogSelectPlayer extends JDialog {
 
         JPanel filterPanel = new JPanel(new BorderLayout(8, 0));
         filterPanel.setBorder(BorderFactory.createEmptyBorder(pad, pad, pad / 2, pad));
-        filterPanel.add(new JLabel("Filter:"), BorderLayout.WEST);
+        filterPanel.add(new JLabel(I18n.tr("common.filter") + ":"), BorderLayout.WEST);
         filterPanel.add(txtFilter, BorderLayout.CENTER);
         filterPanel.add(filterRight, BorderLayout.EAST);
 
@@ -199,17 +199,17 @@ public class DialogSelectPlayer extends JDialog {
         tableWrap.add(scroll, BorderLayout.CENTER);
 
         JLabel tipLabel = new JLabel(
-                "Tip: Ctrl/Shift-click multiple rows to merge spelling variants.");
+                I18n.tr("player.selectionTip"));
         if (UIManager.getColor("Label.disabledForeground") != null) {
             tipLabel.setForeground(UIManager.getColor("Label.disabledForeground"));
         }
 
         JPanel depthPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
         depthPanel.setOpaque(false);
-        depthPanel.add(new JLabel("Book depth:"));
+        depthPanel.add(new JLabel(I18n.tr("player.bookDepth") + ":"));
         depthPanel.add(cmbDepth);
 
-        JButton btnCancel = new JButton("Cancel");
+        JButton btnCancel = new JButton(I18n.tr("common.cancel"));
         btnCancel.addActionListener(e -> cancelDialog());
 
         JPanel btnPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
@@ -359,7 +359,7 @@ public class DialogSelectPlayer extends JDialog {
     }
 
     private void updateHeaderIndicators() {
-        String[] base = {"Player Name", "Games", "Peak Elo", "Latest Elo", "Last Year"};
+        String[] base = {I18n.tr("player.columnName"), I18n.tr("player.columnGames"), I18n.tr("player.columnPeakElo"), I18n.tr("player.columnLatestElo"), I18n.tr("player.columnLastYear")};
         String arrow = (sortDir == SortDir.ASC) ? " \u25B2" : " \u25BC";
         for (int i = 0; i < base.length; i++) {
             String title = (i == sortCol) ? (base[i] + arrow) : base[i];
@@ -398,15 +398,15 @@ public class DialogSelectPlayer extends JDialog {
 
     private static String buildTitle(String dbName) {
         if (dbName == null || dbName.isBlank()) {
-            return "Select Player";
+            return I18n.tr("player.selectTitle");
         }
-        return "Select Player - " + dbName;
+        return I18n.tr("player.selectTitle") + " - " + dbName;
     }
 
     private static final class PlayerTableModel extends AbstractTableModel {
 
         private static final String[] COLUMNS = {
-                "Player Name", "Games \u25BC", "Peak Elo", "Latest Elo", "Last Year"
+                I18n.tr("player.columnName"), I18n.tr("player.columnGames") + " \u25BC", I18n.tr("player.columnPeakElo"), I18n.tr("player.columnLatestElo"), I18n.tr("player.columnLastYear")
         };
         private List<PlayerSummary> rows;
 

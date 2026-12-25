@@ -76,16 +76,16 @@ public class DialogImportGames extends JDialog {
 
         // Left buttons
         JPanel leftButtons = new JPanel(new FlowLayout(FlowLayout.LEFT));
-        JButton btnSelectAll = new JButton("Select All");
-        JButton btnClearSelection = new JButton("Clear Selection");
+        JButton btnSelectAll = new JButton(I18n.tr("common.select_all"));
+        JButton btnClearSelection = new JButton(I18n.tr("common.clear_selection"));
 
         leftButtons.add(btnSelectAll);
         leftButtons.add(btnClearSelection);
 
         // Right buttons
         JPanel rightButtons = new JPanel(new FlowLayout(FlowLayout.RIGHT));
-        JButton btnImport = new JButton("Import");
-        JButton btnCancel = new JButton("Cancel");
+        JButton btnImport = new JButton(I18n.tr("common.import"));
+        JButton btnCancel = new JButton(I18n.tr("common.cancel"));
 
         rightButtons.add(btnImport);
         rightButtons.add(btnCancel);
@@ -134,13 +134,13 @@ public class DialogImportGames extends JDialog {
         String sourceName = extractFileName(sourceDatabase);
         String targetName = extractFileName(targetDatabase);
 
-        String message = "Importing " + selectedCount + "/" + totalCount +
-                " games from " + sourceName + " to " + targetName;
+        String message = String.format(I18n.tr("import.message"),
+                selectedCount, totalCount, sourceName, targetName);
 
         int result = JOptionPane.showConfirmDialog(
                 this,
                 message,
-                "Confirm Import",
+                I18n.tr("common.confirm_import"),
                 JOptionPane.OK_CANCEL_OPTION
         );
 
@@ -173,16 +173,16 @@ public class DialogImportGames extends JDialog {
     private static String getDialogTitle(ChessDatabase database) {
         String name = extractFileName(database);
         if (!name.isEmpty()) {
-            return "Import Games - " + name;
+            return String.format(I18n.tr("dialog.import_games.title_with_name"), name);
         }
-        return "Import Games";
+        return I18n.tr("dialog.import_games.title");
     }
 
     // ===== TABLE MODEL =====
     private static class GameTableModel extends AbstractTableModel {
 
         private final String[] columns = {
-                "No", "White", "Elo", "Black", "Elo", "Result", "Event", "Date"
+                I18n.tr("table.number"), I18n.tr("table.white"), "Elo", I18n.tr("table.black"), "Elo", I18n.tr("table.result"), I18n.tr("table.event"), I18n.tr("table.date")
         };
 
         private final List<GameInfo> games;

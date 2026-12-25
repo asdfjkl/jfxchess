@@ -28,7 +28,7 @@ public class DialogAbout extends JDialog {
 
     public DialogAbout(JFrame parent, String version) {
 
-        super(parent, "About", true);
+        super(parent, I18n.tr("about.title"), true);
 
         JPanel main = new JPanel(new BorderLayout(10, 10));
         main.setBorder(BorderFactory.createEmptyBorder(15, 15, 15, 15));
@@ -53,17 +53,17 @@ public class DialogAbout extends JDialog {
         // Text content
         textPane.setText(
                 "JFXChess " + version + "\n\n" +
-                "Copyright © 2014-2026\n" +
+                I18n.tr("about.copyright") + "\n" +
                 "Dominik Klein\n" +
-                "and contributors\n" +
-                "licensed under GNU GPL 2" + "\n\n" +
-                "Stockfish Chess Engine\n" +
-                "by the Stockfish-Team\n\n" +
-                "Piece Images\n" +
-                "from Raptor Chess Interface\n\n" +
-                "        all licensed under GNU GPL 2        \n\n" +
-                "Thanks to all who provided\n"+
-                "feedback and/or bug-reports!"
+                I18n.tr("about.contributors") + "\n" +
+                I18n.tr("about.license") + "\n\n" +
+                I18n.tr("about.stockfish") + "\n" +
+                I18n.tr("about.stockfishTeam") + "\n\n" +
+                I18n.tr("about.pieceImages") + "\n" +
+                I18n.tr("about.raptor") + "\n\n" +
+                I18n.tr("about.allLicensed") + "\n\n" +
+                I18n.tr("about.thanks") + "\n"+
+                I18n.tr("about.feedback")
         );
 
         // Wrap in scroll pane (no borders)
@@ -73,7 +73,7 @@ public class DialogAbout extends JDialog {
         scroll.getViewport().setOpaque(false);
 
         // OK button
-        JButton okButton = new JButton("OK");
+        JButton okButton = new JButton(I18n.tr("common.ok"));
         okButton.addActionListener(e -> dispose());
 
         JPanel buttonPanel = new JPanel();

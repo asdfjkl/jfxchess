@@ -141,11 +141,11 @@ public class View_PlayerReport extends JPanel {
     }
 
     private JPanel buildBottomBar() {
-        JButton btnDocx = new JButton("Export DOCX...");
-        JButton btnPdf = new JButton("Export PDF...");
-        JButton btnWhiteBook = new JButton("Save White Book...");
-        JButton btnBlackBook = new JButton("Save Black Book...");
-        JButton btnSaveJson = new JButton("Save Report...");
+        JButton btnDocx = new JButton(I18n.tr("report.exportDocx"));
+        JButton btnPdf = new JButton(I18n.tr("report.exportPdf"));
+        JButton btnWhiteBook = new JButton(I18n.tr("report.saveWhiteBook"));
+        JButton btnBlackBook = new JButton(I18n.tr("report.saveBlackBook"));
+        JButton btnSaveJson = new JButton(I18n.tr("report.save"));
 
         btnDocx.addActionListener(e -> actions.onExportDocx());
         btnPdf.addActionListener(e -> actions.onExportPdf());
@@ -247,9 +247,8 @@ public class View_PlayerReport extends JPanel {
         String span = report.getFirstGameDate().isEmpty()
                 ? "--"
                 : (report.getFirstGameDate() + " – " + report.getLastGameDate());
-        String metaText = "FIDE ID: " + orDash(report.getFideId())
-                + "   ·   Country: " + orDash(report.getCountry())
-                + "   ·   Span: " + span;
+        String metaText = String.format(I18n.tr("report.ui.metadata"),
+                orDash(report.getFideId()), orDash(report.getCountry()), span);
         JLabel metaLabel = new JLabel(metaText);
         metaLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
         card.add(metaLabel);
@@ -257,19 +256,20 @@ public class View_PlayerReport extends JPanel {
         if (report.getAliases().size() > 1) {
             card.add(Box.createVerticalStrut(HighDPIHelper.scaleUI(3)));
             JLabel aliasLabel = createMutedLabel(
-                    "Merged aliases: " + String.join(" · ", report.getAliases()));
+                    I18n.tr("report.ui.mergedAliases") + String.join(" · ", report.getAliases()));
             aliasLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
             card.add(aliasLabel);
         }
 
         card.add(Box.createVerticalStrut(HighDPIHelper.scaleUI(4)));
         NumberFormat nf = NumberFormat.getIntegerInstance();
-        String bookInfo = "Embedded books (" + formatMaxPlies(report.getBookMaxPlies()) + "): White "
-                + nf.format(report.getWhiteBook().uniquePositionCount()) + " pos / Black "
-                + nf.format(report.getBlackBook().uniquePositionCount()) + " pos";
+        String bookInfo = String.format(I18n.tr("report.ui.embeddedBooks"),
+                formatMaxPlies(report.getBookMaxPlies()),
+                nf.format(report.getWhiteBook().uniquePositionCount()),
+                nf.format(report.getBlackBook().uniquePositionCount()));
         JLabel provLabel = createMutedLabel(
-                "Source: " + orDash(report.getSourceDbName())
-                        + "   ·   Generated: " + orDash(report.getGeneratedAt())
+                I18n.tr("report.ui.source") + ": " + orDash(report.getSourceDbName())
+                        + "   ·   " + I18n.tr("report.ui.generated") + ": " + orDash(report.getGeneratedAt())
                         + "   ·   " + bookInfo);
         provLabel.setAlignmentX(Component.LEFT_ALIGNMENT);
         card.add(provLabel);
@@ -283,31 +283,31 @@ public class View_PlayerReport extends JPanel {
 
         NumberFormat nf = NumberFormat.getIntegerInstance();
         String gamesSub = (report.getUnfinishedGames() > 0)
-                ? (report.getUnfinishedGames() + " unfinished (*)")
+                ? String.format(I18n.tr("report.ui.unfinished"), report.getUnfinishedGames())
                 : (nf.format(report.getWhiteStats().getGames()) + "W / "
                 + nf.format(report.getBlackStats().getGames()) + "B");
         String scoreMain = (report.getDecidedGames() > 0)
                 ? String.format(Locale.ROOT, "%.1f%%", report.getScorePct())
                 : "--";
-        String scoreSub = report.getWins() + "W · " + report.getDraws() + "D · " + report.getLosses() + "L";
+        String scoreSub = String.format(I18n.tr("report.ui.wdlSummary"),
+                report.getWins(), report.getDraws(), report.getLosses());
         String latestMain = formatEloYear(report.getLatestElo(), report.getLatestEloYear());
-        String latestSub = (report.getAvgOppElo() > 0)
-                ? ("Avg Opp: " + report.getAvgOppElo())
-                : "Avg Opp: --";
+        String latestSub = String.format(I18n.tr("report.ui.avgOpponent"),
+                report.getAvgOppElo() > 0 ? Integer.toString(report.getAvgOppElo()) : "--");
         String peakMain = formatEloYear(report.getPeakElo(), report.getPeakEloYear());
-        String peakSub = (report.getFirstElo() > 0)
-                ? ("First: " + formatEloYear(report.getFirstElo(), report.getFirstEloYear()))
-                : "First: --";
+        String peakSub = String.format(I18n.tr("report.ui.first"),
+                report.getFirstElo() > 0
+                        ? formatEloYear(report.getFirstElo(), report.getFirstEloYear()) : "--");
         String perfMain = PlayerReport.formatPerf(report.getPerfRating(), report.getPerfBound());
         String perfSub = (report.getRatedOppGames() > 0)
-                ? (nf.format(report.getRatedOppGames()) + " rated games")
-                : "No rated games";
+                ? String.format(I18n.tr("report.ui.ratedGames"), nf.format(report.getRatedOppGames()))
+                : I18n.tr("report.ui.noRatedGames");
 
-        grid.add(createKpiCard("Games", nf.format(report.getTotalGames()), gamesSub));
-        grid.add(createKpiCard("Score", scoreMain, scoreSub));
-        grid.add(createKpiCard("Latest Elo", latestMain, latestSub));
-        grid.add(createKpiCard("Peak Elo", peakMain, peakSub));
-        grid.add(createKpiCard("Performance", perfMain, perfSub));
+        grid.add(createKpiCard(I18n.tr("report.ui.games"), nf.format(report.getTotalGames()), gamesSub));
+        grid.add(createKpiCard(I18n.tr("report.ui.score"), scoreMain, scoreSub));
+        grid.add(createKpiCard(I18n.tr("report.ui.latestElo"), latestMain, latestSub));
+        grid.add(createKpiCard(I18n.tr("report.ui.peakElo"), peakMain, peakSub));
+        grid.add(createKpiCard(I18n.tr("report.ui.performance"), perfMain, perfSub));
         return grid;
     }
 
@@ -341,11 +341,10 @@ public class View_PlayerReport extends JPanel {
 
         PlayerReport.StyleStats style = report.getStyleStats();
         String avgMovesText = (style.getGamesWithMoves() > 0)
-                ? String.format(Locale.ROOT, "%.1f moves", style.getAvgMoves())
+                ? String.format(Locale.ROOT, I18n.tr("report.ui.moves"), style.getAvgMoves())
                 : "--";
         String styleSummary = String.format(Locale.ROOT,
-                "Playing Style:   Avg Length: %s   ·   Draw Rate: %.1f%%   ·   Decisive Rate: White %.1f%% / Black %.1f%%",
-                avgMovesText, style.getDrawPct(),
+                I18n.tr("report.ui.playingStyle"), avgMovesText, style.getDrawPct(),
                 style.getWhiteDecisivePct(), style.getBlackDecisivePct());
         JLabel styleLbl = new JLabel(styleSummary);
         styleLbl.setAlignmentX(Component.LEFT_ALIGNMENT);
@@ -380,15 +379,14 @@ public class View_PlayerReport extends JPanel {
         formHeader.setOpaque(false);
         formHeader.setAlignmentX(Component.LEFT_ALIGNMENT);
         JLabel formTitle = createSectionTitle(String.format(Locale.ROOT,
-                "Recent Form (Last %d games: %.1f%% · %dW %dD %dL)",
-                slice.size(), recentPct, w, d, l));
+                I18n.tr("report.ui.recentForm"), slice.size(), recentPct, w, d, l));
         formHeader.add(formTitle, BorderLayout.WEST);
 
         if (allRecent.size() > FORM_SHORT_COUNT) {
             JPanel toggleWrap = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0));
             toggleWrap.setOpaque(false);
-            JToggleButton t10 = new JToggleButton("Last 10", recentLimit == FORM_SHORT_COUNT);
-            JToggleButton t20 = new JToggleButton("Last 20", recentLimit != FORM_SHORT_COUNT);
+            JToggleButton t10 = new JToggleButton(I18n.tr("report.ui.last10"), recentLimit == FORM_SHORT_COUNT);
+            JToggleButton t20 = new JToggleButton(I18n.tr("report.ui.last20"), recentLimit != FORM_SHORT_COUNT);
             ButtonGroup bg = new ButtonGroup();
             bg.add(t10);
             bg.add(t20);
@@ -415,13 +413,13 @@ public class View_PlayerReport extends JPanel {
             String letter;
             Color col;
             if (g.getOutcome() == PlayerReport.GameOutcome.WIN) {
-                letter = "W";
+                letter = I18n.tr("report.ui.winAbbr");
                 col = BADGE_WIN;
             } else if (g.getOutcome() == PlayerReport.GameOutcome.DRAW) {
-                letter = "D";
+                letter = I18n.tr("report.ui.drawAbbr");
                 col = BADGE_DRAW;
             } else {
-                letter = "L";
+                letter = I18n.tr("report.ui.lossAbbr");
                 col = BADGE_LOSS;
             }
             JLabel badge = createPill(letter, col, Color.WHITE);
@@ -435,7 +433,7 @@ public class View_PlayerReport extends JPanel {
     private JPanel buildEloChartCard() {
         JPanel card = createCardPanel();
         card.setLayout(new BorderLayout(0, HighDPIHelper.scaleUI(6)));
-        card.add(createSectionTitle("Elo Progression"), BorderLayout.NORTH);
+        card.add(createSectionTitle(I18n.tr("report.ui.eloProgression")), BorderLayout.NORTH);
 
         EloChartPanel chartPanel = new EloChartPanel(report);
         chartPanel.setPreferredSize(new Dimension(HighDPIHelper.scaleUI(640), HighDPIHelper.scaleUI(CHART_HEIGHT)));
@@ -446,8 +444,8 @@ public class View_PlayerReport extends JPanel {
     private JPanel buildColorPerformanceSection() {
         JPanel grid = new JPanel(new GridLayout(1, 2, HighDPIHelper.scaleUI(12), 0));
         grid.setOpaque(false);
-        grid.add(buildSingleColorCard("White", report.getWhiteStats()));
-        grid.add(buildSingleColorCard("Black", report.getBlackStats()));
+        grid.add(buildSingleColorCard(I18n.tr("common.white"), report.getWhiteStats()));
+        grid.add(buildSingleColorCard(I18n.tr("common.black"), report.getBlackStats()));
         return grid;
     }
 
@@ -456,15 +454,14 @@ public class View_PlayerReport extends JPanel {
         card.setLayout(new BoxLayout(card, BoxLayout.Y_AXIS));
 
         String scoreStr = (cs.getDecidedGames() > 0)
-                ? String.format(Locale.ROOT, "%.1f%% Score", cs.getScorePct())
+                ? String.format(Locale.ROOT, I18n.tr("report.ui.scoreSuffix"), cs.getScorePct())
                 : "--";
         JLabel hdr = createSectionTitle(title + "  —  " + scoreStr);
         hdr.setAlignmentX(Component.LEFT_ALIGNMENT);
         card.add(hdr);
         card.add(Box.createVerticalStrut(HighDPIHelper.scaleUI(4)));
 
-        String detail = String.format(Locale.ROOT,
-                "%d games · %d wins · %d draws · %d losses   |   Avg Opp: %s · Perf: %s",
+        String detail = String.format(Locale.ROOT, I18n.tr("report.ui.colorDetail"),
                 cs.getGames(), cs.getWins(), cs.getDraws(), cs.getLosses(),
                 cs.getAvgOppElo() > 0 ? Integer.toString(cs.getAvgOppElo()) : "--",
                 PlayerReport.formatPerf(cs.getPerfRating(), cs.getPerfBound()));
@@ -482,12 +479,16 @@ public class View_PlayerReport extends JPanel {
     private JPanel buildRatingCategoriesCard() {
         JPanel card = createCardPanel();
         card.setLayout(new BorderLayout(0, HighDPIHelper.scaleUI(8)));
-        card.add(createSectionTitle("Performance Against Rating Categories"), BorderLayout.NORTH);
+        card.add(createSectionTitle(I18n.tr("report.ui.performanceAgainstCategories")), BorderLayout.NORTH);
 
         JPanel grid = new JPanel(new GridBagLayout());
         grid.setOpaque(false);
 
-        addGridHeader(grid, new String[]{"Opponent Elo", "Games", "W", "D", "L", "Score", "W / D / L"},
+        addGridHeader(grid, new String[]{
+                    I18n.tr("report.ui.opponentElo"), I18n.tr("report.ui.games"),
+                    I18n.tr("report.ui.winAbbr"), I18n.tr("report.ui.drawAbbr"),
+                    I18n.tr("report.ui.lossAbbr"), I18n.tr("report.ui.score"),
+                    I18n.tr("report.ui.wdlHeader")},
                 new double[]{0.24, 0.10, 0.08, 0.08, 0.08, 0.12, 0.30});
 
         List<PlayerReport.RatingBucket> buckets = report.getRatingBuckets();
@@ -523,14 +524,13 @@ public class View_PlayerReport extends JPanel {
         JPanel headerRow = new JPanel(new BorderLayout(8, 0));
         headerRow.setOpaque(false);
         headerRow.setAlignmentX(Component.LEFT_ALIGNMENT);
-        headerRow.add(createSectionTitle(isWhite
-                ? "Opening Repertoire as White"
-                : "Opening Repertoire as Black"), BorderLayout.WEST);
+        headerRow.add(createSectionTitle(String.format(I18n.tr("report.ui.openingRepertoire"),
+                I18n.tr(isWhite ? "common.white" : "common.black"))), BorderLayout.WEST);
 
         JPanel modeButtons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0));
         modeButtons.setOpaque(false);
-        JToggleButton btnFam = new JToggleButton("By Family", grouping == PlayerReport.OpeningGrouping.FAMILY);
-        JToggleButton btnVar = new JToggleButton("By Variation", grouping == PlayerReport.OpeningGrouping.VARIATION);
+        JToggleButton btnFam = new JToggleButton(I18n.tr("report.ui.byFamily"), grouping == PlayerReport.OpeningGrouping.FAMILY);
+        JToggleButton btnVar = new JToggleButton(I18n.tr("report.ui.byVariation"), grouping == PlayerReport.OpeningGrouping.VARIATION);
         ButtonGroup grp = new ButtonGroup();
         grp.add(btnFam);
         grp.add(btnVar);
@@ -544,14 +544,14 @@ public class View_PlayerReport extends JPanel {
         card.add(Box.createVerticalStrut(HighDPIHelper.scaleUI(4)));
 
         if (isWhite) {
-            addFirstMoveSummary(card, "First moves: ", report.getWhiteFirstMoves(), colorTotal);
+            addFirstMoveSummary(card, I18n.tr("report.ui.firstMoves"), report.getWhiteFirstMoves(), colorTotal);
         } else {
-            addFirstMoveSummary(card, "Replies vs 1. e4: ", report.getBlackVsE4(), sumShares(report.getBlackVsE4()));
-            addFirstMoveSummary(card, "Replies vs 1. d4: ", report.getBlackVsD4(), sumShares(report.getBlackVsD4()));
+            addFirstMoveSummary(card, I18n.tr("report.ui.repliesE4"), report.getBlackVsE4(), sumShares(report.getBlackVsE4()));
+            addFirstMoveSummary(card, I18n.tr("report.ui.repliesD4"), report.getBlackVsD4(), sumShares(report.getBlackVsD4()));
         }
 
         if (list.isEmpty()) {
-            JLabel empty = createMutedLabel("No opening data recorded.");
+            JLabel empty = createMutedLabel(I18n.tr("report.ui.noOpeningData"));
             empty.setAlignmentX(Component.LEFT_ALIGNMENT);
             card.add(empty);
             return card;
@@ -564,7 +564,9 @@ public class View_PlayerReport extends JPanel {
         grid.setAlignmentX(Component.LEFT_ALIGNMENT);
 
         addGridHeader(grid,
-                new String[]{"Opening & Moves", "ECO", "Games", "Score", "W / D / L", "Perf"},
+                new String[]{I18n.tr("report.ui.openingMoves"), "ECO",
+                        I18n.tr("report.ui.games"), I18n.tr("report.ui.score"),
+                        I18n.tr("report.ui.wdlHeader"), I18n.tr("report.ui.performanceShort")},
                 new double[]{0.44, 0.07, 0.11, 0.09, 0.21, 0.08});
 
         int limit = showAll ? list.size() : Math.min(DEFAULT_OPENING_LIMIT, list.size());
@@ -575,7 +577,9 @@ public class View_PlayerReport extends JPanel {
             JPanel nameBlock = new JPanel();
             nameBlock.setOpaque(false);
             nameBlock.setLayout(new BoxLayout(nameBlock, BoxLayout.Y_AXIS));
-            JLabel titleLbl = new JLabel(o.getName());
+            String openingName = "Unclassified / Other".equals(o.getName())
+                    ? I18n.tr("report.ui.openingUnclassified") : o.getName();
+            JLabel titleLbl = new JLabel(openingName);
             titleLbl.setFont(titleLbl.getFont().deriveFont(Font.BOLD));
             nameBlock.add(titleLbl);
             if (!o.getMoves().isEmpty()) {
@@ -605,8 +609,8 @@ public class View_PlayerReport extends JPanel {
         if (list.size() > DEFAULT_OPENING_LIMIT) {
             card.add(Box.createVerticalStrut(HighDPIHelper.scaleUI(6)));
             JButton btnToggle = new JButton(showAll
-                    ? "Show Top " + DEFAULT_OPENING_LIMIT
-                    : "Show All (" + list.size() + ")");
+                    ? String.format(I18n.tr("report.ui.showTop"), DEFAULT_OPENING_LIMIT)
+                    : String.format(I18n.tr("report.ui.showAll"), list.size()));
             btnToggle.setAlignmentX(Component.LEFT_ALIGNMENT);
             btnToggle.addActionListener(e -> {
                 if (isWhite) {
@@ -624,11 +628,15 @@ public class View_PlayerReport extends JPanel {
     private JPanel buildTopOpponentsCard() {
         JPanel card = createCardPanel();
         card.setLayout(new BorderLayout(0, HighDPIHelper.scaleUI(8)));
-        card.add(createSectionTitle("Most Frequent Opponents"), BorderLayout.NORTH);
+        card.add(createSectionTitle(I18n.tr("report.ui.mostFrequentOpponents")), BorderLayout.NORTH);
 
         JPanel grid = new JPanel(new GridBagLayout());
         grid.setOpaque(false);
-        addGridHeader(grid, new String[]{"Opponent", "Games", "W", "D", "L", "Score", "W / D / L"},
+        addGridHeader(grid, new String[]{
+                    I18n.tr("report.ui.opponent"), I18n.tr("report.ui.games"),
+                    I18n.tr("report.ui.winAbbr"), I18n.tr("report.ui.drawAbbr"),
+                    I18n.tr("report.ui.lossAbbr"), I18n.tr("report.ui.score"),
+                    I18n.tr("report.ui.wdlHeader")},
                 new double[]{0.30, 0.09, 0.07, 0.07, 0.07, 0.11, 0.29});
 
         List<PlayerReport.OpponentStat> list = report.getTopOpponents();
@@ -758,12 +766,14 @@ public class View_PlayerReport extends JPanel {
 
     private JLabel createActivityBadge() {
         if (report.getActivityStatus() == PlayerReport.ActivityStatus.ACTIVE) {
-            return createPill("Active (last " + report.getLastGameYear() + ")", BADGE_WIN, Color.WHITE);
+            return createPill(String.format(I18n.tr("report.ui.activeLast"),
+                    report.getLastGameYear()), BADGE_WIN, Color.WHITE);
         }
         if (report.getActivityStatus() == PlayerReport.ActivityStatus.INACTIVE) {
-            return createPill("Inactive (last " + report.getLastGameYear() + ")", BADGE_DRAW, Color.WHITE);
+            return createPill(String.format(I18n.tr("report.ui.inactiveLast"),
+                    report.getLastGameYear()), BADGE_DRAW, Color.WHITE);
         }
-        return createPill("Activity: Unknown", BADGE_DRAW, Color.WHITE);
+        return createPill(I18n.tr("report.ui.activityUnknown"), BADGE_DRAW, Color.WHITE);
     }
 
     private JLabel createPill(String text, Color bg, Color fg) {
@@ -789,12 +799,17 @@ public class View_PlayerReport extends JPanel {
 
     private static String buildRecentTooltip(PlayerReport.RecentGame g) {
         String eloPart = (g.getOppElo() > 0) ? (" (" + g.getOppElo() + ")") : "";
-        String colorLabel = (g.getColor() == PlayerSide.WHITE) ? "White" : "Black";
-        return "<html><b>" + escapeHtml(g.getOutcome().name()) + "</b> as " + colorLabel
-                + " vs. <b>" + escapeHtml(orDash(g.getOpponent())) + "</b>" + eloPart
-                + "<br>Date: " + escapeHtml(orDash(g.getDate()))
+        String colorLabel = I18n.tr(g.getColor() == PlayerSide.WHITE ? "common.white" : "common.black");
+        String outcomeKey = g.getOutcome() == PlayerReport.GameOutcome.WIN
+                ? "report.ui.outcome.win"
+                : (g.getOutcome() == PlayerReport.GameOutcome.DRAW
+                        ? "report.ui.outcome.draw" : "report.ui.outcome.loss");
+        String outcomeLabel = I18n.tr(outcomeKey);
+        return "<html><b>" + escapeHtml(outcomeLabel) + "</b> " + I18n.tr("report.ui.as") + " " + colorLabel
+                + " " + I18n.tr("report.ui.vs") + " <b>" + escapeHtml(orDash(g.getOpponent())) + "</b>" + eloPart
+                + "<br>" + I18n.tr("report.ui.date") + ": " + escapeHtml(orDash(g.getDate()))
                 + " · ECO: " + escapeHtml(orDash(g.getEco()))
-                + (g.getEvent().isEmpty() ? "" : ("<br>Event: " + escapeHtml(g.getEvent())))
+                + (g.getEvent().isEmpty() ? "" : ("<br>" + I18n.tr("report.ui.event") + ": " + escapeHtml(g.getEvent())))
                 + "</html>";
     }
 
@@ -830,9 +845,9 @@ public class View_PlayerReport extends JPanel {
 
     private static String formatMaxPlies(int maxPlies) {
         if (maxPlies == Integer.MAX_VALUE) {
-            return "full game";
+            return I18n.tr("report.ui.fullGame");
         }
-        return maxPlies + " plies";
+        return String.format(I18n.tr("report.ui.plies"), maxPlies);
     }
 
     private static int sumShares(List<PlayerReport.MoveShare> list) {
@@ -1006,8 +1021,7 @@ public class View_PlayerReport extends JPanel {
                 return;
             }
             PlayerReport.EloPoint p = pts.get(idx);
-            setToolTipText(String.format(Locale.ROOT,
-                    "<html><b>%s</b>: End %d<br>Min %d · Avg %d · Max %d (%d games)</html>",
+            setToolTipText(String.format(Locale.ROOT, I18n.tr("report.ui.eloTooltip"),
                     p.getPeriod(), p.getEndElo(), p.getMinElo(),
                     p.getAvgElo(), p.getMaxElo(), p.getGames()));
         }
@@ -1044,7 +1058,7 @@ public class View_PlayerReport extends JPanel {
                 this.drawPct = 0;
                 this.lossPct = 0;
             }
-            setToolTipText(wins + "W · " + draws + "D · " + losses + "L");
+            setToolTipText(String.format(I18n.tr("report.ui.wdlSummary"), wins, draws, losses));
             int h = HighDPIHelper.scaleUI(20);
             setPreferredSize(new Dimension(HighDPIHelper.scaleUI(140), h));
             setMinimumSize(new Dimension(HighDPIHelper.scaleUI(80), h));

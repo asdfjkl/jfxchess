@@ -34,10 +34,15 @@ public class App {
 
     private void start() {
 
+        // Load the saved language before creating the model and its bot engines.
+        AppConfigStore.ConfigData savedConfig = AppConfigStore.load();
+        I18n.setLanguage(savedConfig != null ? savedConfig.language : "en");
+
         Model_JFXChess model = new Model_JFXChess();
         applicationModel = new ApplicationModel();
         model.setWorkspace(applicationModel.getWorkspace());
         model.restorePreferencesAndSessions();
+        I18n.setLanguage(model.getLanguage());
         if (applicationModel.getWorkspace().getSessions().isEmpty()) {
             model.openGameInNewSession(model.getGame());
         }
@@ -60,8 +65,8 @@ public class App {
             if (model.isDatabaseModifiedWarning()) {
                 model.setDatabaseModifiedWarning(false);
                 JOptionPane.showMessageDialog(frame,
-                        "Database has been modified on disk. All currently opened games are detached from database.",
-                        "Database Modified",
+                        I18n.tr("database.modified.message"),
+                        I18n.tr("database.modified.title"),
                         JOptionPane.INFORMATION_MESSAGE);
             }
         });

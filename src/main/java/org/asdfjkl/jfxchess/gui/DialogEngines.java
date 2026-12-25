@@ -38,7 +38,7 @@ public class DialogEngines extends JDialog {
     private Engine selectedEngine = null;
 
     public DialogEngines(Frame parent, ArrayList<Engine> engines, int idxActiveEngine) {
-        super(parent, "Chess Engines", true);
+        super(parent, I18n.tr("engines.title"), true);
 
         engineListModel = new DefaultListModel<>();
         for (Engine e : engines) {
@@ -71,19 +71,19 @@ public class DialogEngines extends JDialog {
         rightPanel.setLayout(new BoxLayout(rightPanel, BoxLayout.Y_AXIS));
         centerPanel.add(rightPanel, BorderLayout.EAST);
 
-        JButton btnAdd = new JButton("Add");
+        JButton btnAdd = new JButton(I18n.tr("engines.add"));
         btnAdd.addActionListener(e -> {
             addEngine();
         });
-        btnRemove = new JButton("Remove");
+        btnRemove = new JButton(I18n.tr("engines.remove"));
         btnRemove.addActionListener(e -> {
             removeEngine();
         });
-        btnEdit = new JButton("Edit Parameters");
+        btnEdit = new JButton(I18n.tr("engines.edit_parameters"));
         btnEdit.addActionListener(e -> {
             editParameters();
         });
-        btnReset = new JButton("Reset Parameters");
+        btnReset = new JButton(I18n.tr("engines.reset_parameters"));
         btnReset.addActionListener(e -> {
             resetParameters();
         });
@@ -119,8 +119,8 @@ public class DialogEngines extends JDialog {
 
         // ===== BOTTOM: OK / Cancel =====
         JPanel bottomPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT));
-        JButton btnOK = new JButton("OK");
-        JButton btnCancel = new JButton("Cancel");
+        JButton btnOK = new JButton(I18n.tr("common.ok"));
+        JButton btnCancel = new JButton(I18n.tr("common.cancel"));
 
         btnOK.addActionListener(e -> {
             isConfirmed = true;
@@ -214,7 +214,7 @@ public class DialogEngines extends JDialog {
             engineProcess = Runtime.getRuntime().exec(cmd);
 
             if (!engineProcess.isAlive()) {
-                throw new RuntimeException("Couldn't start engine process " + file.getAbsolutePath() + " ");
+                throw new RuntimeException(I18n.tr("engine.error.start") + file.getAbsolutePath() + " ");
             }
 
             // This is a try-with-resources block (without a catch block).
@@ -245,7 +245,7 @@ public class DialogEngines extends JDialog {
                     bro.flush();
                 } catch (IOException e) {
                     e.printStackTrace();
-                    throw new RuntimeException("Failed to send UCI-commands to the engine process. "
+                    throw new RuntimeException(I18n.tr("engine.error.send.uci")
                             + file.getAbsolutePath()
                             + e.getClass() + ": " + e.getMessage());
                 }
@@ -284,13 +284,13 @@ public class DialogEngines extends JDialog {
                             }
                         } catch (Exception e) {
                             e.printStackTrace();
-                            throw (new RuntimeException("Couldn't parse engine option: "
+                            throw (new RuntimeException(I18n.tr("engine.error.parse.option")
                                     + line + "  " + e.getClass() + ": " + e.getMessage()));
                         }
                     }
                 } catch (IOException e) {
                     e.printStackTrace();
-                    throw new RuntimeException("Failed to read commands from the engine process "
+                    throw new RuntimeException(I18n.tr("engine.error.read.commands")
                             + file.getAbsolutePath() + " "
                             + e.getClass() + ": " + e.getMessage());
                 }
@@ -307,7 +307,7 @@ public class DialogEngines extends JDialog {
                     bro.flush();
                 } catch (IOException e) {
                     e.printStackTrace();
-                    throw new RuntimeException("Failed to send stop and quit to the engine process. "
+                    throw new RuntimeException(I18n.tr("engine.error.stop.quit")
                             + file.getAbsolutePath() + " "
                             + e.getClass() + ": " + e.getMessage());
                 }
@@ -332,7 +332,12 @@ public class DialogEngines extends JDialog {
         } catch (Exception e) {
             destroyProcessForcibly(engineProcess);
             e.printStackTrace();
-            JOptionPane.showMessageDialog(this, e.getMessage());
+            JOptionPane.showMessageDialog(
+                    this,
+                    I18n.tr("engine.error.add.failed"),
+                    I18n.tr("engine.error.title"),
+                    JOptionPane.ERROR_MESSAGE
+            );
         } finally {
             destroyProcessForcibly(engineProcess);
         }

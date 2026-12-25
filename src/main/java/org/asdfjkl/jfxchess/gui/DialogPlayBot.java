@@ -40,7 +40,7 @@ public class DialogPlayBot extends JDialog {
     private boolean confirmed = false;
 
     public DialogPlayBot(Frame parent, ArrayList<BotEngine> botEngines) {
-        super(parent, "Choose Opponent", true);
+        super(parent, I18n.tr("dialog.bot.title"), true);
 
         this.botEngines = botEngines;
         buildUI();
@@ -93,10 +93,10 @@ public class DialogPlayBot extends JDialog {
 
         // Group 1
         JPanel sidePanel = new JPanel(new FlowLayout(FlowLayout.LEFT));
-        sidePanel.setBorder(BorderFactory.createTitledBorder("Choose your side"));
+        sidePanel.setBorder(BorderFactory.createTitledBorder(I18n.tr("dialog.choose_side")));
 
-        JRadioButton white = new JRadioButton("White", true);
-        JRadioButton black = new JRadioButton("Black");
+        JRadioButton white = new JRadioButton(I18n.tr("color.white"), true);
+        JRadioButton black = new JRadioButton(I18n.tr("color.black"));
 
         white.addActionListener(e -> {
             playerColor = CONSTANTS.WHITE;
@@ -114,10 +114,10 @@ public class DialogPlayBot extends JDialog {
 
         // Group 2
         JPanel startPanel = new JPanel(new FlowLayout(FlowLayout.LEFT));
-        startPanel.setBorder(BorderFactory.createTitledBorder("Start from"));
+        startPanel.setBorder(BorderFactory.createTitledBorder(I18n.tr("dialog.start_from")));
 
-        JRadioButton initial = new JRadioButton("Initial Position", true);
-        JRadioButton current = new JRadioButton("Current Position");
+        JRadioButton initial = new JRadioButton(I18n.tr("position.initial"), true);
+        JRadioButton current = new JRadioButton(I18n.tr("position.current"));
 
         initial.addActionListener(e -> {
             playInitialPosition = true;
@@ -178,8 +178,8 @@ public class DialogPlayBot extends JDialog {
 
         JPanel buttonPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT));
 
-        okButton = new JButton("OK");
-        JButton cancel = new JButton("Cancel");
+        okButton = new JButton(I18n.tr("common.ok"));
+        JButton cancel = new JButton(I18n.tr("common.cancel"));
 
         okButton.addActionListener(e -> {
             confirmed = true;

@@ -204,95 +204,142 @@ public class View_MainFrame extends JFrame
     private JMenuBar createMenuBar() {
         JMenuBar menuBar = new JMenuBar();
 
-        JMenu gameMenu = new JMenu("Game");
-        JMenuItem jmiNewGame = new JMenuItem("New Game");
+        JMenu gameMenu = new JMenu(I18n.tr("menu.game"));
+        JMenuItem jmiNewGame = new JMenuItem(I18n.tr("menu.newGame"));
         jmiNewGame.addActionListener(controller_Engine.startNewGame());
         gameMenu.add(jmiNewGame);
 
-        JMenuItem jmiSaveGame = new JMenuItem("Save Game");
+        JMenuItem jmiSaveGame = new JMenuItem(I18n.tr("menu.saveGame"));
         gameMenu.add(jmiSaveGame);
         jmiSaveGame.addActionListener(controller_Pgn.saveGame());
         jmiSaveGame.setAccelerator(saveKey);
         gameMenu.addSeparator();
-        JMenuItem jmiPrintGame = new JMenuItem("Print Game");
+        JMenuItem jmiPrintGame = new JMenuItem(I18n.tr("menu.printGame"));
         gameMenu.add(jmiPrintGame);
         jmiPrintGame.addActionListener(controller_UI.printGame());
-        JMenuItem jmiPrintPosition =  new JMenuItem("Print Position");
+        JMenuItem jmiPrintPosition =  new JMenuItem(I18n.tr("menu.printPosition"));
         gameMenu.add(jmiPrintPosition);
         jmiPrintPosition.addActionListener(controller_UI.printFen());
         gameMenu.addSeparator();
-        JMenuItem jmiQuit = new JMenuItem("Quit");
+        JMenuItem jmiQuit = new JMenuItem(I18n.tr("menu.quit"));
         jmiQuit.addActionListener(e -> { dispatchEvent(new WindowEvent(this, WindowEvent.WINDOW_CLOSING)); });
         gameMenu.add(jmiQuit);
 
-        JMenu editMenu = new JMenu("Edit");
-        JMenuItem jmiCopyGame = new JMenuItem("Copy Game");
+        JMenu editMenu = new JMenu(I18n.tr("menu.edit"));
+        JMenuItem jmiCopyGame = new JMenuItem(I18n.tr("menu.copyGame"));
         jmiCopyGame.addActionListener(controller_UI.copyPgnToClipboard());
         jmiCopyGame.setAccelerator(copyKey);
         editMenu.add(jmiCopyGame);
-        JMenuItem jmiCopyFEN = new JMenuItem("Copy Position (FEN)");
+        JMenuItem jmiCopyFEN = new JMenuItem(I18n.tr("menu.copyPositionFen"));
         jmiCopyFEN.addActionListener(controller_UI.copyFenToClipboard());
         editMenu.add(jmiCopyFEN);
 
-        JMenuItem jmiCopyImage = new JMenuItem("Copy Position (Image)");
+        JMenuItem jmiCopyImage = new JMenuItem(I18n.tr("menu.copyPositionImage"));
         jmiCopyImage.addActionListener(controller_UI.copyBitmapToClipboard());
         editMenu.add(jmiCopyImage);
 
-        JMenuItem jmiPaste =  new JMenuItem("Paste Game/Position");
+        JMenuItem jmiPaste =  new JMenuItem(I18n.tr("menu.pasteGamePosition"));
         jmiPaste.addActionListener(controller_UI.pasteFenOrGame());
         jmiPaste.setAccelerator(pasteKey);
         editMenu.add(jmiPaste);
         editMenu.addSeparator();
 
-        JMenuItem jmiEditGameData = new JMenuItem("Edit Game Data");
+        JMenuItem jmiEditGameData = new JMenuItem(I18n.tr("menu.editGameData"));
         jmiEditGameData.addActionListener(controller_UI.editGameData());
         editMenu.add(jmiEditGameData);
 
-        JMenuItem jmiSetupPosition = new JMenuItem("Setup Position");
+        JMenuItem jmiSetupPosition = new JMenuItem(I18n.tr("menu.setupPosition"));
         editMenu.add(jmiSetupPosition);
         jmiSetupPosition.addActionListener(controller_UI.setupNewPosition());
         jmiSetupPosition.setAccelerator(setupPosKey);
         editMenu.addSeparator();
-        JMenuItem jmiFlipBoard = new JMenuItem("Flip Board");
+        JMenuItem jmiFlipBoard = new JMenuItem(I18n.tr("menu.flipBoard"));
         editMenu.add(jmiFlipBoard);
         jmiFlipBoard.addActionListener(controller_UI.flipBoard());
         jmiFlipBoard.setAccelerator(flipKey);
 
-        JMenu modeMenu = new JMenu("Engine");
+        JMenu modeMenu = new JMenu(I18n.tr("menu.engine"));
 
-        JMenuItem jmiStartEngine = new JMenuItem("Start Engine");
+        JMenuItem jmiStartEngine = new JMenuItem(I18n.tr("menu.startEngine"));
         jmiStartEngine.addActionListener(controller_Engine.startAnalysisMode());
         jmiStartEngine.setAccelerator(turnEngineOnKey);
         modeMenu.add(jmiStartEngine);
-        JMenuItem jmiStopEngine = new JMenuItem("Stop Engine");
+        JMenuItem jmiStopEngine = new JMenuItem(I18n.tr("menu.stopEngine"));
         jmiStopEngine.addActionListener(controller_Engine.startEnterMovesMode());
         jmiStopEngine.setAccelerator(turnEngineOffKey);
         modeMenu.add(jmiStopEngine);
-        JMenuItem jmiFullGameAnalysis = new JMenuItem("Full Game Analysis");
+        JMenuItem jmiFullGameAnalysis = new JMenuItem(I18n.tr("menu.fullGameAnalysis"));
         jmiFullGameAnalysis.addActionListener(controller_Engine.startGameAnalysisMode());
         modeMenu.add(jmiFullGameAnalysis);
-        JMenuItem jmiPlayoutPosition = new JMenuItem("Playout Position");
+        JMenuItem jmiPlayoutPosition = new JMenuItem(I18n.tr("menu.playoutPosition"));
         jmiPlayoutPosition.addActionListener(controller_Engine.startPlayoutPositionMode());
         modeMenu.add(jmiPlayoutPosition);
 
         modeMenu.addSeparator();
 
-        JMenuItem jmiEngines = new JMenuItem("Engine Settings");
+        JMenuItem jmiEngines = new JMenuItem(I18n.tr("menu.engineSettings"));
         jmiEngines.addActionListener(controller_Engine.editEngines());
         modeMenu.add(jmiEngines);
-        JMenuItem jmiSelectBook = new JMenuItem("Select Book");
+        JMenuItem jmiSelectBook = new JMenuItem(I18n.tr("menu.selectBook"));
         modeMenu.add(jmiSelectBook);
         jmiSelectBook.addActionListener(controller_UI.selectBookFile());
 
-        JMenu viewMenu = new JMenu("View");
-        JMenu themeSubMenu = new JMenu("Theme");
+        JMenu viewMenu = new JMenu(I18n.tr("menu.view"));
 
-        JRadioButtonMenuItem jmiToFlatlafLight = new JRadioButtonMenuItem("FlatLaf Light");
+        // Language selection
+        JMenu languageMenu = new JMenu(I18n.tr("language"));
+
+        JRadioButtonMenuItem languageEnglish =
+                new JRadioButtonMenuItem(I18n.tr("english"));
+        JRadioButtonMenuItem languageSpanish =
+                new JRadioButtonMenuItem(I18n.tr("spanish"));
+
+        ButtonGroup languageGroup = new ButtonGroup();
+        languageGroup.add(languageEnglish);
+        languageGroup.add(languageSpanish);
+
+        languageEnglish.setSelected("en".equals(model.getLanguage()));
+        languageSpanish.setSelected("es".equals(model.getLanguage()));
+
+        languageEnglish.addActionListener(e -> {
+            if (!"en".equals(model.getLanguage())) {
+                model.setLanguage("en");
+                model.save();
+                JOptionPane.showMessageDialog(
+                        this,
+                        I18n.tr("restart.message"),
+                        I18n.tr("restart.title"),
+                        JOptionPane.INFORMATION_MESSAGE
+                );
+            }
+        });
+
+        languageSpanish.addActionListener(e -> {
+            if (!"es".equals(model.getLanguage())) {
+                model.setLanguage("es");
+                model.save();
+                JOptionPane.showMessageDialog(
+                        this,
+                        I18n.tr("restart.message"),
+                        I18n.tr("restart.title"),
+                        JOptionPane.INFORMATION_MESSAGE
+                );
+            }
+        });
+
+        languageMenu.add(languageEnglish);
+        languageMenu.add(languageSpanish);
+        viewMenu.add(languageMenu);
+        viewMenu.addSeparator();
+
+        JMenu themeSubMenu = new JMenu(I18n.tr("menu.theme"));
+
+        JRadioButtonMenuItem jmiToFlatlafLight = new JRadioButtonMenuItem(I18n.tr("theme.flatlaf.light"));
         jmiToFlatlafLight.addActionListener(controller_UI.switchLaf(Model_JFXChess.THEME_FLATLAF_LIGHT));
         themeSubMenu.add(jmiToFlatlafLight);
         jmiToFlatlafLight.setSelected(model.getLookAndFeel().equals(Model_JFXChess.THEME_FLATLAF_LIGHT));
 
-        JRadioButtonMenuItem jmiToFlatlafDark = new JRadioButtonMenuItem("FlatLaf Dark");
+        JRadioButtonMenuItem jmiToFlatlafDark = new JRadioButtonMenuItem(I18n.tr("theme.flatlaf.dark"));
         jmiToFlatlafDark.addActionListener(controller_UI.switchLaf(Model_JFXChess.THEME_FLATLAF_DARK));
         themeSubMenu.add(jmiToFlatlafDark);
         jmiToFlatlafDark.setSelected(model.getLookAndFeel().equals(Model_JFXChess.THEME_FLATLAF_DARK));
@@ -307,12 +354,12 @@ public class View_MainFrame extends JFrame
         themeSubMenu.add(jmiToFlatlafDarcula);
         jmiToFlatlafDarcula.setSelected(model.getLookAndFeel().equals(Model_JFXChess.THEME_FLATLAF_DARCULA));
 
-        JRadioButtonMenuItem jmiToFlatlaMacLight = new JRadioButtonMenuItem("FlatLaf Fruit Light");
+        JRadioButtonMenuItem jmiToFlatlaMacLight = new JRadioButtonMenuItem(I18n.tr("theme.flatlaf.fruit.light"));
         jmiToFlatlaMacLight.addActionListener(controller_UI.switchLaf(Model_JFXChess.THEME_FLATLAF_FRUIT_LIGHT));
         themeSubMenu.add(jmiToFlatlaMacLight);
         jmiToFlatlaMacLight.setSelected(model.getLookAndFeel().equals(Model_JFXChess.THEME_FLATLAF_FRUIT_LIGHT));
 
-        JRadioButtonMenuItem jmiToFlatlaMacDark = new JRadioButtonMenuItem("FlatLaf Fruit Dark");
+        JRadioButtonMenuItem jmiToFlatlaMacDark = new JRadioButtonMenuItem(I18n.tr("theme.flatlaf.fruit.dark"));
         jmiToFlatlaMacDark.addActionListener(controller_UI.switchLaf(Model_JFXChess.THEME_FLATLAF_FRUIT_DARK));
         themeSubMenu.add(jmiToFlatlaMacDark);
         jmiToFlatlaMacDark.setSelected(model.getLookAndFeel().equals(Model_JFXChess.THEME_FLATLAF_FRUIT_DARK));
@@ -327,7 +374,7 @@ public class View_MainFrame extends JFrame
         themeSubMenu.add(jmiToNimbus);
         jmiToNimbus.setSelected(model.getLookAndFeel().equals(Model_JFXChess.THEME_NIMBUS));
 
-        JRadioButtonMenuItem jmiToSysDefault = new JRadioButtonMenuItem("System Default");
+        JRadioButtonMenuItem jmiToSysDefault = new JRadioButtonMenuItem(I18n.tr("menu.systemDefault"));
         jmiToSysDefault.addActionListener(controller_UI.switchLaf(Model_JFXChess.THEME_SYSTEM));
         themeSubMenu.add(jmiToSysDefault);
         jmiToSysDefault.setSelected(model.getLookAndFeel().equals(Model_JFXChess.THEME_SYSTEM));
@@ -345,18 +392,18 @@ public class View_MainFrame extends JFrame
 
         viewMenu.add(themeSubMenu);
 
-        JMenu boardColorMenu = new JMenu("Board Color");
-        JRadioButtonMenuItem jmiBoardColorBlue = new JRadioButtonMenuItem("Blue");
+        JMenu boardColorMenu = new JMenu(I18n.tr("menu.boardColor"));
+        JRadioButtonMenuItem jmiBoardColorBlue = new JRadioButtonMenuItem(I18n.tr("menu.blue"));
         jmiBoardColorBlue.addActionListener(controller_UI.switchBoardColor(BoardStyle.STYLE_BLUE));
         boardColorMenu.add(jmiBoardColorBlue);
         jmiBoardColorBlue.setSelected(model.getBoardStyle().getColorStyle() == BoardStyle.STYLE_BLUE);
 
-        JRadioButtonMenuItem jmiBoardColorGreen = new JRadioButtonMenuItem("Green");
+        JRadioButtonMenuItem jmiBoardColorGreen = new JRadioButtonMenuItem(I18n.tr("menu.green"));
         jmiBoardColorGreen.addActionListener(controller_UI.switchBoardColor(BoardStyle.STYLE_GREEN));
         boardColorMenu.add(jmiBoardColorGreen);
         jmiBoardColorGreen.setSelected(model.getBoardStyle().getColorStyle() == BoardStyle.STYLE_GREEN);
 
-        JRadioButtonMenuItem jmiBoardColorBrown = new JRadioButtonMenuItem("Brown");
+        JRadioButtonMenuItem jmiBoardColorBrown = new JRadioButtonMenuItem(I18n.tr("menu.brown"));
         jmiBoardColorBrown.addActionListener(controller_UI.switchBoardColor(BoardStyle.STYLE_BROWN));
         boardColorMenu.add(jmiBoardColorBrown);
         jmiBoardColorBrown.setSelected(model.getBoardStyle().getColorStyle() == BoardStyle.STYLE_BROWN);
@@ -368,7 +415,7 @@ public class View_MainFrame extends JFrame
         grpUiBoardColor.add(jmiBoardColorGreen);
         grpUiBoardColor.add(jmiBoardColorBrown);
 
-        JMenu pieceStyleMenu = new JMenu("Piece Style");
+        JMenu pieceStyleMenu = new JMenu(I18n.tr("menu.pieceStyle"));
         JRadioButtonMenuItem jmiPieceStyleMerida = new JRadioButtonMenuItem("Merida");
         jmiPieceStyleMerida.addActionListener(controller_UI.switchPieceStyle(BoardStyle.PIECE_STYLE_MERIDA));
         pieceStyleMenu.add(jmiPieceStyleMerida);
@@ -391,11 +438,11 @@ public class View_MainFrame extends JFrame
         grpUiPieceStyle.add(jmiPieceStyleOld);
         grpUiPieceStyle.add(jmiPieceStyleUSCF);
 
-        JMenuItem jmiSetFontSize = new JMenuItem("Set Font Size");
+        JMenuItem jmiSetFontSize = new JMenuItem(I18n.tr("menu.setFontSize"));
         jmiSetFontSize.addActionListener(controller_UI.changeFontSize());
         viewMenu.add(jmiSetFontSize);
 
-        JMenuItem jmiResetLayout = new JMenuItem("Reset Window Layout");
+        JMenuItem jmiResetLayout = new JMenuItem(I18n.tr("menu.resetLayout"));
         jmiResetLayout.addActionListener(e -> {
             setSize(1000, 700);
             setLocationRelativeTo(null);
@@ -410,33 +457,33 @@ public class View_MainFrame extends JFrame
         });
         viewMenu.add(jmiResetLayout);
 
-        JMenu databaseMenu = new JMenu("Database");
-        JMenuItem jmiDbCreateNew = new JMenuItem("Create New...");
+        JMenu databaseMenu = new JMenu(I18n.tr("menu.database"));
+        JMenuItem jmiDbCreateNew = new JMenuItem(I18n.tr("menu.createNew"));
         jmiDbCreateNew.addActionListener(controller_Pgn.createNewDatabase());
         databaseMenu.add(jmiDbCreateNew);
 
-        JMenuItem jmiDbOpen = new JMenuItem("Open");
+        JMenuItem jmiDbOpen = new JMenuItem(I18n.tr("menu.open"));
         jmiDbOpen.addActionListener(controller_Pgn.openFile());
         jmiDbOpen.setAccelerator(openKey);
         databaseMenu.add(jmiDbOpen);
 
-        jmiDbClose = new JMenuItem("Close");
+        jmiDbClose = new JMenuItem(I18n.tr("menu.close"));
         jmiDbClose.addActionListener(controller_Pgn.closeDatabase());
         databaseMenu.add(jmiDbClose);
 
         databaseMenu.addSeparator();
 
-        jmiImportGames = new JMenuItem("Import Games...");
+        jmiImportGames = new JMenuItem(I18n.tr("menu.importGames"));
         jmiImportGames.addActionListener(controller_Pgn.importGames());
         databaseMenu.add(jmiImportGames);
 
-        jmiExportGames = new JMenuItem("Export Games...");
+        jmiExportGames = new JMenuItem(I18n.tr("menu.exportGames"));
         jmiExportGames.addActionListener(e -> controller_Pgn.exportGames(viewDatabase.getSelectedGames()));
         databaseMenu.add(jmiExportGames);
 
         databaseMenu.addSeparator();
 
-        JMenuItem jmiCreateOpeningBook = new JMenuItem("Create Opening Book...");
+        JMenuItem jmiCreateOpeningBook = new JMenuItem(I18n.tr("menu.createOpeningBook"));
         jmiCreateOpeningBook.addActionListener(
                 e -> controller_Pgn.createOpeningBook(viewDatabase.getSelectedGames())
         );
@@ -444,33 +491,33 @@ public class View_MainFrame extends JFrame
 
         databaseMenu.addSeparator();
 
-        jmiPlayerReport = new JMenuItem("Player Report...");
+        jmiPlayerReport = new JMenuItem(I18n.tr("menu.playerReport"));
         jmiPlayerReport.addActionListener(e -> controller_Report.openPlayerSelector());
         databaseMenu.add(jmiPlayerReport);
 
-        JMenuItem jmiOpenSavedReport = new JMenuItem("Open Saved Report...");
+        JMenuItem jmiOpenSavedReport = new JMenuItem(I18n.tr("menu.openSavedReport"));
         jmiOpenSavedReport.addActionListener(e -> controller_Report.openSavedReport());
         databaseMenu.add(jmiOpenSavedReport);
 
         databaseMenu.addSeparator();
 
-        jmiBrowseGames = new JMenuItem("Browse Games");
+        jmiBrowseGames = new JMenuItem(I18n.tr("menu.browseGames"));
         jmiBrowseGames.addActionListener(controller_Pgn.showDatabase());
         databaseMenu.add(jmiBrowseGames);
 
-        jmiNextGameinDatabase = new JMenuItem("Next Game");
+        jmiNextGameinDatabase = new JMenuItem(I18n.tr("menu.nextGame"));
         databaseMenu.add(jmiNextGameinDatabase);
         jmiNextGameinDatabase.addActionListener(controller_Pgn.goToNextGameInDatabase());
 
-        jmiPreviousGameinDatabase = new JMenuItem("Previous Game");
+        jmiPreviousGameinDatabase = new JMenuItem(I18n.tr("menu.previousGame"));
         databaseMenu.add(jmiPreviousGameinDatabase);
         jmiPreviousGameinDatabase.addActionListener(controller_Pgn.goToPrevGameInDatabase());
 
-        JMenu helpMenu = new JMenu("Help");
-        JMenuItem jmiAbout = new JMenuItem("About");
+        JMenu helpMenu = new JMenu(I18n.tr("menu.help"));
+        JMenuItem jmiAbout = new JMenuItem(I18n.tr("menu.about"));
         jmiAbout.addActionListener(controller_UI.showAbout());
         helpMenu.add(jmiAbout);
-        JMenuItem jmiUrl = new JMenuItem("JFXChess Homepage");
+        JMenuItem jmiUrl = new JMenuItem(I18n.tr("menu.homepage"));
         jmiUrl.addActionListener(controller_UI.goToHomepage());
         helpMenu.add(jmiUrl);
 
@@ -493,61 +540,61 @@ public class View_MainFrame extends JFrame
         JToolBar toolBar = new JToolBar();
         toolBar.setFloatable(false);
 
-        JButton btnTbNew = createToolButton("New Game", "open_in_new.svg");
+        JButton btnTbNew = createToolButton(I18n.tr("menu.newGame"), "open_in_new.svg");
         toolBar.add(btnTbNew);
         btnTbNew.addActionListener(controller_Engine.startNewGame());
-        JButton btnTbOpen = createToolButton("Open File", "open_folder.svg");
+        JButton btnTbOpen = createToolButton(I18n.tr("toolbar.openFile"), "open_folder.svg");
         toolBar.add(btnTbOpen);
         btnTbOpen.addActionListener(controller_Pgn.openFile());
-        JButton btnTbSave = createToolButton("Save Game", "file_save.svg");
+        JButton btnTbSave = createToolButton(I18n.tr("menu.saveGame"), "file_save.svg");
         btnTbSave.addActionListener(controller_Pgn.saveGame());
         toolBar.add(btnTbSave);
 
         toolBar.addSeparator();
 
-        JButton btnTbPrint = createToolButton("Print Game", "print.svg");
+        JButton btnTbPrint = createToolButton(I18n.tr("menu.printGame"), "print.svg");
         toolBar.add(btnTbPrint);
         btnTbPrint.addActionListener(controller_UI.printGame());
-        JButton btnTbFlip = createToolButton("Flip Board", "flip3.svg");
+        JButton btnTbFlip = createToolButton(I18n.tr("toolbar.flipBoard"), "flip3.svg");
         toolBar.add(btnTbFlip);
         btnTbFlip.addActionListener(controller_UI.flipBoard());
 
         toolBar.addSeparator();
 
-        JButton btnTbCopyGame = createToolButton("Copy Game", "copy1.svg");
+        JButton btnTbCopyGame = createToolButton(I18n.tr("menu.copyGame"), "copy1.svg");
         toolBar.add(btnTbCopyGame);
         btnTbCopyGame.addActionListener(controller_UI.copyPgnToClipboard());
-        JButton btnTbCopyPosition = createToolButton("Copy Position (FEN)", "copy2.svg");
+        JButton btnTbCopyPosition = createToolButton(I18n.tr("toolbar.copyPositionFen"), "copy2.svg");
         toolBar.add(btnTbCopyPosition);
         btnTbCopyPosition.addActionListener(controller_UI.copyFenToClipboard());
-        JButton btnTbPaste = createToolButton("Paste Game/Position", "paste.svg");
+        JButton btnTbPaste = createToolButton(I18n.tr("menu.pasteGamePosition"), "paste.svg");
         toolBar.add(btnTbPaste);
         btnTbPaste.addActionListener(controller_UI.pasteFenOrGame());
-        JButton btnTbSetupPosition = createToolButton("Setup Position", "setup_new_position.svg");
+        JButton btnTbSetupPosition = createToolButton(I18n.tr("toolbar.setupPosition"), "setup_new_position.svg");
         toolBar.add(btnTbSetupPosition);
         btnTbSetupPosition.addActionListener(controller_UI.setupNewPosition());
 
         toolBar.addSeparator();
 
-        JButton btnTbFullAnalysis = createToolButton("Full Game Analysis", "game_analysis.svg");
+        JButton btnTbFullAnalysis = createToolButton(I18n.tr("menu.fullGameAnalysis"), "game_analysis.svg");
         toolBar.add(btnTbFullAnalysis);
         btnTbFullAnalysis.addActionListener(controller_Engine.startGameAnalysisMode());
 
         toolBar.addSeparator();
 
-        JButton btnTbAbout = createToolButton("About", "about.svg");
+        JButton btnTbAbout = createToolButton(I18n.tr("toolbar.about"), "about.svg");
         btnTbAbout.addActionListener(controller_UI.showAbout());
         toolBar.add(btnTbAbout);
 
         toolBar.add(Box.createHorizontalGlue());
 
-        btnTbDatabasePrevGame = createToolButton("Previous Game", "arrow_left_alt.svg");
+        btnTbDatabasePrevGame = createToolButton(I18n.tr("menu.previousGame"), "arrow_left_alt.svg");
         toolBar.add(btnTbDatabasePrevGame);
         btnTbDatabasePrevGame.addActionListener(controller_Pgn.goToPrevGameInDatabase());
-        btnTbDatabaseNextGame = createToolButton("Next Game", "arrow_right_alt.svg");
+        btnTbDatabaseNextGame = createToolButton(I18n.tr("menu.nextGame"), "arrow_right_alt.svg");
         toolBar.add(btnTbDatabaseNextGame);
         btnTbDatabaseNextGame.addActionListener(controller_Pgn.goToNextGameInDatabase());
-        btnTbBrowseDatabase = createToolToggleButton("Browse Database", "database.svg");
+        btnTbBrowseDatabase = createToolToggleButton(I18n.tr("toolbar.browseDatabase"), "database.svg");
         toolBar.add(btnTbBrowseDatabase);
         btnTbBrowseDatabase.addActionListener(e -> {
             btnTbBrowseDatabase.setSelected(model.getDbSidebarState() == SidebarState.EXPANDED);
@@ -613,7 +660,7 @@ public class View_MainFrame extends JFrame
         sidebarHost = new ExpandableRightSidebarHost(
                 mainContent,
                 viewDatabase,
-                "Database",
+                I18n.tr("database.title"),
                 railIcon,
                 controller_Pgn::setDbSidebarState,
                 model::setDbSidebarWidth

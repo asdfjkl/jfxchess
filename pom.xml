@@ -75,6 +75,37 @@
                     </execution>
                 </executions>
             </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-antrun-plugin</artifactId>
+                <version>3.1.0</version>
+                <executions>
+                    <execution>
+                        <id>copy-linux-engines</id>
+                        <phase>process-resources</phase>
+                        <goals>
+                            <goal>run</goal>
+                        </goals>
+                        <configuration>
+                            <target>
+                                <mkdir dir="${project.build.directory}/engine"/>
+                                <copy todir="${project.build.directory}/engine" overwrite="true">
+                                    <fileset dir="${project.basedir}/build/build_linux/build/jar/engine">
+                                        <include name="stockfish_x64"/>
+                                        <include name="stockfish5_x64"/>
+                                    </fileset>
+                                </copy>
+                                <chmod perm="755">
+                                    <fileset dir="${project.build.directory}/engine">
+                                        <include name="stockfish_x64"/>
+                                        <include name="stockfish5_x64"/>
+                                    </fileset>
+                                </chmod>
+                            </target>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
         </plugins>
     </build>
 </project>

@@ -57,22 +57,22 @@ public class TabSearchGameData extends JPanel {
         int y = 0;
 
         // --- Text fields ---
-        txtWhite = addAlignedField(this, gbc, y++, "White:");
-        txtBlack = addAlignedField(this, gbc, y++, "Black:");
+        txtWhite = addAlignedField(this, gbc, y++, I18n.tr("search.white"));
+        txtBlack = addAlignedField(this, gbc, y++, I18n.tr("search.black"));
 
         // Ignore Colors
         gbc.gridx = 1;
         gbc.gridy = y++;
-        cbIgnoreColors = new JCheckBox("Ignore Colors");
+        cbIgnoreColors = new JCheckBox(I18n.tr("search.ignoreColors"));
         add(cbIgnoreColors, gbc);
 
-        txtEvent = addAlignedField(this, gbc, y++, "Event:");
-        txtSite = addAlignedField(this, gbc, y++, "Site:");
+        txtEvent = addAlignedField(this, gbc, y++, I18n.tr("search.event"));
+        txtSite = addAlignedField(this, gbc, y++, I18n.tr("search.site"));
 
         // --- Year ---
         gbc.gridx = 0;
         gbc.gridy = y;
-        cbYear = new JCheckBox("Year:");
+        cbYear = new JCheckBox(I18n.tr("search.year"));
         add(cbYear, gbc);
 
         gbc.gridx = 1;
@@ -82,7 +82,7 @@ public class TabSearchGameData extends JPanel {
         // --- Elo ---
         gbc.gridx = 0;
         gbc.gridy = y;
-        cbElo = new JCheckBox("Elo:");
+        cbElo = new JCheckBox(I18n.tr("search.elo"));
         add(cbElo, gbc);
 
         gbc.gridx = 1;
@@ -97,7 +97,7 @@ public class TabSearchGameData extends JPanel {
         // --- Result ---
         gbc.gridx = 0;
         gbc.gridy = y;
-        add(new JLabel("Result:"), gbc);
+        add(new JLabel(I18n.tr("search.result")), gbc);
 
         gbc.gridx = 1;
         add(createResultPanel(), gbc);
@@ -150,7 +150,7 @@ public class TabSearchGameData extends JPanel {
         inner.setOpaque(false);
         spMinYear = new JSpinner(new SpinnerNumberModel(500, 0, 3000, 1));
         inner.add(spMinYear);
-        inner.add(new JLabel(" to "));
+        inner.add(new JLabel(" " + I18n.tr("search.to") + " "));
         spMaxYear = new JSpinner(new SpinnerNumberModel(2100, 0, 3000, 1));
         inner.add(spMaxYear);
         return wrap(inner);
@@ -161,7 +161,7 @@ public class TabSearchGameData extends JPanel {
         inner.setOpaque(false);
         spMinElo = new JSpinner(new SpinnerNumberModel(1000, 0, 4000, 1));
         inner.add(spMinElo);
-        inner.add(new JLabel(" to "));
+        inner.add(new JLabel(" " + I18n.tr("search.to") + " "));
         spMaxElo = new JSpinner(new SpinnerNumberModel(3000, 0, 4000, 1));
         inner.add(spMaxElo);
         return wrap(inner);
@@ -179,9 +179,9 @@ public class TabSearchGameData extends JPanel {
         JPanel panel = new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 0));
         panel.setOpaque(false);
 
-        rbEloOne = new JRadioButton("One");
-        rbEloBoth = new JRadioButton("Both");
-        rbEloAverage = new JRadioButton("Average");
+        rbEloOne = new JRadioButton(I18n.tr("search.elo.one"));
+        rbEloBoth = new JRadioButton(I18n.tr("search.elo.both"));
+        rbEloAverage = new JRadioButton(I18n.tr("search.elo.average"));
 
         ButtonGroup group = new ButtonGroup();
         group.add(rbEloOne);

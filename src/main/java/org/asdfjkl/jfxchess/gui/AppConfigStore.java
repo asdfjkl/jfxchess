@@ -77,6 +77,7 @@ final class AppConfigStore {
     private static final String KEY_PREFS_VERSION = "prefsVersion";
     private static final String KEY_UI = "ui";
     private static final String KEY_LOOK_AND_FEEL = "lookAndFeel";
+    private static final String KEY_LANGUAGE = "language";
     private static final String KEY_BOARD_COLOR = "boardColor";
     private static final String KEY_PIECE_STYLE = "pieceStyle";
     private static final String KEY_FONT_SIZE_MOVES = "fontSizeMoves";
@@ -130,6 +131,7 @@ final class AppConfigStore {
     // Domain snapshot transferred between Model_JFXChess and AppConfigStore.
     static final class ConfigData {
         String lookAndFeel = Model_JFXChess.THEME_FLATLAF_INTELLIJ;
+        String language = "en";
         int boardColor = BoardStyle.STYLE_BLUE;
         int pieceStyle = BoardStyle.PIECE_STYLE_MERIDA;
         int fontSizeMoves = DEFAULT_FONT_SIZE;
@@ -322,6 +324,7 @@ final class AppConfigStore {
     private static void appendUi(StringBuilder sb, ConfigData data) {
         sb.append(INDENT_L1).append('"').append(KEY_UI).append("\": {\n");
         appendStr(sb, INDENT_L2, KEY_LOOK_AND_FEEL, data.lookAndFeel, FieldTail.COMMA);
+        appendStr(sb, INDENT_L2, KEY_LANGUAGE, data.language, FieldTail.COMMA);
         appendRaw(sb, INDENT_L2, KEY_BOARD_COLOR, Integer.toString(data.boardColor), FieldTail.COMMA);
         appendRaw(sb, INDENT_L2, KEY_PIECE_STYLE, Integer.toString(data.pieceStyle), FieldTail.COMMA);
         appendRaw(sb, INDENT_L2, KEY_FONT_SIZE_MOVES, Integer.toString(data.fontSizeMoves), FieldTail.COMMA);
@@ -466,6 +469,8 @@ final class AppConfigStore {
     private static void parseUi(Map<String, Object> ui, ConfigData data) {
         String laf = SimpleJson.optString(ui, KEY_LOOK_AND_FEEL, Model_JFXChess.THEME_FLATLAF_INTELLIJ);
         data.lookAndFeel = laf.isBlank() ? Model_JFXChess.THEME_FLATLAF_INTELLIJ : laf;
+        String language = SimpleJson.optString(ui, KEY_LANGUAGE, "en");
+        data.language = "es".equalsIgnoreCase(language) ? "es" : "en";
         data.boardColor = SimpleJson.optInt(ui, KEY_BOARD_COLOR, BoardStyle.STYLE_BLUE);
         data.pieceStyle = SimpleJson.optInt(ui, KEY_PIECE_STYLE, BoardStyle.PIECE_STYLE_MERIDA);
 

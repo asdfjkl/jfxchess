@@ -41,16 +41,16 @@ public class DialogNewGame extends JDialog {
 
         JButton btnEnterAnalyse = new JButton();
         btnEnterAnalyse.setIcon(new FlatSVGIcon("icons/edit_square.svg"));
-        btnEnterAnalyse.setToolTipText("Enter & Analyse");
-        btnEnterAnalyse.setText("Enter & Analyse");
+        btnEnterAnalyse.setToolTipText(I18n.tr("newGame.enterAnalyse"));
+        btnEnterAnalyse.setText(I18n.tr("newGame.enterAnalyse"));
         btnEnterAnalyse.setHorizontalTextPosition(SwingConstants.CENTER);
         btnEnterAnalyse.setVerticalTextPosition(SwingConstants.BOTTOM);
         btnEnterAnalyse.setFocusable(false);
 
         JButton btnPlayBot = new JButton();
         btnPlayBot.setIcon(new FlatSVGIcon("icons/smart_toy.svg"));
-        btnPlayBot.setToolTipText("Play Bot");
-        btnPlayBot.setText("Play Bot");
+        btnPlayBot.setToolTipText(I18n.tr("newGame.playBot"));
+        btnPlayBot.setText(I18n.tr("newGame.playBot"));
         btnPlayBot.setHorizontalTextPosition(SwingConstants.CENTER);
         btnPlayBot.setVerticalTextPosition(SwingConstants.BOTTOM);
         //btnPlayBot.putClientProperty("JButton.buttonType", "toolBarButton");
@@ -58,8 +58,8 @@ public class DialogNewGame extends JDialog {
 
         JButton btnPlayUci = new JButton();
         btnPlayUci.setIcon(new FlatSVGIcon("icons/memory.svg"));
-        btnPlayUci.setToolTipText("Play Engine");
-        btnPlayUci.setText("Play Engine");
+        btnPlayUci.setToolTipText(I18n.tr("newGame.playEngine"));
+        btnPlayUci.setText(I18n.tr("newGame.playEngine"));
         btnPlayUci.setHorizontalTextPosition(SwingConstants.CENTER);
         btnPlayUci.setVerticalTextPosition(SwingConstants.BOTTOM);
         btnPlayUci.setFocusable(false);

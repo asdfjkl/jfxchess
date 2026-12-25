@@ -20,6 +20,7 @@ package org.asdfjkl.jfxchess.gui;
 
 import com.formdev.flatlaf.extras.FlatSVGIcon;
 import org.asdfjkl.jfxchess.lib.HtmlPrinter;
+import org.asdfjkl.jfxchess.lib.EcoClassifier;
 
 import javax.swing.*;
 import javax.swing.text.BadLocationException;
@@ -149,7 +150,7 @@ public class View_GameTab extends JPanel implements PropertyChangeListener {
         JButton editGameHeader = new JButton();
         editGameHeader.putClientProperty("JButton.buttonType", "toolBarButton");
         editGameHeader.setIcon(new FlatSVGIcon("icons/edit_game_header_18px.svg"));
-        editGameHeader.setToolTipText("Edit Game Data");
+        editGameHeader.setToolTipText(I18n.tr("gameTab.editGameData"));
         editGameHeader.setFocusable(false);
         editGameHeader.addActionListener(controllerUI.editGameData());
 
@@ -168,8 +169,8 @@ public class View_GameTab extends JPanel implements PropertyChangeListener {
         gameSession.addPropertyChangeListener(viewEval);
 
         JTabbedPane detailTabs = new JTabbedPane();
-        detailTabs.addTab("Moves", movesScroll);
-        detailTabs.addTab("Book", viewBook);
+        detailTabs.addTab(I18n.tr("gameTab.moves"), movesScroll);
+        detailTabs.addTab(I18n.tr("gameTab.book"), viewBook);
 
         JPanel navigationPanel = createNavigationPanel();
         JPanel centerPanel = new JPanel(new BorderLayout());
@@ -191,22 +192,22 @@ public class View_GameTab extends JPanel implements PropertyChangeListener {
         JPanel navigationPanel = new JPanel(new FlowLayout(FlowLayout.CENTER));
         JButton btnStart = createNavigationButton(
                 "icons/fast_rewind.svg",
-                "Seek To Beginning",
+                I18n.tr("gameTab.seekBeginning"),
                 controllerBoard.seekToBeginning()
         );
         JButton btnBack = createNavigationButton(
                 "icons/arrow_back.svg",
-                "Move Back",
+                I18n.tr("gameTab.moveBack"),
                 controllerBoard.moveBack()
         );
         JButton btnForward = createNavigationButton(
                 "icons/play_arrow.svg",
-                "Move Forward",
+                I18n.tr("gameTab.moveForward"),
                 controllerBoard.moveForward()
         );
         JButton btnEnd = createNavigationButton(
                 "icons/fast_forward.svg",
-                "Seek to End",
+                I18n.tr("gameTab.seekEnd"),
                 controllerBoard.seekToEnd()
         );
         navigationButtons.add(btnStart);
@@ -237,14 +238,14 @@ public class View_GameTab extends JPanel implements PropertyChangeListener {
         JPanel bottomControlBar = new JPanel(new BorderLayout());
         JPanel leftGroup = new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 2));
 
-        engineSwitch = new JToggleButton("Start Engine");
+        engineSwitch = new JToggleButton(I18n.tr("gameTab.startEngine"));
         engineSwitch.addActionListener(controllerEngine.toggleEngine(gameSession));
 
         addLineBtn = new JButton("+");
         addLineBtn.addActionListener(controllerEngine.incMultiPV(gameSession));
         removeLineBtn = new JButton("-");
         removeLineBtn.addActionListener(controllerEngine.decMultiPV(gameSession));
-        threadsBtn = new JButton("Set # Threads");
+        threadsBtn = new JButton(I18n.tr("gameTab.setThreads"));
         threadsBtn.addActionListener(controllerEngine.changeNrThreads(gameSession));
 
         engineSwitch.setFocusable(false);
@@ -260,7 +261,7 @@ public class View_GameTab extends JPanel implements PropertyChangeListener {
         JPanel rightGroup = new JPanel(new FlowLayout(FlowLayout.RIGHT, 5, 2));
         enginesBtn = new JButton();
         enginesBtn.setIcon(new FlatSVGIcon("icons/engine_18px.svg"));
-        enginesBtn.setToolTipText("Select Engine");
+        enginesBtn.setToolTipText(I18n.tr("gameTab.selectEngine"));
         enginesBtn.setFocusable(false);
         enginesBtn.addActionListener(controllerEngine.editEngines());
         rightGroup.add(enginesBtn);
@@ -351,6 +352,32 @@ public class View_GameTab extends JPanel implements PropertyChangeListener {
         if (!pgnHeaders.get("Date").isEmpty()) {
             newGameInfo += ", " + pgnHeaders.get("Date");
         }
+
+        // Find the most recent ECO-recognized position in the current game line.
+        var currentNode = gameSession.getGame().getCurrentNode();
+        var rootNode = gameSession.getGame().getRootNode();
+
+        if (currentNode != null && currentNode != rootNode) {
+            EcoClassifier.EcoLine opening = null;
+            var node = currentNode;
+
+            while (node != null && node != rootNode) {
+                if (node.getBoard() != null) {
+                    opening = EcoClassifier.getInstance().findByZobrist(
+                            node.getBoard().getZobrist());
+                    if (opening != null) {
+                        break;
+                    }
+                }
+                node = node.getParent();
+            }
+
+            String openingText = opening == null
+                    ? I18n.tr("gameTab.openingUnknown")
+                    : opening.getName() + " · " + opening.getEco();
+
+            newGameInfo += "<br>" + openingText;
+        }
         gameHeader.setText(newGameInfo + "</div></html>");
     }
 
@@ -403,11 +430,11 @@ public class View_GameTab extends JPanel implements PropertyChangeListener {
             case Model_JFXChess.MODE_PLAY_BLACK:
             case Model_JFXChess.MODE_PLAYOUT_POSITION:
             case Model_JFXChess.MODE_GAME_ANALYSIS:
-                engineSwitch.setText("Stop Engine");
+                engineSwitch.setText(I18n.tr("gameTab.stopEngine"));
                 engineSwitch.setSelected(true);
                 break;
             case Model_JFXChess.MODE_ENTER_MOVES:
-                engineSwitch.setText("Start Engine");
+                engineSwitch.setText(I18n.tr("gameTab.startEngine"));
                 engineSwitch.setSelected(false);
                 break;
             default:
@@ -533,6 +560,7 @@ public class View_GameTab extends JPanel implements PropertyChangeListener {
         }
         if ("currentGameNodeChanged".equals(propertyName)) {
             updateHighlightedMove();
+            updatePgnHeaders();
         }
         if ("gameChanged".equals(propertyName) || "treeChanged".equals(propertyName)) {
             updateGameView();

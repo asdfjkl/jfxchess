@@ -39,6 +39,7 @@ public class WinDrawLossRenderer extends JPanel implements TableCellRenderer {
     private int win;
     private int draw;
     private int loss;
+    private boolean hasStats;
 
     public WinDrawLossRenderer() {
         setOpaque(true);
@@ -52,10 +53,17 @@ public class WinDrawLossRenderer extends JPanel implements TableCellRenderer {
             setFont(table.getFont());
         }
 
-        if (value instanceof PolyglotExtEntry entry) {
-            this.win = entry.getWins();
-            this.draw = entry.getDraws();
-            this.loss = entry.getLosses();
+        hasStats = false;
+        win = draw = loss = 0;
+
+        if (value instanceof PolyglotExtEntry entry
+                && entry.getWins() >= 0
+                && entry.getDraws() >= 0
+                && entry.getLosses() >= 0) {
+            win = entry.getWins();
+            draw = entry.getDraws();
+            loss = entry.getLosses();
+            hasStats = true;
         }
 
         return this;
@@ -64,6 +72,9 @@ public class WinDrawLossRenderer extends JPanel implements TableCellRenderer {
     @Override
     protected void paintComponent(Graphics g) {
         super.paintComponent(g);
+        if (!hasStats) {
+            return;
+        }
 
         int width = getWidth();
         int height = getHeight();

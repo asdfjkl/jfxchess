@@ -43,7 +43,7 @@ public class DialogGameAnalysis extends JDialog {
     private boolean confirmed = false;
 
     public DialogGameAnalysis(Frame parent, int initialSecsPerMove, double initialThreshold) {
-        super(parent, "Game Analysis", true);
+        super(parent, I18n.tr("analysis.title"), true);
 
         int secsPerMove = Math.max(MIN_SECS_PER_MOVE, Math.min(MAX_SECS_PER_MOVE, initialSecsPerMove));
         double threshold = Double.isFinite(initialThreshold)
@@ -59,7 +59,7 @@ public class DialogGameAnalysis extends JDialog {
         gbc.gridx = 0;
         gbc.gridy = 0;
         gbc.weightx = 0;
-        main.add(new JLabel("Sec(s) per Move"), gbc);
+        main.add(new JLabel(I18n.tr("analysis.secondsPerMove")), gbc);
 
         secPerMoveSpinner = new JSpinner(
                 new SpinnerNumberModel(secsPerMove, MIN_SECS_PER_MOVE, MAX_SECS_PER_MOVE, STEP_SECS_PER_MOVE));
@@ -71,7 +71,7 @@ public class DialogGameAnalysis extends JDialog {
         gbc.gridx = 0;
         gbc.gridy = 1;
         gbc.weightx = 0;
-        main.add(new JLabel("Threshold (in pawns)"), gbc);
+        main.add(new JLabel(I18n.tr("analysis.threshold")), gbc);
 
         thresholdSpinner = new JSpinner(
                 new SpinnerNumberModel(threshold, MIN_THRESHOLD, MAX_THRESHOLD, STEP_THRESHOLD));
@@ -80,9 +80,9 @@ public class DialogGameAnalysis extends JDialog {
         main.add(thresholdSpinner, gbc);
 
         // Row 3: Analyze Players (spans both columns)
-        bothBtn = new JRadioButton("Both", true);
-        whiteBtn = new JRadioButton("White");
-        blackBtn = new JRadioButton("Black");
+        bothBtn = new JRadioButton(I18n.tr("common.both"), true);
+        whiteBtn = new JRadioButton(I18n.tr("common.white"));
+        blackBtn = new JRadioButton(I18n.tr("common.black"));
 
         ButtonGroup group = new ButtonGroup();
         group.add(bothBtn);
@@ -90,7 +90,7 @@ public class DialogGameAnalysis extends JDialog {
         group.add(blackBtn);
 
         JPanel radioPanel = new JPanel(new FlowLayout(FlowLayout.LEFT));
-        radioPanel.add(new JLabel("Analyse Players:"));
+        radioPanel.add(new JLabel(I18n.tr("analysis.players")));
         radioPanel.add(bothBtn);
         radioPanel.add(whiteBtn);
         radioPanel.add(blackBtn);
@@ -102,8 +102,8 @@ public class DialogGameAnalysis extends JDialog {
         main.add(radioPanel, gbc);
 
         // Buttons panel
-        JButton ok = new JButton("OK");
-        JButton cancel = new JButton("Cancel");
+        JButton ok = new JButton(I18n.tr("common.ok"));
+        JButton cancel = new JButton(I18n.tr("common.cancel"));
 
         JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT));
         buttons.add(ok);

@@ -58,8 +58,8 @@ public class Controller_Engine implements PropertyChangeListener {
     // Book depth by strength: Elo <= tier[i] -> book stops after plies[i]
     private static final int[] BOOK_ELO_TIERS = {1400, 1600, 1800, 2000, 2200};
     private static final int[] BOOK_MAX_PLIES = {10, 12, 14, 16, 18};
-    private static final String MSG_NO_MOVES_TO_ANALYZE = "No moves to analyze";
-    private static final String MSG_GAME_ANALYSIS_FINISHED = "Game Analysis Finished";
+    private static final String MSG_NO_MOVES_TO_ANALYZE = I18n.tr("engine.no.moves");
+    private static final String MSG_GAME_ANALYSIS_FINISHED = I18n.tr("engine.analysis.finished");
     private static final String COMMENT_LAST_BOOK_MOVE = "last book move";
     private static final String FLAG_TRUE = "true";
     private static final String MATE_WHITE_PREFIX = "#";
@@ -71,13 +71,12 @@ public class Controller_Engine implements PropertyChangeListener {
     private static final String RESULT_WHITE_WINS = "1-0";
     private static final String RESULT_BLACK_WINS = "0-1";
     private static final String RESULT_DRAW = "1/2-1/2";
-    private static final String MSG_CHECKMATE = "Checkmate";
-    private static final String MSG_STALEMATE = "Stalemate";
-    private static final String MSG_DRAW_THREEFOLD = "Draw (Threefold Repetition)";
-    private static final String MSG_DRAW_INSUFFICIENT = "Draw (Insufficient material for checkmate)";
-    private static final String MSG_ENGINE_START_FAILED =
-            "Could not start engine. Please check the engine binary path.";
-    private static final String TITLE_ENGINE_ERROR = "Engine Error";
+    private static final String MSG_CHECKMATE = I18n.tr("engine.checkmate");
+    private static final String MSG_STALEMATE = I18n.tr("engine.stalemate");
+    private static final String MSG_DRAW_THREEFOLD = I18n.tr("engine.draw.threefold");
+    private static final String MSG_DRAW_INSUFFICIENT = I18n.tr("engine.draw.insufficient");
+    private static final String MSG_ENGINE_START_FAILED = I18n.tr("engine.start.failed");
+    private static final String TITLE_ENGINE_ERROR = I18n.tr("engine.error.title");
 
     enum StartResult {
         STARTED,
@@ -663,7 +662,7 @@ public class Controller_Engine implements PropertyChangeListener {
     public ActionListener startNewGame() {
         return e -> {
             model.setShortcutsEnabled(false);
-            DialogNewGame dlg = new DialogNewGame(model.mainFrameRef, "New Game");
+            DialogNewGame dlg = new DialogNewGame(model.mainFrameRef, I18n.tr("menu.newGame"));
             dlg.setDefaultCloseOperation(JDialog.DISPOSE_ON_CLOSE);
             dlg.setVisible(true);
             model.setShortcutsEnabled(true);
@@ -1375,13 +1374,13 @@ public class Controller_Engine implements PropertyChangeListener {
         if ((session.getMode() == Model_JFXChess.MODE_PLAY_WHITE) || (session.getMode() == Model_JFXChess.MODE_PLAY_BLACK)) {
             if (session.getMode() == Model_JFXChess.MODE_PLAY_WHITE) {
                 if (session.getGame().getCurrentNode().getBoard().turn == CONSTANTS.WHITE) {
-                    String msg = playInfo.replace("MESSAGE", "Your turn - White to move");
+                    String msg = playInfo.replace("MESSAGE", I18n.tr("engine.play.yourTurn.white"));
                     session.setCurrentEngineInfo(msg);
                     if (session == model.getGameSession()) {
                         model.setCurrentEngineInfo(msg);
                     }
                 } else {
-                    String msg = playInfo.replace("MESSAGE", "thinking...");
+                    String msg = playInfo.replace("MESSAGE", I18n.tr("engine.play.thinking"));
                     session.setCurrentEngineInfo(msg);
                     if (session == model.getGameSession()) {
                         model.setCurrentEngineInfo(msg);
@@ -1390,13 +1389,13 @@ public class Controller_Engine implements PropertyChangeListener {
             }
             if (session.getMode() == Model_JFXChess.MODE_PLAY_BLACK) {
                 if (session.getGame().getCurrentNode().getBoard().turn == CONSTANTS.BLACK) {
-                    String msg = playInfo.replace("MESSAGE", "Your turn - Black to move");
+                    String msg = playInfo.replace("MESSAGE", I18n.tr("engine.play.yourTurn.black"));
                     session.setCurrentEngineInfo(msg);
                     if (session == model.getGameSession()) {
                         model.setCurrentEngineInfo(msg);
                     }
                 } else {
-                    String msg = playInfo.replace("MESSAGE", "thinking...");
+                    String msg = playInfo.replace("MESSAGE", I18n.tr("engine.play.thinking"));
                     session.setCurrentEngineInfo(msg);
                     if (session == model.getGameSession()) {
                         model.setCurrentEngineInfo(msg);
