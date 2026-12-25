@@ -38,6 +38,14 @@ Once in a while I blog about the development of JFXChess at my [blog](https://bu
 
 ## Changelog
 
+Version 27.1.0 (January 2027)
+ * player reports with Elo charts, opening statistics, and PDF/DOCX export
+ * full read/write and import/export across .pgn, .si5, .cbh, and .2cbh databases
+ * live view (real-time position search) for .si5 databases
+ * fast Polyglot opening book creation from databases
+ * macOS (.dmg) and Linux AppImage support
+ * various bugfixes
+
 Version 26.12.0 (December 2026)
  * fast position search in large databases
  * improved .si5 read/write/search speed

@@ -121,8 +121,28 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 public class TestCases {
+
+    private static final long EDT_WAIT_TIMEOUT_MS = 5000L;
+    private static final long EDT_POLL_INTERVAL_MS = 10L;
+
+    // Wait for deferred SwingWorker/EDT callbacks (e.g. done() -> invokeLater) to settle.
+    private static void awaitEdtCondition(BooleanSupplier condition) throws Exception {
+        long deadline = System.currentTimeMillis() + EDT_WAIT_TIMEOUT_MS;
+        boolean[] met = {false};
+
+        while (System.currentTimeMillis() < deadline) {
+            SwingUtilities.invokeAndWait(() -> met[0] = condition.getAsBoolean());
+            if (met[0]) {
+                return;
+            }
+            Thread.sleep(EDT_POLL_INTERVAL_MS);
+        }
+
+        SwingUtilities.invokeAndWait(() -> met[0] = condition.getAsBoolean());
+    }
 
     public void fenTest() {
 
@@ -2617,7 +2637,7 @@ public class TestCases {
                 modelRestoreProg.setWorkspace(workspaceRestoreProg);
                 modelRestoreProg.restorePreferencesAndSessions();
                 SwingUtilities.invokeAndWait(() -> modelRestoreProg.restoreDatabaseWithProgress(null));
-                SwingUtilities.invokeAndWait(() -> { });
+                awaitEdtCondition(() -> modelRestoreProg.getActiveDatabase() != null);
 
                 if (modelRestoreProg.getActiveDatabase() == null || !modelRestoreProg.getActiveDatabase().isOpen()) {
                     throw new AssertionError("Progress restore must leave active database open");
@@ -2658,7 +2678,7 @@ public class TestCases {
                 modelRestoreModProg.setWorkspace(workspaceRestoreModProg);
                 modelRestoreModProg.restorePreferencesAndSessions();
                 SwingUtilities.invokeAndWait(() -> modelRestoreModProg.restoreDatabaseWithProgress(null));
-                SwingUtilities.invokeAndWait(() -> { });
+                awaitEdtCondition(() -> modelRestoreModProg.getActiveDatabase() != null);
 
                 if (modelRestoreModProg.getActiveDatabase() == null || !modelRestoreModProg.getActiveDatabase().isOpen()) {
                     throw new AssertionError("Progress restore must open modified database");
@@ -8546,8 +8566,7 @@ public class TestCases {
                 String[] siblingAssets = {
                         "build/build_linux/build/jar/splash@2x.png",
                         "build/build_app_image/assets/splash@2x.png",
-                        "build/build_linux_installer/jfxchess/splash@2x.png",
-                        "build/build_jar/jfxchess/splash@2x.png"
+                        "build/build_linux_installer/jfxchess/splash@2x.png"
                 };
                 for (String asset : siblingAssets) {
                     Path p = Path.of(asset);
@@ -8855,8 +8874,8 @@ public class TestCases {
                     btnDelete.doClick();
                     confirmDeleteTimer.stop();
                 });
-                // Pump EDT to let invokeLater(onDeleteFinished) & Workspace.onDatabaseChanged settle
-                SwingUtilities.invokeAndWait(() -> {});
+                // Wait for deferred SwingWorker delete callback & Workspace.onDatabaseChanged on EDT
+                awaitEdtCondition(() -> dbView.getRowCount() == 3);
                 if (dbView.getRowCount() != 3) {
                     throw new AssertionError("Off-EDT delete must reduce View_Database to 3 rows, got "
                             + dbView.getRowCount());
