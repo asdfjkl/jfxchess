@@ -4899,7 +4899,8 @@ public final class TestGuiAndEngineRegressions {
             int[] playModes = {
                 Model_JFXChess.MODE_PLAY_WHITE,
                 Model_JFXChess.MODE_PLAY_BLACK,
-                Model_JFXChess.MODE_PLAYOUT_POSITION
+                Model_JFXChess.MODE_PLAYOUT_POSITION,
+                Model_JFXChess.MODE_GAME_ANALYSIS
             };
             for (int playMode : playModes) {
                 session.setMode(playMode);
