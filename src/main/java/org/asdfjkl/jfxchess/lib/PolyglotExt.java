@@ -270,7 +270,17 @@ public class PolyglotExt {
       has been played (popular moves are preferred)
      */
     public String getRandomMove(long zobrist) {
-        ArrayList<PolyglotExtEntry> entries = findEntries(zobrist);
+        return pickWeightedMove(findEntries(zobrist));
+    }
+
+    public String getRandomMove(Board board) {
+        if (board == null) {
+            return null;
+        }
+        return pickWeightedMove(findEntries(board));
+    }
+
+    private String pickWeightedMove(ArrayList<PolyglotExtEntry> entries) {
         if (entries.isEmpty()) {
             return null;
         }

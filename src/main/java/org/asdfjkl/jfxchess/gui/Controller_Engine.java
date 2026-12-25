@@ -1028,11 +1028,12 @@ public class Controller_Engine implements PropertyChangeListener {
         }
         session.cancelPendingBookMove();
         // first check if we can apply a bookmove
-        long zobrist = session.getGame().getCurrentNode().getBoard().getZobrist();
+        Board currentBoard = session.getGame().getCurrentNode().getBoard();
+        long zobrist = currentBoard.getZobrist();
         int currentDepth = session.getGame().getCurrentNode().getDepth();
         boolean maxDepthReached = currentDepth > bookMaxPliesForEngine(session.getActiveEngine());
 
-        String bookMove = model.extBook.getRandomMove(zobrist);
+        String bookMove = model.extBook.getRandomMove(currentBoard);
         if ((bookMove != null) && (!maxDepthReached)) {
             // Delay book move on the Swing EDT so board/UI mutations stay thread-safe.
             long rawDelayMs = (long) session.getComputerThinkTimeSecs() * MS_PER_SECOND;
