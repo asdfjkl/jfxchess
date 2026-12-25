@@ -139,6 +139,10 @@ public class View_MainFrame extends JFrame
                     if (activeWin != null && activeWin != View_MainFrame.this) {
                         return false;
                     }
+                    // Let Swing menus and popups handle navigation keys while open.
+                    if (MenuSelectionManager.defaultManager().getSelectedPath().length > 0) {
+                        return false;
+                    }
                     KeyStroke ks = KeyStroke.getKeyStrokeForEvent(e);
                     ActionListener a = shortcuts.get(ks);
                     if (a != null) {

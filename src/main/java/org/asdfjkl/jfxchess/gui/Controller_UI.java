@@ -554,21 +554,39 @@ public class Controller_UI {
 
     public ActionListener editComment() {
         return e -> {
-            model.setShortcutsEnabled(false);
-            DialogEditComment dlgComment = new DialogEditComment(model.mainFrameRef, "Edit Comment");
             GameNode currentNode = model.getGame().getCurrentNode();
-            dlgComment.setText(currentNode.getComment());
-            dlgComment.setVisible(true);
-            model.setShortcutsEnabled(true);
-            if(dlgComment.isConfirmed()) {
-                // filter text elements that must not appear in PGN comment, like { } etc.
-                String newComment = dlgComment.getText();
-                newComment = newComment.replace('\n', ' ');
-                newComment = newComment.replace('{', ' ');
-                newComment = newComment.replace('}', ' ');
-                newComment = newComment.replace('\r', ' ');
-                model.setComment(newComment);
+            if (currentNode != null) {
+                editCommentForNode(currentNode.getId());
             }
         };
+    }
+
+    public ActionListener editComment(int nodeId) {
+        return e -> editCommentForNode(nodeId);
+    }
+
+    private void editCommentForNode(int nodeId) {
+        GameNode targetNode = model.getGame().findNodeById(nodeId);
+        if (targetNode == null) {
+            return;
+        }
+        DialogEditComment dlgComment;
+        model.setShortcutsEnabled(false);
+        try {
+            dlgComment = new DialogEditComment(model.mainFrameRef, "Edit Comment");
+            dlgComment.setText(targetNode.getComment());
+            dlgComment.setVisible(true);
+        } finally {
+            model.setShortcutsEnabled(true);
+        }
+        if (dlgComment.isConfirmed()) {
+            // filter text elements that must not appear in PGN comment, like { } etc.
+            String newComment = dlgComment.getText();
+            newComment = newComment.replace('\n', ' ');
+            newComment = newComment.replace('{', ' ');
+            newComment = newComment.replace('}', ' ');
+            newComment = newComment.replace('\r', ' ');
+            model.setComment(nodeId, newComment);
+        }
     }
 }

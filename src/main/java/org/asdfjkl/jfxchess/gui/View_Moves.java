@@ -246,7 +246,7 @@ public class View_Moves extends JEditorPane implements PropertyChangeListener {
         contextMenu.add(deleteAllBoardMarkings);
         contextMenu.add(deleteAllVariants);
 
-        addEditComment.addActionListener(controller_UI.editComment());
+        addEditComment.addActionListener(controller_UI.editComment(nodeId));
         deleteComment.addActionListener(controller_UI.deleteComment(nodeId));
         blunder.addActionListener(controller_UI.addMoveAnnotation(nodeId, CONSTANTS.NAG_BLUNDER));
         mistake.addActionListener(controller_UI.addMoveAnnotation(nodeId, CONSTANTS.NAG_MISTAKE));
