@@ -743,6 +743,16 @@ public final class TestCoreRulesAndSearch {
             assertEquals("e8c8", extBc.get(1).getMove(), "PolyglotExt rewrites Black O-O-O");
             assertEquals("O-O-O", extBc.get(1).getSan(), "PolyglotExt SAN for Black O-O-O");
 
+            // Regression B13: getRandomMove(Board) must preserve non-king e1h1/e1a1 and rewrite king castling.
+            for (int i = 0; i < 20; i++) {
+                String randWq = ext.getRandomMove(whiteQueenBoard);
+                assertTrue("e1h1".equals(randWq) || "e1a1".equals(randWq),
+                        "getRandomMove(Board) must preserve non-king Qe1-h1/Qe1-a1, got " + randWq);
+                String randWc = ext.getRandomMove(whiteCastleBoard);
+                assertTrue("e1g1".equals(randWc) || "e1c1".equals(randWc),
+                        "getRandomMove(Board) must rewrite White king castling, got " + randWc);
+            }
+
             List<PolyglotExtEntry> extStart = ext.findEntries(startBoard);
             assertEquals(4, extStart.size(), "PolyglotExt startpos entry count");
             assertEquals(count4B, extStart.get(0).getPosCount(), "Highest unsigned uint32 count sorts 1st");
