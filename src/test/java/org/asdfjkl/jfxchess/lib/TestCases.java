@@ -4771,6 +4771,25 @@ public class TestCases {
             guardPos.listPos[0] = -1;
             guardPos.doMove(4, 2, ScidPosition.EMPTY, false, true); // missing a1 rook (listPos[0] == -1)
 
+            // 7b2. Regression B17: Scid5MoveEncoder.encode(Game) handles null rootBoard + SetUp=1
+            // and ignores stale/invalid [FEN] when rootBoard is standard startpos.
+            Game nullBoardGame = new Game();
+            nullBoardGame.setHeader("SetUp", "1");
+            Scid5EncodeResult nullBoardEnc = Scid5MoveEncoder.encode(nullBoardGame);
+            if ((nullBoardEnc.flags & Scid5GameInfo.FLAG_CUSTOM_START) != 0) {
+                throw new AssertionError("Null rootBoard + SetUp=1 without valid FEN must not set FLAG_CUSTOM_START");
+            }
+
+            Game staleFenGame = new Game();
+            staleFenGame.getRootNode().setBoard(new Board(true));
+            staleFenGame.setHeader("SetUp", "1");
+            staleFenGame.setHeader("FEN", "invalid-fen-data");
+            staleFenGame.applyMove(new Move("e2e4"));
+            Scid5EncodeResult staleFenEnc = Scid5MoveEncoder.encode(staleFenGame);
+            if ((staleFenEnc.flags & Scid5GameInfo.FLAG_CUSTOM_START) != 0) {
+                throw new AssertionError("Initial rootBoard must ignore stale [FEN] header in encode(Game)");
+            }
+
             // 7c. Scid5StreamEncoder: invalid [FEN] fallback & movetext result persistence.
             String badFenPgn = "[Event \"Bad FEN Fallback\"]\n"
                     + "[White \"W\"]\n"
