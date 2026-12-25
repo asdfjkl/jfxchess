@@ -2592,6 +2592,27 @@ public class TestCases {
             }
             closeQuietly(modelRestore.getActiveDatabase());
 
+            // Scenario A2: Progress-dialog restore preserves linked session after deferred done()
+            if (!java.awt.GraphicsEnvironment.isHeadless()) {
+                Model_JFXChess modelRestoreProg = new Model_JFXChess();
+                Workspace workspaceRestoreProg = new Workspace();
+                modelRestoreProg.setWorkspace(workspaceRestoreProg);
+                modelRestoreProg.restorePreferencesAndSessions();
+                SwingUtilities.invokeAndWait(() -> modelRestoreProg.restoreDatabaseWithProgress(null));
+                SwingUtilities.invokeAndWait(() -> { });
+
+                if (modelRestoreProg.getActiveDatabase() == null || !modelRestoreProg.getActiveDatabase().isOpen()) {
+                    throw new AssertionError("Progress restore must leave active database open");
+                }
+                if (workspaceRestoreProg.getSessions().get(0).getPgnSourceReference() == null) {
+                    throw new AssertionError("Progress restore must keep unmodified s1 linked");
+                }
+                if (modelRestoreProg.isDatabaseModifiedWarning()) {
+                    throw new AssertionError("Progress restore must not warn when timestamp matches");
+                }
+                closeQuietly(modelRestoreProg.getActiveDatabase());
+            }
+
             // Scenario B: Last modified time changed on disk
             Files.setLastModifiedTime(path, java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() + 60000));
             Model_JFXChess modelRestoreMod = new Model_JFXChess();
@@ -2611,6 +2632,29 @@ public class TestCases {
                 }
             }
             closeQuietly(modelRestoreMod.getActiveDatabase());
+
+            // Scenario B2: Progress-dialog restore sets modified warning & detaches sessions after deferred done()
+            if (!java.awt.GraphicsEnvironment.isHeadless()) {
+                Model_JFXChess modelRestoreModProg = new Model_JFXChess();
+                Workspace workspaceRestoreModProg = new Workspace();
+                modelRestoreModProg.setWorkspace(workspaceRestoreModProg);
+                modelRestoreModProg.restorePreferencesAndSessions();
+                SwingUtilities.invokeAndWait(() -> modelRestoreModProg.restoreDatabaseWithProgress(null));
+                SwingUtilities.invokeAndWait(() -> { });
+
+                if (modelRestoreModProg.getActiveDatabase() == null || !modelRestoreModProg.getActiveDatabase().isOpen()) {
+                    throw new AssertionError("Progress restore must open modified database");
+                }
+                if (!modelRestoreModProg.isDatabaseModifiedWarning()) {
+                    throw new AssertionError("Progress restore must set databaseModifiedWarning when file changed");
+                }
+                for (GameSession sess : workspaceRestoreModProg.getSessions()) {
+                    if (sess.getPgnSourceReference() != null) {
+                        throw new AssertionError("Progress restore must detach sessions when file changed");
+                    }
+                }
+                closeQuietly(modelRestoreModProg.getActiveDatabase());
+            }
 
             // Scenario C: File missing
             Files.deleteIfExists(path);

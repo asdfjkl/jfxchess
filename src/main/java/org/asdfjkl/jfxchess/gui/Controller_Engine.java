@@ -945,11 +945,6 @@ public class Controller_Engine implements PropertyChangeListener {
             return;
         }
 
-        game.removeAllComments();
-        game.removeAllVariants();
-        game.removeAllAnnotations();
-        session.resetAnalysisState();
-
         Engine analysisEngine = model.selectedAnalysisEngine.makeCopy();
         if (analysisEngine.supportsUciLimitStrength()) {
             analysisEngine.setUciLimitStrength(false);
@@ -961,15 +956,21 @@ public class Controller_Engine implements PropertyChangeListener {
         if (session == model.getGameSession()) {
             model.activeEngine = analysisEngine;
         }
-        restartEngine(session, analysisEngine);
+
+        StartResult startResult = restartEngine(session, analysisEngine);
+        if (startResult == StartResult.MISSING_BINARY && model.mainFrameRef != null) {
+            handleMissingEngine(session);
+            return;
+        }
         setMultiPV(session, GAME_ANALYSIS_MULTIPV);
 
+        game.removeAllComments();
+        game.removeAllVariants();
+        game.removeAllAnnotations();
+        session.resetAnalysisState();
+
         session.setFlipBoard(false);
-        if (session == model.getGameSession()) {
-            model.setBlockGUI(true);
-        } else {
-            session.setBlockGui(true);
-        }
+        setSessionBlockGui(session, GuiLock.LOCK);
 
         game.goToRoot();
         session.seekToEnd();

@@ -20,6 +20,7 @@ package org.asdfjkl.jfxchess.lib;
 
 import com.formdev.flatlaf.FlatDarkLaf;
 import com.formdev.flatlaf.FlatLightLaf;
+import org.asdfjkl.jfxchess.gui.ChessCreateBookWorker;
 import org.asdfjkl.jfxchess.gui.ChessReplaceGameWorker;
 import org.asdfjkl.jfxchess.gui.ChessSaveGameWorker;
 import org.asdfjkl.jfxchess.gui.ChessScanWorker;
@@ -2165,6 +2166,28 @@ public final class TestPlayerReport {
                     }) {
                         @Override
                         protected String doInBackground() {
+                            awaitLatch(opened);
+                            return super.doInBackground();
+                        }
+                    });
+
+            // 7. ChessCreateBookWorker
+            Path bookOut = pgnPath.getParent().resolve("done_order_book.bin");
+            BookBuildOptions bookOpts = new BookBuildOptions(
+                    BookBuildOptions.DepthMode.FIXED_PLIES,
+                    BookBuildOptions.DEFAULT_MAX_PLIES,
+                    BookBuildOptions.CountFilterMode.DISABLED,
+                    BookBuildOptions.DEFAULT_MIN_COUNT,
+                    BookBuildOptions.PercentFilterMode.DISABLED,
+                    BookBuildOptions.DEFAULT_MIN_PERCENT);
+            List<GameInfo> bookGames = new ArrayList<>(pgnDb.getIndex());
+            verifyWorkerDoneOrder("ChessCreateBookWorker", (opened, doneCb) ->
+                    new ChessCreateBookWorker(pgnDb, bookGames, bookOut, bookOpts, null, result -> {
+                        assertTrue(result != null && !result.isCancelled(), "Create book worker must succeed");
+                        doneCb.run();
+                    }) {
+                        @Override
+                        protected BookBuildResult doInBackground() throws Exception {
                             awaitLatch(opened);
                             return super.doInBackground();
                         }
