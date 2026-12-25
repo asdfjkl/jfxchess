@@ -2797,6 +2797,26 @@ public class TestCases {
             }
             workspace.closeAndRemoveDatabase(cbhPath);
 
+            // 2b. Opening an orphan companion file must fail without truncating it.
+            Path orphanSg5 = tempDir.resolve("orphan_only.sg5");
+            byte[] sentinelBytes = new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 };
+            Files.write(orphanSg5, sentinelBytes);
+            boolean threwOrphan = false;
+            try {
+                workspace.getOrCreateDatabase(orphanSg5);
+            } catch (RuntimeException expected) {
+                threwOrphan = true;
+            }
+            if (!threwOrphan) {
+                throw new AssertionError("Opening orphan .sg5 without .si5 must throw");
+            }
+            if (!java.util.Arrays.equals(sentinelBytes, Files.readAllBytes(orphanSg5))) {
+                throw new AssertionError("Orphan .sg5 companion bytes must not be truncated");
+            }
+            if (Files.exists(tempDir.resolve("orphan_only.si5"))) {
+                throw new AssertionError("Missing .si5 header must not be created for orphan companion");
+            }
+
             // 3. Switch DB A -> DB B via setActiveDatabase must detach DB A sessions and close DB A.
             ChessDatabase dbA = workspace.getOrCreateDatabase(cbhPath);
             dbA.scanGames();
