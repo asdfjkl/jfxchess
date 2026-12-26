@@ -164,17 +164,18 @@ Contributions are welcome. To keep reviews fast and maintainable, every pull req
  
 ## Keyboard Shortcuts
 
-- CTRL + N : New Game
-- CTRL + O : Open File (.pgn)
-- CTRL + S : Save Game
-- CTRL + C : Copy Game (.pgn) to clipboard
-- CTRL + V : Paste Game (.pgn) or position (FEN) from clipboard
-- CTRL + E : Setup new position
-- CTRL + F : Flip Board
-- CTRL + A : Start Engine
-- CTRL + M : Stop Engine
-- CTRL + RIGHT ARROW : Load next game (when .pgn has been opened)
-- CTRL + LEFT ARROW : Load previous game (when .pgn has been opened)
+On macOS, use `Cmd` instead of `Ctrl` (and `Cmd + K` to stop the engine, since `Cmd + M` is reserved by macOS for minimizing windows).
+
+- `Ctrl + O` (`Cmd + O`) : Open Database (`.pgn`, `.si5`)
+- `Ctrl + S` (`Cmd + S`) : Save Game
+- `Ctrl + C` (`Cmd + C`) : Copy Game (PGN) to clipboard
+- `Ctrl + V` (`Cmd + V`) : Paste Game (PGN) or position (FEN) from clipboard
+- `Ctrl + E` (`Cmd + E`) : Setup Position
+- `Ctrl + F` (`Cmd + F`) : Flip Board
+- `Ctrl + A` (`Cmd + A`) : Start Engine
+- `Ctrl + M` (`Cmd + K`) : Stop Engine
+- `Left Arrow` / `Right Arrow` : Move back / Move forward
+- `Home` / `End` : Jump to start / end of game
 
 ## Build
 
