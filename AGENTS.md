@@ -18,7 +18,7 @@ The application supports tabbed game sessions, UCI engine integration
 | `src/main/java/org/asdfjkl/jfxchess/lib` | Chess domain logic: 10x12 mailbox board, legal move generation, game tree (`Game`, `GameNode`), FEN/PGN parsing/printing, Polyglot opening books, and test suite. Keep this package independent of Swing. |
 | `src/main/java/org/asdfjkl/jfxchess/gui` | Swing presentation and application layer. Manages workspaces, tabbed game sessions, controllers, dialogs, engine processes, and user preferences. |
 | `src/main/resources` | Runtime classpath assets: SVG/PNG icons, piece vector sets (Merida, Old, USCF), and bot portraits. Preserve paths and attributions. |
-| `build` | Platform packaging scripts and configurations: Linux `.deb`, generic JAR, and Windows `jpackage` / Inno Setup (`winSetup.iss`). |
+| `build` | Platform packaging scripts and manifests: Linux `.deb`, AppImage, universal `.tar.gz` installer, macOS `.dmg`, and Windows `jpackage` / Inno Setup (`winSetup.iss`). |
 | `docs` | Static GitHub Pages documentation and project website. |
 | `target` | Maven build output; generated and ignored. Never edit or commit it. |
 
@@ -126,18 +126,36 @@ The GUI is structured around a clean, tabbed session and workspace architecture:
 
 ## Packaging
 
-- Run packaging scripts from within the `build/` directory:
-  - Linux DEB: `build/build_deb.sh`
-  - macOS DMG: `build/build_macos.sh`
-  - Generic JAR: `build/build_jar.sh`
-  - Windows Inno Setup & jpackage: `build/build_win.bat` (creates installer via `winSetup.iss`)
+- Run packaging scripts from within the `build/` directory (each target has a
+  matching `clean_*.sh` / `clean_win.bat` script and a `*_files.txt` manifest
+  listing manually placed engine/book binaries):
+  - Linux DEB: `build/build_deb.sh` (cached Temurin 21 `jlink` + `jpackage` +
+    dependency audit; output in `build/build_linux/output/`; clean via
+    `build/clean_deb.sh [--purge-jdk]`; manifest: `build/linux_files.txt`)
+  - Linux AppImage: `build/build_app_image.sh` (Ubuntu 22.04 + Temurin 21
+    Docker container; output in `build/app-image/`; clean via
+    `build/clean_app_image.sh`; manifest: `build/app_image_files.txt`)
+  - Universal Linux installer: `build/build_linux_installer.sh` (creates
+    `build/build_linux_installer/jfxchess-setup-linux.tar.gz`; clean via
+    `build/clean_linux_installer.sh`; manifest: `build/linux_installer_files.txt`)
+  - macOS DMG: `build/build_macos.sh` (macOS JDK 21 `jlink` + `jpackage`,
+    extracts/signs FlatLaf dylib, ad-hoc or `MAC_SIGN_IDENTITY` signing; output
+    in `build/build_macos/output/`; clean via `build/clean_macos.sh`; manifest:
+    `build/macos_install_files.txt`)
+  - Windows app-image & installer: `build/build_win.bat` (`jpackage` app-image
+    in `build/build_win/output/`, installer via Inno Setup `build/winSetup.iss`;
+    clean via `build/clean_win.bat`; manifest: `build/win_files.txt`)
 - `src/main/java/org/asdfjkl/jfxchess/lib/AppVersion.java` is the single source of truth
   for the application version. After changing `MAJOR`, `MINOR`, or `PATCH`, run
-  `java build/SyncVersion.java` to update `pom.xml`, `README.md`, and all packaging files
+  `java build/SyncVersion.java` to update `pom.xml`, `README.md`, `build/winSetup.iss`,
+  `build/build_deb.sh`, `build/build_macos.sh`, and `build/build_win.bat`
   (`--check` verifies zero drift).
-- Do not check in generated packaging directories (`build/build_win/output`,
-  `build/build_win/jar`, `build/build_macos/staging`, `build/build_macos/runtime`,
-  `build/build_macos/app-image`, `build/build_macos/output/*.dmg`).
+- Do not check in generated build outputs or manually placed engine/book binaries
+  (`build/app-image`, `build/build_linux/runtime`, `build/build_linux/output/*.deb`,
+  `build/build_linux/build/jar/*.jar`, `build/build_linux_installer/jfxchess-setup-linux.tar.gz`,
+  `build/build_linux_installer/jfxchess/*.jar`, `build/build_win/output`,
+  `build/build_win/jar/*.jar`, `build/build_win/JFXChessSetup`, `build/build_macos/staging`,
+  `build/build_macos/runtime`, `build/build_macos/app-image`, `build/build_macos/output/*.dmg`).
 
 ## Change validation and testing
 
