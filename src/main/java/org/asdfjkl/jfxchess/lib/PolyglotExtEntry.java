@@ -39,6 +39,9 @@ package org.asdfjkl.jfxchess.lib;
  */
 
 public class PolyglotExtEntry {
+
+    public static final int STAT_UNAVAILABLE = -1;
+
     long key;
     int move;
     long count;

@@ -99,6 +99,7 @@ public class Model_JFXChess {
     // on the computer's turn
 
     public PolyglotExt extBook = new PolyglotExt();
+    private Polyglot standardBook = new Polyglot();
 
     private int defaultAnalysisThinkTimeSecs = DEFAULT_ANALYSIS_SECS;
     private double defaultAnalysisThreshold = DEFAULT_ANALYSIS_THRESHOLD;
@@ -113,6 +114,7 @@ public class Model_JFXChess {
     private List<Integer> pendingRestoredDbIndices = new ArrayList<>();
 
     private String extBookPath = "";
+    private String selectedBookPath = "";
     public int maxCpus = Runtime.getRuntime().availableProcessors();
     BoardStyle boardStyle;
 
@@ -201,6 +203,7 @@ private boolean shortcutsEnabled = true;
         } else {
             extBookPath = "";
         }
+        selectedBookPath = extBookPath;
     }
 
 
@@ -214,19 +217,49 @@ private boolean shortcutsEnabled = true;
     }
 
     public void setBook(File bookPath) {
-        if (bookPath != null && bookPath.exists()) {
-            extBook.loadBook(bookPath);
-            extBookPath = bookPath.getAbsolutePath();
+        loadBookFile(bookPath);
+    }
+
+    // Load a standard 16-byte Polyglot or 18-byte PolyglotExt opening book; keep extBook intact for engine play.
+    public boolean loadBookFile(File bookPath) {
+        Polyglot.BookFormat format = Polyglot.detectFormat(bookPath);
+        if (format == Polyglot.BookFormat.STANDARD) {
+            Polyglot candidate = new Polyglot();
+            candidate.loadBook(bookPath);
+            if (!candidate.readFile) {
+                return false;
+            }
+            standardBook = candidate;
+            selectedBookPath = bookPath.getAbsolutePath();
+            pcs.firePropertyChange("bookChanged", null, null);
+            return true;
         }
-        pcs.firePropertyChange("bookChanged", null, null);
+
+        if (format == Polyglot.BookFormat.EXTENDED) {
+            PolyglotExt candidate = new PolyglotExt();
+            candidate.loadBook(bookPath);
+            if (!candidate.readFile) {
+                return false;
+            }
+            extBook = candidate;
+            extBookPath = bookPath.getAbsolutePath();
+            selectedBookPath = extBookPath;
+            standardBook = new Polyglot();
+            pcs.firePropertyChange("bookChanged", null, null);
+            return true;
+        }
+
+        return false;
     }
 
     // Return loaded opening book filename (e.g. "extbook.bin"), or empty if none.
     public String getBookFileName() {
-        if (!extBook.readFile || extBookPath == null || extBookPath.isEmpty()) {
+        if (selectedBookPath == null || selectedBookPath.isEmpty()) {
             return "";
         }
-        return new File(extBookPath).getName();
+        boolean loaded = standardBook.readFile
+                || (extBook.readFile && selectedBookPath.equals(extBookPath));
+        return loaded ? new File(selectedBookPath).getName() : "";
     }
 
     // Lookup opening book entries with SAN resolved for the session's current board.
@@ -240,6 +273,9 @@ private boolean shortcutsEnabled = true;
             return new ArrayList<>();
         }
 
+        if (standardBook.readFile) {
+            return standardBook.findEntries(board);
+        }
         return extBook.findEntries(board);
     }
 
@@ -1045,7 +1081,7 @@ private boolean shortcutsEnabled = true;
 
         data.lastOpenDir = (lastOpenedDirPath != null) ? lastOpenedDirPath.toString() : "";
         data.lastSaveDir = (lastSaveDirPath != null) ? lastSaveDirPath.toString() : "";
-        data.openingBook = (extBookPath != null) ? extBookPath : "";
+        data.openingBook = (selectedBookPath != null) ? selectedBookPath : "";
 
         if (activeDatabase != null && activeDatabase.isOpen()
                 && activeDatabase.getFilename() != null && !activeDatabase.getFilename().isBlank()) {
@@ -1164,12 +1200,13 @@ private boolean shortcutsEnabled = true;
         }
         if (savedBookPath != null && !savedBookPath.isBlank()) {
             File savedBookFile = new File(savedBookPath);
-            if (savedBookFile.exists()) {
+            if (savedBookFile.isFile()) {
                 String absPath = savedBookFile.getAbsolutePath();
-                if (!extBook.readFile || !absPath.equals(extBookPath)) {
-                    extBook.loadBook(savedBookFile);
+                boolean alreadyLoaded = absPath.equals(selectedBookPath)
+                        && (standardBook.readFile || extBook.readFile);
+                if (!alreadyLoaded) {
+                    loadBookFile(savedBookFile);
                 }
-                extBookPath = absPath;
             }
         }
     }

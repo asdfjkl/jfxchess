@@ -20,14 +20,35 @@ package org.asdfjkl.jfxchess.lib;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Comparator;
 
 public class Polyglot {
 
+    public enum BookFormat {
+        STANDARD,
+        EXTENDED,
+        UNKNOWN
+    }
+
     private static final int ENTRY_SIZE = 16;
+    private static final int EXT_ENTRY_SIZE = 18;
+    private static final int FORMAT_SAMPLE_BYTES = 9216;
+    private static final int KEY_BYTES = 8;
+    private static final int MOVE_OFFSET = 8;
+    private static final int EXT_COUNT_OFFSET = 10;
+    private static final int EXT_WHITE_WIN_OFFSET = 14;
+    private static final int EXT_BLACK_WIN_OFFSET = 15;
+    private static final int EXT_ELO_OFFSET = 16;
+    private static final int UINT8_MASK = 0xFF;
     private static final int UINT16_MASK = 0xFFFF;
+    private static final int MAX_PERCENT = 100;
+    private static final int MAX_PROMO_CODE = 4;
+    private static final int MOVE_UNUSED_BIT_SHIFT = 15;
+    private static final int MAX_PLAUSIBLE_ELO = 4000;
     private static final int SQUARE_MASK = 0x3F;
     private static final int THREE_BIT_MASK = 0x07;
     private static final int FROM_SHIFT = 6;
@@ -54,6 +75,159 @@ public class Polyglot {
         } catch (IOException e) {
             e.printStackTrace();
         }
+    }
+
+    // Detect standard 16-byte Polyglot vs 18-byte PolyglotExt, resolving LCM(16,18)=144 via content inspection.
+    public static BookFormat detectFormat(File file) {
+        if (file == null || !file.isFile() || !file.canRead()) {
+            return BookFormat.UNKNOWN;
+        }
+
+        long length = file.length();
+        if (length <= 0L) {
+            return BookFormat.UNKNOWN;
+        }
+
+        boolean divStd = (length % ENTRY_SIZE == 0L);
+        boolean divExt = (length % EXT_ENTRY_SIZE == 0L);
+        if (!divStd && !divExt) {
+            return BookFormat.UNKNOWN;
+        }
+        if (divStd && !divExt) {
+            return BookFormat.STANDARD;
+        }
+        if (divExt && !divStd) {
+            return BookFormat.EXTENDED;
+        }
+
+        // File size is divisible by LCM(16, 18) = 144; disambiguate by inspecting record layout.
+        byte[] sample = readFormatSample(file, length);
+        if (sample == null || sample.length == 0) {
+            return BookFormat.UNKNOWN;
+        }
+
+        boolean validStd = isValidStandard(sample);
+        boolean validExt = isValidExtended(sample);
+
+        if (validStd && !validExt) {
+            return BookFormat.STANDARD;
+        }
+        if (validExt && !validStd) {
+            return BookFormat.EXTENDED;
+        }
+        if (validStd && validExt) {
+            return hasPlausibleExtStats(sample) ? BookFormat.EXTENDED : BookFormat.STANDARD;
+        }
+        return BookFormat.UNKNOWN;
+    }
+
+    private static byte[] readFormatSample(File file, long fileLength) {
+        int toRead = (int) Math.min(fileLength, FORMAT_SAMPLE_BYTES);
+        byte[] buf = new byte[toRead];
+        int totalRead = 0;
+
+        try (InputStream in = Files.newInputStream(file.toPath())) {
+            while (totalRead < toRead) {
+                int n = in.read(buf, totalRead, toRead - totalRead);
+                if (n < 0) {
+                    break;
+                }
+                totalRead += n;
+            }
+        } catch (IOException e) {
+            return null;
+        }
+
+        if (totalRead != toRead) {
+            return null;
+        }
+        return buf;
+    }
+
+    private static boolean isValidStandard(byte[] sample) {
+        int count = sample.length / ENTRY_SIZE;
+        if (count <= 0) {
+            return false;
+        }
+
+        ByteBuffer buf = ByteBuffer.wrap(sample);
+        long prevKey = 0L;
+
+        for (int i = 0; i < count; i++) {
+            int base = i * ENTRY_SIZE;
+            long key = buf.getLong(base);
+            if (i > 0 && Long.compareUnsigned(prevKey, key) > 0) {
+                return false;
+            }
+            prevKey = key;
+
+            int move = buf.getShort(base + MOVE_OFFSET) & UINT16_MASK;
+            if (!isPlausibleMove(move)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isValidExtended(byte[] sample) {
+        int count = sample.length / EXT_ENTRY_SIZE;
+        if (count <= 0) {
+            return false;
+        }
+
+        ByteBuffer buf = ByteBuffer.wrap(sample);
+        long prevKey = 0L;
+
+        for (int i = 0; i < count; i++) {
+            int base = i * EXT_ENTRY_SIZE;
+            long key = buf.getLong(base);
+            if (i > 0 && Long.compareUnsigned(prevKey, key) > 0) {
+                return false;
+            }
+            prevKey = key;
+
+            int move = buf.getShort(base + MOVE_OFFSET) & UINT16_MASK;
+            if (!isPlausibleMove(move)) {
+                return false;
+            }
+
+            int whiteWin = buf.get(base + EXT_WHITE_WIN_OFFSET) & UINT8_MASK;
+            int blackWin = buf.get(base + EXT_BLACK_WIN_OFFSET) & UINT8_MASK;
+            if (whiteWin > MAX_PERCENT || blackWin > MAX_PERCENT || whiteWin + blackWin > MAX_PERCENT) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean hasPlausibleExtStats(byte[] sample) {
+        int count = sample.length / EXT_ENTRY_SIZE;
+        ByteBuffer buf = ByteBuffer.wrap(sample);
+
+        for (int i = 0; i < count; i++) {
+            int base = i * EXT_ENTRY_SIZE;
+            long posCount = Integer.toUnsignedLong(buf.getInt(base + EXT_COUNT_OFFSET));
+            int avgElo = buf.getShort(base + EXT_ELO_OFFSET) & UINT16_MASK;
+            if (posCount == 0L || avgElo > MAX_PLAUSIBLE_ELO) {
+                return false;
+            }
+        }
+        return count > 0;
+    }
+
+    private static boolean isPlausibleMove(int move) {
+        if ((move >>> MOVE_UNUSED_BIT_SHIFT) != 0) {
+            return false;
+        }
+
+        int from = (move >>> FROM_SHIFT) & SQUARE_MASK;
+        int to = move & SQUARE_MASK;
+        int promo = (move >>> PROMO_SHIFT) & THREE_BIT_MASK;
+        return from != to && promo <= MAX_PROMO_CODE;
+    }
+
+    private long readKey(int offset) {
+        return ByteBuffer.wrap(book, offset, KEY_BYTES).getLong();
     }
 
     public PolyglotEntry getEntryFromOffset(int offset) {
@@ -179,6 +353,67 @@ public class Polyglot {
             offset += 1;
         }
         return bookMoves;
+    }
+
+    // Lookup standard 16-byte Polyglot entries adapted for the shared book panel model.
+    public ArrayList<PolyglotExtEntry> findEntries(Board board) {
+        ArrayList<PolyglotExtEntry> result = new ArrayList<>();
+        if (board == null || !readFile || book == null || book.length == 0
+                || book.length % ENTRY_SIZE != 0) {
+            return result;
+        }
+
+        long zobrist = board.getZobrist();
+        int size = book.length / ENTRY_SIZE;
+        int low = 0;
+        int high = size;
+
+        while (low < high) {
+            int middle = low + (high - low) / 2;
+            long middleKey = readKey(middle * ENTRY_SIZE);
+            if (Long.compareUnsigned(middleKey, zobrist) < 0) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+
+        for (int i = low; i < size; i++) {
+            int offset = i * ENTRY_SIZE;
+            if (Long.compareUnsigned(readKey(offset), zobrist) != 0L) {
+                break;
+            }
+
+            PolyglotEntry source = readEntry(offset, board);
+            PolyglotExtEntry entry = new PolyglotExtEntry();
+            entry.setMove(source.uci);
+            entry.setPosCount(source.weight);
+            entry.setWins(PolyglotExtEntry.STAT_UNAVAILABLE);
+            entry.setDraws(PolyglotExtEntry.STAT_UNAVAILABLE);
+            entry.setLosses(PolyglotExtEntry.STAT_UNAVAILABLE);
+            entry.setAvgELO(PolyglotExtEntry.STAT_UNAVAILABLE);
+            entry.setSan(resolveSan(board, source.uci));
+            result.add(entry);
+        }
+
+        result.sort(Comparator.comparingLong(PolyglotExtEntry::getPosCount).reversed());
+        return result;
+    }
+
+    private String resolveSan(Board board, String uci) {
+        if (uci == null || uci.isEmpty()) {
+            return "";
+        }
+
+        try {
+            Move move = new Move(uci);
+            if (!board.isLegal(move)) {
+                return uci;
+            }
+            return board.san(move);
+        } catch (IllegalArgumentException ex) {
+            return uci;
+        }
     }
 
     public boolean inBook(Board board) {

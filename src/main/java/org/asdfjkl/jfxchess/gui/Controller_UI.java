@@ -447,20 +447,23 @@ public class Controller_UI {
     public ActionListener selectBookFile() {
         return e -> {
             JFileChooser chooser = FileChooserFactory.create();
-            FileNameExtensionFilter binFilter = new FileNameExtensionFilter("Extended Polyglot Book", "bin");
+            FileNameExtensionFilter binFilter = new FileNameExtensionFilter(
+                    "Polyglot Opening Book (*.bin)", "bin");
             chooser.setFileFilter(binFilter);
             chooser.setAcceptAllFileFilterUsed(true);
             try {
                 int result = chooser.showOpenDialog(model.mainFrameRef);
                 if (result == JFileChooser.APPROVE_OPTION) {
                     File selectedFile = chooser.getSelectedFile();
-                    if (selectedFile != null &&
-                            selectedFile.exists() &&
-                            selectedFile.canRead()
-                    ) {
-                        model.setBook(selectedFile);
+                    if (selectedFile != null && selectedFile.exists() && selectedFile.canRead()) {
+                        if (!model.loadBookFile(selectedFile)) {
+                            JOptionPane.showMessageDialog(model.mainFrameRef,
+                                    "Unsupported or unreadable Polyglot opening book.",
+                                    "Error",
+                                    JOptionPane.ERROR_MESSAGE);
+                        }
                     } else {
-                        JOptionPane.showMessageDialog(null,
+                        JOptionPane.showMessageDialog(model.mainFrameRef,
                                 "Error reading file.",
                                 "Error",
                                 JOptionPane.ERROR_MESSAGE);

@@ -7723,7 +7723,105 @@ public class TestCases {
                 throw new AssertionError("Expected updated book label 'test_extbook_alt.bin' in both tabs");
             }
 
-            System.out.println("testing Book tab SAN notation and MVC tab isolation ... pass");
+            // 4. Standard 16-byte Polyglot book: decoding, sorting, WDL/Elo omission, and engine book isolation.
+            Path standardBookPath = tempDir.resolve("test_standard_polyglot.bin");
+            List<long[]> standardRecords = new ArrayList<>();
+            standardRecords.add(new long[]{startBoard.getZobrist(), encodeBookMove("g1f3"), 300});
+            standardRecords.add(new long[]{startBoard.getZobrist(), encodeBookMove("e2e4"), 500});
+            writeStandardPolyglotFile(standardBookPath, standardRecords);
+
+            if (Files.size(standardBookPath) != 32L) {
+                throw new AssertionError("Expected 32-byte standard Polyglot fixture");
+            }
+            if (Polyglot.detectFormat(standardBookPath.toFile()) != Polyglot.BookFormat.STANDARD) {
+                throw new AssertionError("Expected STANDARD format for 32-byte Polyglot book");
+            }
+
+            Polyglot standardBook = new Polyglot();
+            standardBook.loadBook(standardBookPath.toFile());
+            ArrayList<PolyglotExtEntry> standardEntries = standardBook.findEntries(startBoard);
+            assertBookEntry(standardEntries, 0, "e4", "e2e4");
+            assertBookEntry(standardEntries, 1, "Nf3", "g1f3");
+
+            if (standardEntries.get(0).getPosCount() != 500L
+                    || standardEntries.get(1).getPosCount() != 300L) {
+                throw new AssertionError("Standard Polyglot weights were not preserved or sorted");
+            }
+            for (PolyglotExtEntry entry : standardEntries) {
+                if (entry.getWins() != PolyglotExtEntry.STAT_UNAVAILABLE
+                        || entry.getDraws() != PolyglotExtEntry.STAT_UNAVAILABLE
+                        || entry.getLosses() != PolyglotExtEntry.STAT_UNAVAILABLE
+                        || entry.getAvgELO() != PolyglotExtEntry.STAT_UNAVAILABLE) {
+                    throw new AssertionError("Standard Polyglot must mark WDL/Elo as unavailable");
+                }
+            }
+
+            ExtPolyglotTableModel standardTable = new ExtPolyglotTableModel(standardEntries);
+            if (standardTable.getValueAt(0, 3) != null) {
+                throw new AssertionError("Standard Polyglot must render empty Elo cell");
+            }
+
+            model.setGameSession(sessionB);
+            PolyglotExt engineBookBefore = model.extBook;
+            if (!model.loadBookFile(standardBookPath.toFile())) {
+                throw new AssertionError("Expected loadBookFile to succeed for standard Polyglot book");
+            }
+            if (model.extBook != engineBookBefore) {
+                throw new AssertionError("Selecting standard Polyglot book must preserve extBook for engine play");
+            }
+            if (!"test_standard_polyglot.bin".equals(model.getBookFileName())) {
+                throw new AssertionError("Expected selected book filename 'test_standard_polyglot.bin'");
+            }
+            if (tableB.getRowCount() != 2 || !"e4".equals(tableB.getValueAt(0, 0))
+                    || !"Nf3".equals(tableB.getValueAt(1, 0))) {
+                throw new AssertionError("Standard Polyglot entries not displayed in tab B");
+            }
+
+            // 5. LCM(16, 18) = 144-byte collision: 9 standard entries vs 8 extended entries.
+            Path std144Path = tempDir.resolve("test_standard_144.bin");
+            List<long[]> std9 = new ArrayList<>();
+            String[] openingMoves = {"e2e4", "d2d4", "c2c4", "g1f3", "b1c3", "g2g3", "b2b3", "f2f4", "e2e3"};
+            for (int i = 0; i < openingMoves.length; i++) {
+                std9.add(new long[]{startBoard.getZobrist(), encodeBookMove(openingMoves[i]), 900L - (i * 50L)});
+            }
+            writeStandardPolyglotFile(std144Path, std9);
+            if (Files.size(std144Path) != 144L) {
+                throw new AssertionError("Expected 144-byte standard Polyglot fixture");
+            }
+            if (Polyglot.detectFormat(std144Path.toFile()) != Polyglot.BookFormat.STANDARD) {
+                throw new AssertionError("144-byte standard Polyglot book misclassified (LCM 16/18 collision)");
+            }
+
+            Path ext144Path = tempDir.resolve("test_extended_144.bin");
+            List<long[]> ext8 = new ArrayList<>();
+            for (int i = 0; i < 8; i++) {
+                ext8.add(new long[]{startBoard.getZobrist(), encodeBookMove(openingMoves[i]), 800L - (i * 50L)});
+            }
+            writeExtBookFile(ext144Path, ext8);
+            if (Files.size(ext144Path) != 144L) {
+                throw new AssertionError("Expected 144-byte extended Polyglot fixture");
+            }
+            if (Polyglot.detectFormat(ext144Path.toFile()) != Polyglot.BookFormat.EXTENDED) {
+                throw new AssertionError("144-byte extended Polyglot book misclassified (LCM 16/18 collision)");
+            }
+
+            // 6. Invalid / corrupt book files rejected without replacing current book.
+            Path badSizePath = tempDir.resolve("bad_size.bin");
+            Files.write(badSizePath, new byte[17]);
+            Path allZero144Path = tempDir.resolve("all_zero_144.bin");
+            Files.write(allZero144Path, new byte[144]);
+            if (Polyglot.detectFormat(badSizePath.toFile()) != Polyglot.BookFormat.UNKNOWN
+                    || Polyglot.detectFormat(allZero144Path.toFile()) != Polyglot.BookFormat.UNKNOWN) {
+                throw new AssertionError("Expected UNKNOWN format for invalid/all-zero book files");
+            }
+            if (model.loadBookFile(badSizePath.toFile()) || model.loadBookFile(allZero144Path.toFile())) {
+                throw new AssertionError("Invalid book files must not be accepted by loadBookFile");
+            }
+            if (!"test_standard_polyglot.bin".equals(model.getBookFileName())) {
+                throw new AssertionError("Failed book load must keep previous book active");
+            }
+
+            System.out.println("testing Book tab SAN notation, standard 16-byte Polyglot, and MVC tab isolation ... pass");
         } catch (IOException e) {
             throw new RuntimeException(e);
         } finally {
@@ -7785,6 +7883,22 @@ public class TestCases {
         int from = (fromRank << 3) | fromFile;
         int to = (toRank << 3) | toFile;
         return (promo << 12) | (from << 6) | to;
+    }
+
+    // Write sorted standard 16-byte Polyglot records: key(8), move(2), weight(2), learn(4).
+    private void writeStandardPolyglotFile(Path path, List<long[]> records) throws IOException {
+        records.sort((a, b) -> Long.compareUnsigned(a[0], b[0]));
+
+        final int recordBytes = 16;
+        ByteBuffer buf = ByteBuffer.allocate(records.size() * recordBytes);
+        for (long[] rec : records) {
+            buf.putLong(rec[0]);
+            buf.putShort((short) rec[1]);
+            buf.putShort((short) rec[2]);
+            buf.putInt(0);
+        }
+
+        Files.write(path, buf.array());
     }
 
     // Write sorted 18-byte PolyglotExt records: key(8), move(2), count(4), wWin(1), bWin(1), elo(2).

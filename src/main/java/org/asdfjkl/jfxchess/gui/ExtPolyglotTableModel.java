@@ -86,7 +86,7 @@ public class ExtPolyglotTableModel extends AbstractTableModel {
             }
             case COL_COUNT -> entry.getPosCount();
             case COL_WDL -> entry;
-            case COL_ELO -> entry.getAvgELO();
+            case COL_ELO -> entry.getAvgELO() < 0 ? null : entry.getAvgELO();
             default -> null;
         };
     }
