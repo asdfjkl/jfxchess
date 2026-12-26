@@ -23,7 +23,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -31,10 +33,14 @@ import java.util.Map;
 public final class EcoClassifier {
 
     private static final String RESOURCE_PATH = "/eco/eco_openings.tsv";
+    private static final String WARMUP_THREAD_NAME = "eco-classifier-loader";
     private static final int EXPECTED_COLUMNS = 3;
     private static final int BASE_ECO_LENGTH = 3;
 
     private static volatile EcoClassifier instance;
+    private static final Object WARMUP_LOCK = new Object();
+    private static final List<Runnable> WARMUP_CALLBACKS = new ArrayList<>();
+    private static boolean warmupStarted = false;
 
     private final Map<Long, EcoLine> byZobrist;
     private final Map<String, EcoLine> byBaseEco;
@@ -96,6 +102,63 @@ public final class EcoClassifier {
             }
             return instance;
         }
+    }
+
+    // Return cached classifier without blocking callers (e.g. Swing EDT) on initial TSV replay.
+    public static EcoClassifier getLoaded() {
+        return instance;
+    }
+
+    // Load classifier on a single daemon thread and notify callers once ready.
+    public static void warmUpAsync(Runnable onReady) {
+        if (instance != null) {
+            if (onReady != null) {
+                onReady.run();
+            }
+            return;
+        }
+
+        boolean startThread = false;
+        boolean alreadyLoaded = false;
+
+        synchronized (WARMUP_LOCK) {
+            if (instance != null) {
+                alreadyLoaded = true;
+            } else {
+                if (onReady != null) {
+                    WARMUP_CALLBACKS.add(onReady);
+                }
+                if (!warmupStarted) {
+                    warmupStarted = true;
+                    startThread = true;
+                }
+            }
+        }
+
+        if (alreadyLoaded) {
+            if (onReady != null) {
+                onReady.run();
+            }
+            return;
+        }
+
+        if (!startThread) {
+            return;
+        }
+
+        Thread loader = new Thread(() -> {
+            getInstance();
+            List<Runnable> callbacks;
+            synchronized (WARMUP_LOCK) {
+                callbacks = new ArrayList<>(WARMUP_CALLBACKS);
+                WARMUP_CALLBACKS.clear();
+            }
+            for (Runnable callback : callbacks) {
+                callback.run();
+            }
+        }, WARMUP_THREAD_NAME);
+        loader.setDaemon(true);
+        loader.start();
     }
 
     public EcoLine findByZobrist(long zobrist) {

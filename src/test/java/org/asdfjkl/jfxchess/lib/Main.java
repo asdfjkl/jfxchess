@@ -198,6 +198,7 @@ public class Main {
             tests.put("databasePositionSearchTest", SearchPositionTest::runAll);
             tests.put("liveViewUiBehaviorTest", cases::liveViewUiBehaviorTest);
             tests.put("bookSanDisplayTest", cases::bookSanDisplayTest);
+            tests.put("gameTabEcoHeaderTest", TestGuiAndEngineRegressions::gameTabEcoHeaderTest);
             tests.put("highDpiScaleSplitTest", cases::highDpiScaleSplitTest);
             tests.put("wdlRendererTest", cases::wdlRendererTest);
             tests.put("bookViewLayoutTest", cases::bookViewLayoutTest);
@@ -282,6 +283,7 @@ public class Main {
             case "corrupted-pgn-test" -> cases.corruptedPgnSafeRecoveryTest();
             case "database-import-games-test" -> cases.databaseImportGamesTest();
             case "book-san-test" -> cases.bookSanDisplayTest();
+            case "game-tab-eco-header-test" -> TestGuiAndEngineRegressions.gameTabEcoHeaderTest();
             case "high-dpi-scale-split-test" -> cases.highDpiScaleSplitTest();
             case "wdl-renderer-test" -> cases.wdlRendererTest();
             case "book-view-layout-test" -> cases.bookViewLayoutTest();

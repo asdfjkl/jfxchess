@@ -19,7 +19,10 @@
 package org.asdfjkl.jfxchess.gui;
 
 import com.formdev.flatlaf.extras.FlatSVGIcon;
+import org.asdfjkl.jfxchess.lib.Board;
+import org.asdfjkl.jfxchess.lib.EcoClassifier;
 import org.asdfjkl.jfxchess.lib.Game;
+import org.asdfjkl.jfxchess.lib.GameNode;
 import org.asdfjkl.jfxchess.lib.HtmlPrinter;
 
 import javax.swing.*;
@@ -45,6 +48,8 @@ public class View_GameTab extends JPanel implements PropertyChangeListener {
     private static final String HTML_AMP = "&amp;";
     private static final String HTML_LT = "&lt;";
     private static final String HTML_GT = "&gt;";
+    private static final String ECO_SEPARATOR = " \u00B7 ";
+    private static final long STANDARD_START_ZOBRIST = new Board(true).getZobrist();
 
     private final Model_JFXChess model;
     private final GameSession gameSession;
@@ -73,6 +78,8 @@ public class View_GameTab extends JPanel implements PropertyChangeListener {
     private final View_Chessboard chessboard;
 
     private Object currentHighlight;
+    private boolean disposed = false;
+    private boolean ecoWarmupRequested = false;
 
     public View_GameTab(Model_JFXChess model,
                         GameSession gameSession,
@@ -408,8 +415,63 @@ public class View_GameTab extends JPanel implements PropertyChangeListener {
         if (!date.isEmpty()) {
             headerHtml.append(", ").append(escapeHtml(date));
         }
+
+        EcoClassifier.EcoLine opening = resolveOpening(game);
+        if (opening != null) {
+            headerHtml.append("<br>")
+                    .append(escapeHtml(opening.getName()))
+                    .append(ECO_SEPARATOR)
+                    .append(escapeHtml(opening.getEco()));
+        }
+
         headerHtml.append("</div></html>");
         gameHeader.setText(headerHtml.toString());
+    }
+
+    // Walk back to the most recent ECO-classified node for standard-start games without blocking EDT.
+    private EcoClassifier.EcoLine resolveOpening(Game game) {
+        if (game == null) {
+            return null;
+        }
+
+        GameNode rootNode = game.getRootNode();
+        GameNode currentNode = game.getCurrentNode();
+        if (rootNode == null || currentNode == null || currentNode == rootNode) {
+            return null;
+        }
+
+        Board rootBoard = rootNode.getBoard();
+        if (rootBoard == null || rootBoard.getZobrist() != STANDARD_START_ZOBRIST) {
+            return null;
+        }
+
+        EcoClassifier classifier = EcoClassifier.getLoaded();
+        if (classifier == null) {
+            if (!ecoWarmupRequested) {
+                ecoWarmupRequested = true;
+                EcoClassifier.warmUpAsync(() -> SwingUtilities.invokeLater(this::refreshHeadersIfActive));
+            }
+            return null;
+        }
+
+        GameNode node = currentNode;
+        while (node != null && node != rootNode) {
+            Board board = node.getBoard();
+            if (board != null) {
+                EcoClassifier.EcoLine opening = classifier.findByZobrist(board.getZobrist());
+                if (opening != null) {
+                    return opening;
+                }
+            }
+            node = node.getParent();
+        }
+        return null;
+    }
+
+    private void refreshHeadersIfActive() {
+        if (!disposed && gameSession != null) {
+            updatePgnHeaders();
+        }
     }
 
     private void updateHighlightedMove() {
@@ -544,6 +606,7 @@ public class View_GameTab extends JPanel implements PropertyChangeListener {
 
     // Detach tab and child-view listeners from model and session on tab close.
     void dispose() {
+        disposed = true;
         if (model != null) {
             model.removeListener(this);
         }
@@ -591,6 +654,7 @@ public class View_GameTab extends JPanel implements PropertyChangeListener {
         }
         if ("currentGameNodeChanged".equals(propertyName)) {
             updateHighlightedMove();
+            updatePgnHeaders();
         }
         if ("gameChanged".equals(propertyName) || "treeChanged".equals(propertyName)) {
             updateGameView();

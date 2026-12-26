@@ -26,6 +26,7 @@ import org.asdfjkl.jfxchess.lib.Board;
 import org.asdfjkl.jfxchess.lib.BoardMarkupColor;
 import org.asdfjkl.jfxchess.lib.CONSTANTS;
 import org.asdfjkl.jfxchess.lib.ColoredField;
+import org.asdfjkl.jfxchess.lib.EcoClassifier;
 import org.asdfjkl.jfxchess.lib.Game;
 import org.asdfjkl.jfxchess.lib.GameInfo;
 import org.asdfjkl.jfxchess.lib.GameNode;
@@ -204,8 +205,109 @@ public final class TestGuiAndEngineRegressions {
         blockGuiGuardTest();
         pasteSetupGameChangedTest();
         gameTabHeaderAndHighlightTest();
+        gameTabEcoHeaderTest();
         macOsIntegrationTest();
         System.out.println("TestGuiAndEngineRegressions: ALL PASSED");
+    }
+
+    // Verify View_GameTab displays live ECO opening name/code, falls back to ancestor, and omits custom FENs.
+    public static void gameTabEcoHeaderTest() {
+        System.out.println("TEST: View_GameTab live ECO opening header display");
+        EcoClassifier.getInstance();
+
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                Model_JFXChess model = new Model_JFXChess();
+                Workspace workspace = new Workspace();
+                model.setWorkspace(workspace);
+
+                Game game = new Game();
+                game.getRootNode().setBoard(new Board(true));
+                game.setHeader("White", "Alpha");
+                game.setHeader("Black", "Beta");
+                GameSession session = workspace.createSession(game);
+                model.setGameSession(session);
+
+                Controller_UI controllerUI = new Controller_UI(model);
+                Controller_Engine controllerEngine = new Controller_Engine(model);
+                View_GameTab tab = new View_GameTab(model, session, controllerUI, controllerEngine);
+                try {
+                    JLabel headerLabel = findEcoHeaderLabel(tab, "Alpha - Beta");
+                    if (headerLabel == null) {
+                        throw new AssertionError("Could not locate gameHeader JLabel in View_GameTab");
+                    }
+
+                    // Root position must not display any opening line.
+                    String rootText = headerLabel.getText();
+                    if (rootText.contains("Ruy Lopez") || rootText.contains("C60")
+                            || rootText.contains("not identified")) {
+                        throw new AssertionError("Unexpected ECO text at root: " + rootText);
+                    }
+
+                    // Play 1. e4 e5 2. Nf3 Nc6 3. Bb5 -> Ruy Lopez (C60).
+                    Controller_Board ctrl = new Controller_Board(model, session);
+                    ctrl.applyMove(new Move("e2e4"));
+                    ctrl.applyMove(new Move("e7e5"));
+                    ctrl.applyMove(new Move("g1f3"));
+                    ctrl.applyMove(new Move("b8c6"));
+                    ctrl.applyMove(new Move("f1b5"));
+
+                    String ruyText = headerLabel.getText();
+                    if (!ruyText.contains("Ruy Lopez") || !ruyText.contains("C60")) {
+                        throw new AssertionError("Expected Ruy Lopez / C60 in header, got: " + ruyText);
+                    }
+
+                    // Obscure continuation must retain deepest ancestor ECO classification.
+                    ctrl.applyMove(new Move("h7h5"));
+                    ctrl.applyMove(new Move("a2a3"));
+                    ctrl.applyMove(new Move("a7a5"));
+                    String deepText = headerLabel.getText();
+                    if (!deepText.contains("Ruy Lopez") || !deepText.contains("C60")) {
+                        throw new AssertionError("Expected ancestor Ruy Lopez / C60, got: " + deepText);
+                    }
+
+                    // Returning to root clears the ECO line.
+                    session.seekToBeginning();
+                    String backAtRoot = headerLabel.getText();
+                    if (backAtRoot.contains("Ruy Lopez") || backAtRoot.contains("C60")) {
+                        throw new AssertionError("Expected ECO cleared at root, got: " + backAtRoot);
+                    }
+
+                    // Custom non-standard FEN setup position must omit ECO line cleanly.
+                    Game fenGame = new Game();
+                    Board customRoot = new Board("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1");
+                    fenGame.getRootNode().setBoard(customRoot);
+                    fenGame.setHeader("White", "EndgameW");
+                    fenGame.setHeader("Black", "EndgameB");
+                    session.setGame(fenGame);
+                    ctrl.applyMove(new Move("e2e4"));
+                    String fenText = headerLabel.getText();
+                    if (fenText.contains("\u00B7") || fenText.contains("not identified")) {
+                        throw new AssertionError("Custom FEN game must omit ECO line, got: " + fenText);
+                    }
+                } finally {
+                    tab.dispose();
+                }
+            });
+            System.out.println("testing View_GameTab live ECO opening header display ... pass");
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    private static JLabel findEcoHeaderLabel(java.awt.Container root, String marker) {
+        for (Component c : root.getComponents()) {
+            if (c instanceof JLabel lbl && lbl.getText() != null && lbl.getText().contains(marker)) {
+                return lbl;
+            }
+            if (c instanceof java.awt.Container child) {
+                JLabel found = findEcoHeaderLabel(child, marker);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
     }
 
     public static void engineOptionAndEngineTest() {
