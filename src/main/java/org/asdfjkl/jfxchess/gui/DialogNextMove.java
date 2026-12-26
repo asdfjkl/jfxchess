@@ -29,7 +29,7 @@ public class DialogNextMove extends JDialog {
     private final JList<String> list;
 
     public DialogNextMove(Window owner, ArrayList<String> possibleMoves) {
-        super(owner, "Select Next Move", ModalityType.APPLICATION_MODAL);
+        super(owner, I18n.tr("dialog.next_move.title"), ModalityType.APPLICATION_MODAL);
 
         setDefaultCloseOperation(DISPOSE_ON_CLOSE);
 
@@ -48,8 +48,8 @@ public class DialogNextMove extends JDialog {
         JScrollPane scrollPane = new JScrollPane(list);
 
         // Buttons
-        JButton btnOk = new JButton("OK");
-        JButton btnCancel = new JButton("Cancel");
+        JButton btnOk = new JButton(I18n.tr("common.ok"));
+        JButton btnCancel = new JButton(I18n.tr("common.cancel"));
 
         btnOk.addActionListener(e -> onOk());
         btnCancel.addActionListener(e -> onCancel());

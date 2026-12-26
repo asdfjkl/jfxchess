@@ -84,8 +84,8 @@ public class PlayerDirectoryWorker extends SwingWorker<PlayerDirectory, Void> {
             Throwable cause = (ex.getCause() != null) ? ex.getCause() : ex;
             JOptionPane.showMessageDialog(
                     parentComponent,
-                    "Error scanning players: " + cause.getMessage(),
-                    "Player Report",
+                    I18n.tr("report.scan.error"),
+                    I18n.tr("report.title"),
                     JOptionPane.ERROR_MESSAGE
             );
         }

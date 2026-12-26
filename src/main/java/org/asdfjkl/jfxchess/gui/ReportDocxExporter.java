@@ -118,59 +118,60 @@ public final class ReportDocxExporter {
         String fullTitle = r.getTitle().isEmpty()
                 ? r.getPlayerName()
                 : (r.getTitle() + " " + r.getPlayerName());
-        addTitleParagraph(sb, fullTitle + " — Player Report");
+        addTitleParagraph(sb, fullTitle + " — " + I18n.tr("report.title"));
         addMutedParagraph(sb, buildIdentitySubtitle(r));
         if (r.getAliases().size() > 1) {
-            addMutedParagraph(sb, "Merged aliases: " + String.join(" · ", r.getAliases()));
+            addMutedParagraph(sb, String.format(Locale.ROOT, I18n.tr("report.docx.mergedAliases"), String.join(" · ", r.getAliases())));
         }
-        addMutedParagraph(sb, "Source: " + orDash(r.getSourceDbName())
-                + "   |   Generated: " + orDash(r.getGeneratedAt()));
+        addMutedParagraph(sb, String.format(Locale.ROOT,
+                I18n.tr("report.docx.sourceGenerated"),
+                orDash(r.getSourceDbName()), orDash(r.getGeneratedAt())));
 
         // Overview KPIs
-        addSectionHeading(sb, "Overview & Playing Style");
+        addSectionHeading(sb, I18n.tr("report.docx.section.overview"));
         appendSummaryTable(sb, r);
 
         // Recent Form
         if (!r.getRecentGames().isEmpty()) {
-            addSectionHeading(sb, "Recent Form (Last " + r.getRecentGames().size() + " Games)");
+            addSectionHeading(sb, String.format(Locale.ROOT, I18n.tr("report.docx.section.recentForm"), r.getRecentGames().size()));
             appendRecentFormSection(sb, r);
         }
 
         // Elo Progression Chart
         if (hasChart) {
-            addSectionHeading(sb, "Elo Progression");
+            addSectionHeading(sb, I18n.tr("report.ui.eloProgression"));
             appendChartParagraph(sb);
         }
 
         // Performance by Color
-        addSectionHeading(sb, "Performance by Color");
+        addSectionHeading(sb, I18n.tr("report.docx.section.performanceColor"));
         appendColorPerformanceTable(sb, r);
 
         // Performance vs Opponent Rating Categories
         if (!r.getRatingBuckets().isEmpty()) {
-            addSectionHeading(sb, "Performance Against Rating Categories");
+            addSectionHeading(sb, I18n.tr("report.ui.performanceAgainstCategories"));
             appendRatingCategoriesTable(sb, r);
         }
 
         // Opening Repertoire as White
-        addSectionHeading(sb, "Opening Repertoire as White");
-        appendFirstMovesParagraph(sb, "First moves: ", r.getWhiteFirstMoves(),
+        addSectionHeading(sb, String.format(Locale.ROOT, I18n.tr("report.ui.openingRepertoire"), I18n.tr("report.book.side.white")));
+        appendFirstMovesParagraph(sb, I18n.tr("report.ui.firstMoves"), r.getWhiteFirstMoves(),
                 r.getWhiteStats().getGames());
         appendOpeningsTable(sb,
                 r.getOpenings(PlayerSide.WHITE, PlayerReport.OpeningGrouping.FAMILY),
                 r.getWhiteStats().getGames());
 
         // Opening Repertoire as Black
-        addSectionHeading(sb, "Opening Repertoire as Black");
-        appendFirstMovesParagraph(sb, "Replies vs 1. e4: ", r.getBlackVsE4(), sumShares(r.getBlackVsE4()));
-        appendFirstMovesParagraph(sb, "Replies vs 1. d4: ", r.getBlackVsD4(), sumShares(r.getBlackVsD4()));
+        addSectionHeading(sb, String.format(Locale.ROOT, I18n.tr("report.ui.openingRepertoire"), I18n.tr("report.book.side.black")));
+        appendFirstMovesParagraph(sb, I18n.tr("report.ui.repliesE4"), r.getBlackVsE4(), sumShares(r.getBlackVsE4()));
+        appendFirstMovesParagraph(sb, I18n.tr("report.ui.repliesD4"), r.getBlackVsD4(), sumShares(r.getBlackVsD4()));
         appendOpeningsTable(sb,
                 r.getOpenings(PlayerSide.BLACK, PlayerReport.OpeningGrouping.FAMILY),
                 r.getBlackStats().getGames());
 
         // Frequent Opponents
         if (!r.getTopOpponents().isEmpty()) {
-            addSectionHeading(sb, "Most Frequent Opponents");
+            addSectionHeading(sb, I18n.tr("report.ui.mostFrequentOpponents"));
             appendOpponentsTable(sb, r.getTopOpponents());
         }
 
@@ -190,7 +191,7 @@ public final class ReportDocxExporter {
                 r.getScorePct(), r.getWins(), r.getDraws(), r.getLosses())
                 : "--";
         String gamesText = (r.getUnfinishedGames() > 0)
-                ? (r.getTotalGames() + " (" + r.getUnfinishedGames() + " unfinished)")
+                ? String.format(Locale.ROOT, I18n.tr("report.docx.games.unfinished"), r.getTotalGames(), r.getUnfinishedGames())
                 : Integer.toString(r.getTotalGames());
         String latestElo = formatEloYear(r.getLatestElo(), r.getLatestEloYear());
         String peakElo = formatEloYear(r.getPeakElo(), r.getPeakEloYear());
@@ -198,20 +199,20 @@ public final class ReportDocxExporter {
                 ? "--"
                 : (r.getFirstGameDate() + " – " + r.getLastGameDate());
         String avgOpp = (r.getAvgOppElo() > 0)
-                ? (r.getAvgOppElo() + " (" + r.getRatedOppGames() + " rated)")
+                ? String.format(Locale.ROOT, I18n.tr("report.docx.avgOpponent.rated"), r.getAvgOppElo(), r.getRatedOppGames())
                 : "--";
         String perf = PlayerReport.formatPerf(r.getPerfRating(), r.getPerfBound());
         String style = (r.getStyleStats().getGamesWithMoves() > 0)
-                ? String.format(Locale.ROOT, "%.1f moves avg · %.1f%% draws",
+                ? String.format(Locale.ROOT, I18n.tr("report.docx.style.withMoves"),
                 r.getStyleStats().getAvgMoves(), r.getStyleStats().getDrawPct())
-                : String.format(Locale.ROOT, "%.1f%% draws", r.getStyleStats().getDrawPct());
+                : String.format(Locale.ROOT, I18n.tr("report.docx.style.drawRateOnly"), r.getStyleStats().getDrawPct());
 
         int[] widths = {2400, 2419, 2400, 2419};
         beginTable(sb, widths);
-        addTableRow(sb, widths, new String[]{"Total Games", gamesText, "Score", scoreText}, false, false);
-        addTableRow(sb, widths, new String[]{"Latest Elo", latestElo, "Peak Elo", peakElo}, false, true);
-        addTableRow(sb, widths, new String[]{"Avg Opp Elo", avgOpp, "Performance (Rp)", perf}, false, false);
-        addTableRow(sb, widths, new String[]{"Date Span", dateSpan, "Playing Style", style}, false, true);
+        addTableRow(sb, widths, new String[]{I18n.tr("report.docx.totalGames"), gamesText, I18n.tr("report.ui.score"), scoreText}, false, false);
+        addTableRow(sb, widths, new String[]{I18n.tr("report.ui.latestElo"), latestElo, I18n.tr("report.ui.peakElo"), peakElo}, false, true);
+        addTableRow(sb, widths, new String[]{I18n.tr("report.docx.avgOpponentElo"), avgOpp, I18n.tr("report.docx.performanceRp"), perf}, false, false);
+        addTableRow(sb, widths, new String[]{I18n.tr("report.docx.dateSpan"), dateSpan, I18n.tr("report.docx.playingStyle"), style}, false, true);
         endTable(sb);
     }
 
@@ -239,18 +240,21 @@ public final class ReportDocxExporter {
         }
         double pct = ((w + 0.5 * d) / recent.size()) * 100.0;
         addNormalParagraph(sb, String.format(Locale.ROOT,
-                "Form (oldest -> newest): %s   |   %.1f%% (%dW · %dD · %dL)",
-                strip, pct, w, d, l));
+                I18n.tr("report.docx.recentForm.summary"),
+                strip.toString(), pct, w, d, l));
     }
 
     private static void appendColorPerformanceTable(StringBuilder sb, PlayerReport r) {
         int[] widths = {1400, 1100, 900, 900, 900, 1300, 1500, 1638};
         beginTable(sb, widths);
         addTableRow(sb, widths,
-                new String[]{"Color", "Games", "W", "D", "L", "Score", "Avg Opp", "Performance"},
+                new String[]{I18n.tr("report.docx.color"), I18n.tr("report.ui.games"),
+                        I18n.tr("report.ui.winAbbr"), I18n.tr("report.ui.drawAbbr"),
+                        I18n.tr("report.ui.lossAbbr"), I18n.tr("report.ui.score"),
+                        I18n.tr("report.docx.avgOpponentShort"), I18n.tr("report.ui.performance")},
                 true, false);
-        appendColorRow(sb, widths, "White", r.getWhiteStats(), false);
-        appendColorRow(sb, widths, "Black", r.getBlackStats(), true);
+        appendColorRow(sb, widths, I18n.tr("report.book.side.white"), r.getWhiteStats(), false);
+        appendColorRow(sb, widths, I18n.tr("report.book.side.black"), r.getBlackStats(), true);
         endTable(sb);
     }
 
@@ -278,7 +282,9 @@ public final class ReportDocxExporter {
         int[] widths = {2400, 1300, 1200, 1200, 1200, 2338};
         beginTable(sb, widths);
         addTableRow(sb, widths,
-                new String[]{"Opponent Elo", "Games", "Wins", "Draws", "Losses", "Score"},
+                new String[]{I18n.tr("report.ui.opponentElo"), I18n.tr("report.ui.games"),
+                        I18n.tr("report.docx.wins"), I18n.tr("report.docx.draws"),
+                        I18n.tr("report.docx.losses"), I18n.tr("report.ui.score")},
                 true, false);
         List<PlayerReport.RatingBucket> buckets = r.getRatingBuckets();
         for (int i = 0; i < buckets.size(); i++) {
@@ -322,13 +328,15 @@ public final class ReportDocxExporter {
                                             List<PlayerReport.OpeningStat> list,
                                             int colorTotalGames) {
         if (list.isEmpty()) {
-            addMutedParagraph(sb, "No opening data recorded.");
+            addMutedParagraph(sb, I18n.tr("report.ui.noOpeningData"));
             return;
         }
         int[] widths = {4438, 800, 900, 1000, 1300, 1200};
         beginTable(sb, widths);
         addTableRow(sb, widths,
-                new String[]{"Opening & Moves", "ECO", "Games", "Score", "W / D / L", "Perf"},
+                new String[]{I18n.tr("report.ui.openingMoves"), "ECO", I18n.tr("report.ui.games"),
+                        I18n.tr("report.ui.score"), I18n.tr("report.ui.wdlHeader"),
+                        I18n.tr("report.ui.performanceShort")},
                 true, false);
         int limit = Math.min(MAX_EXPORT_OPENINGS, list.size());
         for (int i = 0; i < limit; i++) {
@@ -360,7 +368,9 @@ public final class ReportDocxExporter {
         int[] widths = {3638, 1200, 1200, 1200, 1200, 1200};
         beginTable(sb, widths);
         addTableRow(sb, widths,
-                new String[]{"Opponent", "Games", "Wins", "Draws", "Losses", "Score"},
+                new String[]{I18n.tr("report.ui.opponent"), I18n.tr("report.ui.games"),
+                        I18n.tr("report.docx.wins"), I18n.tr("report.docx.draws"),
+                        I18n.tr("report.docx.losses"), I18n.tr("report.ui.score")},
                 true, false);
         for (int i = 0; i < list.size(); i++) {
             PlayerReport.OpponentStat o = list.get(i);
@@ -544,7 +554,7 @@ public final class ReportDocxExporter {
                 .append("xmlns:dc=\"http://purl.org/dc/elements/1.1/\" ")
                 .append("xmlns:dcterms=\"http://purl.org/dc/terms/\" ")
                 .append("xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">")
-                .append("<dc:title>").append(escapeXml(r.getPlayerName() + " - Player Report")).append("</dc:title>")
+                .append("<dc:title>").append(escapeXml(r.getPlayerName() + " - " + I18n.tr("report.title"))).append("</dc:title>")
                 .append("<dc:creator>JFXChess</dc:creator>");
         // Omit dcterms:created when blank to avoid invalid empty W3CDTF metadata.
         String created = r.getGeneratedAt();
@@ -563,15 +573,14 @@ public final class ReportDocxExporter {
     private static String buildIdentitySubtitle(PlayerReport r) {
         String status;
         if (r.getActivityStatus() == PlayerReport.ActivityStatus.ACTIVE) {
-            status = "Active (last game " + r.getLastGameYear() + ")";
+            status = String.format(Locale.ROOT, I18n.tr("report.docx.status.active"), r.getLastGameYear());
         } else if (r.getActivityStatus() == PlayerReport.ActivityStatus.INACTIVE) {
-            status = "Inactive (last game " + r.getLastGameYear() + ")";
+            status = String.format(Locale.ROOT, I18n.tr("report.docx.status.inactive"), r.getLastGameYear());
         } else {
-            status = "Activity: Unknown";
+            status = I18n.tr("report.docx.status.unknown");
         }
-        return "Status: " + status
-                + "   |   Country: " + orDash(r.getCountry())
-                + "   |   FIDE ID: " + orDash(r.getFideId());
+        return String.format(Locale.ROOT, I18n.tr("report.docx.identity.subtitle"),
+                status, orDash(r.getCountry()), orDash(r.getFideId()));
     }
 
     private static String formatEloYear(int elo, int year) {

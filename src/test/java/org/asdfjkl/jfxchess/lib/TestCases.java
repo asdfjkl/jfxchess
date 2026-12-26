@@ -40,6 +40,7 @@ import org.asdfjkl.jfxchess.gui.ExpandableRightSidebarHost;
 import org.asdfjkl.jfxchess.gui.ExtPolyglotTableModel;
 import org.asdfjkl.jfxchess.gui.FileChooserFactory;
 import org.asdfjkl.jfxchess.gui.GameSession;
+import org.asdfjkl.jfxchess.gui.I18n;
 import org.asdfjkl.jfxchess.gui.HighDPIHelper;
 import org.asdfjkl.jfxchess.gui.Model_JFXChess;
 import org.asdfjkl.jfxchess.gui.PgnDocument;
@@ -7888,6 +7889,66 @@ public class TestCases {
                 throw new AssertionError("Expected updated book label 'test_extbook_alt.bin' in both tabs");
             }
 
+
+            // 4. Standard 16-byte Polyglot book: decoding, ordering and engine isolation.
+            Path standardBookPath = tempDir.resolve("test_standard_polyglot.bin");
+            List<long[]> standardRecords = new ArrayList<>();
+            standardRecords.add(new long[]{startBoard.getZobrist(), encodeBookMove("g1f3"), 300});
+            standardRecords.add(new long[]{startBoard.getZobrist(), encodeBookMove("e2e4"), 500});
+            writeStandardPolyglotFile(standardBookPath, standardRecords);
+
+            if (Files.size(standardBookPath) != 32) {
+                throw new AssertionError("Standard Polyglot fixture must contain two 16-byte entries");
+            }
+
+            Polyglot standardBook = new Polyglot();
+            standardBook.loadBook(standardBookPath.toFile());
+            ArrayList<PolyglotExtEntry> standardEntries = standardBook.findEntries(startBoard);
+
+            assertBookEntry(standardEntries, 0, "e4", "e2e4");
+            assertBookEntry(standardEntries, 1, "Nf3", "g1f3");
+
+            if (standardEntries.get(0).getPosCount() != 500
+                    || standardEntries.get(1).getPosCount() != 300) {
+                throw new AssertionError("Standard Polyglot weights were not preserved or sorted");
+            }
+
+            for (PolyglotExtEntry entry : standardEntries) {
+                if (entry.getWins() != -1 || entry.getDraws() != -1
+                        || entry.getLosses() != -1 || entry.getAvgELO() != -1) {
+                    throw new AssertionError("Standard Polyglot must not invent WDL/ELO statistics");
+                }
+            }
+
+            ExtPolyglotTableModel standardTable = new ExtPolyglotTableModel(standardEntries);
+            if (standardTable.getValueAt(0, 3) != null) {
+                throw new AssertionError("Standard Polyglot must not display a fabricated ELO");
+            }
+
+            // Tab B remains at the initial position; select it before refreshing the book.
+            model.setGameSession(sessionB);
+
+            PolyglotExt engineBookBefore = model.extBook;
+            model.setBook(standardBookPath.toFile());
+
+            if (model.extBook != engineBookBefore) {
+                throw new AssertionError("Selecting a standard Polyglot book must not replace the engine book");
+            }
+            if (!"test_standard_polyglot.bin".equals(model.getBookFileName())) {
+                throw new AssertionError("Standard Polyglot filename was not selected");
+            }
+
+            if (tableB.getRowCount() != 2) {
+                throw new AssertionError("Expected two standard Polyglot moves in tab B, got "
+                        + tableB.getRowCount());
+            }
+            if (!"e4".equals(tableB.getValueAt(0, 0))
+                    || !"Nf3".equals(tableB.getValueAt(1, 0))) {
+                throw new AssertionError("Standard Polyglot moves were not displayed correctly in tab B");
+            }
+
+            System.out.println("testing standard 16-byte Polyglot reading, weights and engine isolation ... pass");
+
             System.out.println("testing Book tab SAN notation and MVC tab isolation ... pass");
         } catch (IOException e) {
             throw new RuntimeException(e);
@@ -7950,6 +8011,22 @@ public class TestCases {
         int from = (fromRank << 3) | fromFile;
         int to = (toRank << 3) | toFile;
         return (promo << 12) | (from << 6) | to;
+    }
+
+
+    // Write sorted standard 16-byte Polyglot records: key(8), move(2), weight(2), learn(4).
+    private void writeStandardPolyglotFile(Path path, List<long[]> records) throws IOException {
+        records.sort((a, b) -> Long.compareUnsigned(a[0], b[0]));
+
+        ByteBuffer buf = ByteBuffer.allocate(records.size() * 16);
+        for (long[] rec : records) {
+            buf.putLong(rec[0]);
+            buf.putShort((short) rec[1]);
+            buf.putShort((short) rec[2]);
+            buf.putInt(0);
+        }
+
+        Files.write(path, buf.array());
     }
 
     // Write sorted 18-byte PolyglotExt records: key(8), move(2), count(4), wWin(1), bWin(1), elo(2).
@@ -9303,9 +9380,10 @@ public class TestCases {
     private static void verifyExportPromptFlows(Controller_Pgn controllerPgn, ChessDatabase db) throws Exception {
         String yesBtn = UIManager.getString("OptionPane.yesButtonText");
         String noBtn = UIManager.getString("OptionPane.noButtonText");
-        String noSelMsg = "No games selected. Export complete database?";
-        String oneSelMsg = "1 game selected. Export selection or complete database?";
-        String twoSelMsg = "2 games selected. Export selection or complete database?";
+        String noSelMsg = I18n.tr("pgn.t10.export.no.selection");
+        String oneSelMsg = I18n.tr("pgn.t20.export.scope.one");
+        String twoSelMsg = java.text.MessageFormat.format(
+                I18n.tr("pgn.t20.export.scope.many"), 2);
 
         List<GameInfo> singleSel = List.of(db.getIndex().get(0));
         List<GameInfo> multiSel = List.of(db.getIndex().get(0), db.getIndex().get(2));
@@ -9790,7 +9868,7 @@ public class TestCases {
 
             // 1. No DB open: LiveView disabled with .si5 tooltip.
             SwingUtilities.invokeAndWait(() -> {
-                JCheckBox chk = findCheckBoxByText(dbView, "LiveView");
+                JCheckBox chk = findCheckBoxByText(dbView, I18n.tr("database.liveView"));
                 if (chk == null) {
                     throw new AssertionError("LiveView checkbox not found in View_Database");
                 }
@@ -9807,7 +9885,7 @@ public class TestCases {
                 ChessDatabase targetDb = unsupported;
                 SwingUtilities.invokeAndWait(() -> {
                     model.setActiveDatabase(targetDb);
-                    JCheckBox chk = findCheckBoxByText(dbView, "LiveView");
+                    JCheckBox chk = findCheckBoxByText(dbView, I18n.tr("database.liveView"));
                     if (chk.isEnabled() || chk.isSelected()) {
                         throw new AssertionError("LiveView must be disabled for " + targetDb.getFilename());
                     }
@@ -9823,7 +9901,7 @@ public class TestCases {
             SwingUtilities.invokeAndWait(() -> {
                 model.setActiveDatabase(activeScid);
                 model.setDbSidebarState(SidebarState.EXPANDED);
-                JCheckBox chk = findCheckBoxByText(dbView, "LiveView");
+                JCheckBox chk = findCheckBoxByText(dbView, I18n.tr("database.liveView"));
                 if (!chk.isEnabled()) {
                     throw new AssertionError("LiveView must be enabled for SCID5 database");
                 }
@@ -9905,7 +9983,7 @@ public class TestCases {
             SwingUtilities.invokeAndWait(() -> {
                 model.setActiveDatabase(failingDb);
                 model.setDbSidebarState(SidebarState.EXPANDED);
-                JCheckBox chk = findCheckBoxByText(dbView, "LiveView");
+                JCheckBox chk = findCheckBoxByText(dbView, I18n.tr("database.liveView"));
                 if (!chk.isSelected()) {
                     chk.doClick();
                 }
@@ -9943,7 +10021,7 @@ public class TestCases {
             SwingUtilities.invokeAndWait(() -> {
                 model.setActiveDatabase(reopenedScid);
                 model.setDbSidebarState(SidebarState.EXPANDED);
-                JCheckBox chk = findCheckBoxByText(dbView, "LiveView");
+                JCheckBox chk = findCheckBoxByText(dbView, I18n.tr("database.liveView"));
                 if (!chk.isSelected()) {
                     chk.doClick();
                 }
@@ -9952,7 +10030,7 @@ public class TestCases {
 
             // Unchecking LiveView restores all 4 rows and re-enables Search button.
             SwingUtilities.invokeAndWait(() -> {
-                JCheckBox chk = findCheckBoxByText(dbView, "LiveView");
+                JCheckBox chk = findCheckBoxByText(dbView, I18n.tr("database.liveView"));
                 chk.doClick();
                 JButton btnSearch = findButtonByText(dbView, "Search");
                 if (!btnSearch.isEnabled()) {
@@ -9968,7 +10046,7 @@ public class TestCases {
             pgnDb.scanGames();
             ChessDatabase finalPgn = pgnDb;
             SwingUtilities.invokeAndWait(() -> {
-                JCheckBox chk = findCheckBoxByText(dbView, "LiveView");
+                JCheckBox chk = findCheckBoxByText(dbView, I18n.tr("database.liveView"));
                 chk.doClick();
                 model.setActiveDatabase(finalPgn);
                 if (chk.isSelected() || chk.isEnabled()) {

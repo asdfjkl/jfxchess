@@ -42,10 +42,9 @@ public class BotEngines {
         // 1. Benny the Beginner
         BotEngine benny = new BotEngine();
         benny.setPath(path);
-        benny.setName("Benny the Beginner");
+        benny.setName(I18n.tr("bot.benny.name"));
         benny.setElo("1612");
-        benny.setBio("Benny just learned how to move the pieces yesterday. He’s enthusiastic, " +
-                "sometimes forgets about his king’s safety, but always has fun no matter the result.");
+        benny.setBio(I18n.tr("bot.benny.bio"));
         benny.setImageResource("bots/01_Benny_the_Beginner.png");
         benny.addEngineOption(makeSpin("Contempt Factor", -20));
         benny.addEngineOption(makeSpin("Mobility (Midgame)", 60));
@@ -63,11 +62,9 @@ public class BotEngines {
         // 2. Lila the Learner
         BotEngine lila = new BotEngine();
         lila.setPath(path);
-        lila.setName("Lila the Learner");
+        lila.setName(I18n.tr("bot.lila.name"));
         lila.setElo("1685");
-        lila.setBio("Lila is bright and eager, with a growing collection of chess books she " +
-                "doesn’t quite understand yet. She loves developing her pieces but gets easily " +
-                "distracted by  “fun” moves.");
+        lila.setBio(I18n.tr("bot.lila.bio"));
         lila.setImageResource("bots/02_Lila_the_Learner.png");
         lila.addEngineOption(makeSpin("Contempt Factor", -10));
         lila.addEngineOption(makeSpin("Mobility (Midgame)", 80));
@@ -85,10 +82,9 @@ public class BotEngines {
         // 3. Captain Castle
         BotEngine castle = new BotEngine();
         castle.setPath(path);
-        castle.setName("Captain Castle");
+        castle.setName(I18n.tr("bot.castle.name"));
         castle.setElo("1840");
-        castle.setBio("A cautious player who loves to tuck his king safely away before doing " +
-                "anything else. His friends joke he plays chess “like building a fortress.”");
+        castle.setBio(I18n.tr("bot.castle.bio"));
         castle.setImageResource("bots/03_Captain_Castle.png");
         castle.addEngineOption(makeSpin("Contempt Factor", 0));
         castle.addEngineOption(makeSpin("Mobility (Midgame)", 70));
@@ -106,10 +102,9 @@ public class BotEngines {
         // 4. Zara the Zippy
         BotEngine zara = new BotEngine();
         zara.setPath(path);
-        zara.setName("Zara the Zippy");
+        zara.setName(I18n.tr("bot.zara.name"));
         zara.setElo("1912");
-        zara.setBio("Quick-thinking and daring, Zara rushes into attacks before you’ve had time " +
-                "to blink. She’s unpredictable and loves flashy sacrifices.");
+        zara.setBio(I18n.tr("bot.zara.bio"));
         zara.setImageResource("bots/04_Zara_the_Zippy.png");
         zara.addEngineOption(makeSpin("Contempt Factor", 10));
         zara.addEngineOption(makeSpin("Mobility (Midgame)", 140));
@@ -127,10 +122,9 @@ public class BotEngines {
         // 5. Gregory the Grinder
         BotEngine gregory = new BotEngine();
         gregory.setPath(path);
-        gregory.setName("Gregory the Grinder");
+        gregory.setName(I18n.tr("bot.gregory.name"));
         gregory.setElo("1994");
-        gregory.setBio("Patient and methodical, Gregory wins by slowly squeezing his opponents. " +
-                "He thrives in long endgames where his careful pawn moves shine.");
+        gregory.setBio(I18n.tr("bot.gregory.bio"));
         gregory.setImageResource("bots/05_Gregory_the_Grinder.png");
         gregory.addEngineOption(makeSpin("Contempt Factor", 0));
         gregory.addEngineOption(makeSpin("Mobility (Midgame)", 90));
@@ -148,10 +142,9 @@ public class BotEngines {
         // 6. Mira the Magician
         BotEngine mira = new BotEngine();
         mira.setPath(path);
-        mira.setName("Mira the Magician");
+        mira.setName(I18n.tr("bot.mira.name"));
         mira.setElo("2095");
-        mira.setBio("Mira dazzles opponents with unexpected tactical tricks. She seems to pull moves " +
-                "out of thin air, turning lost positions into victories.");
+        mira.setBio(I18n.tr("bot.mira.bio"));
         mira.setImageResource("bots/06_Mira_the_Magician.png");
         mira.addEngineOption(makeSpin("Contempt Factor", 5));
         mira.addEngineOption(makeSpin("Mobility (Midgame)", 130));
@@ -169,10 +162,9 @@ public class BotEngines {
         // 7. Sylvia the Strategist
         BotEngine sylvia = new BotEngine();
         sylvia.setPath(path);
-        sylvia.setName("Sylvia the Strategist");
+        sylvia.setName(I18n.tr("bot.sylvia.name"));
         sylvia.setElo("2040");
-        sylvia.setBio("Sylvia plans her games like military campaigns, always several moves ahead. " +
-                "She’s positionally sound and rarely falls for traps.");
+        sylvia.setBio(I18n.tr("bot.sylvia.bio"));
         sylvia.setImageResource("bots/07_Sylvia_the_Strategist.png");
         sylvia.addEngineOption(makeSpin("Contempt Factor", 10));
         sylvia.addEngineOption(makeSpin("Mobility (Midgame)", 120));
@@ -190,10 +182,9 @@ public class BotEngines {
         // 8. Victor the Viking
         BotEngine victor = new BotEngine();
         victor.setPath(path);
-        victor.setName("Victor the Viking");
+        victor.setName(I18n.tr("bot.victor.name"));
         victor.setElo("2022");
-        victor.setBio("Fearless and aggressive, Victor charges forward in attack like a raid " +
-                "on the chessboard. He’s a terror in open positions.");
+        victor.setBio(I18n.tr("bot.victor.bio"));
         victor.setImageResource("bots/08_Victor_the_Viking.png");
         victor.addEngineOption(makeSpin("Contempt Factor", 20));
         victor.addEngineOption(makeSpin("Mobility (Midgame)", 150));
@@ -211,10 +202,9 @@ public class BotEngines {
         // 9. Helena the Huntress
         BotEngine helena = new BotEngine();
         helena.setPath(path);
-        helena.setName("Helena the Huntress");
+        helena.setName(I18n.tr("bot.helena.name"));
         helena.setElo("2086");
-        helena.setBio("Helena stalks her opponent’s weaknesses with deadly precision, combining " +
-                "tactics and strategy seamlessly. Her endgames are as sharp as her middlegame attacks.");
+        helena.setBio(I18n.tr("bot.helena.bio"));
         helena.setImageResource("bots/09_Helena_the_Huntress.png");
         helena.addEngineOption(makeSpin("Contempt Factor", 25));
         helena.addEngineOption(makeSpin("Mobility (Midgame)", 140));
@@ -232,10 +222,9 @@ public class BotEngines {
         // 10. Chess Sorcerer
         BotEngine sorcerer = new BotEngine();
         sorcerer.setPath(path);
-        sorcerer.setName("The Chess Sorcerer");
+        sorcerer.setName(I18n.tr("bot.sorcerer.name"));
         sorcerer.setElo("2131");
-        sorcerer.setBio("The legendary Chess Sorcerer, whose wisdom spans centuries of play. Every " +
-                "move feels inevitable, as if he knows the entire game before it starts.");
+        sorcerer.setBio(I18n.tr("bot.sorcerer.bio"));
         sorcerer.setImageResource("bots/10_The_Chess_Sorcerer.png");
         sorcerer.addEngineOption(makeSpin("Contempt Factor", 30));
         sorcerer.addEngineOption(makeSpin("Mobility (Midgame)", 160));

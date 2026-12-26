@@ -27,8 +27,8 @@ public class DialogProgress extends JDialog {
 
     private static final int PROGRESS_MIN = 0;
     private static final int PROGRESS_MAX = 100;
-    private static final String CANCEL_LABEL = "Cancel";
-    private static final String CANCELLING_TEXT = "Cancelling...";
+    private static final String CANCEL_LABEL = I18n.tr("common.cancel");
+    private static final String CANCELLING_TEXT = I18n.tr("progress.cancelling");
     private static final String PROP_PROGRESS = "progress";
     private static final String PROP_STATE = "state";
 

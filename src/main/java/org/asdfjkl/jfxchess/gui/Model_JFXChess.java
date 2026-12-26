@@ -99,6 +99,7 @@ public class Model_JFXChess {
     // on the computer's turn
 
     public PolyglotExt extBook = new PolyglotExt();
+    private Polyglot polyBook = new Polyglot();
 
     private int defaultAnalysisThinkTimeSecs = DEFAULT_ANALYSIS_SECS;
     private double defaultAnalysisThreshold = DEFAULT_ANALYSIS_THRESHOLD;
@@ -113,6 +114,7 @@ public class Model_JFXChess {
     private List<Integer> pendingRestoredDbIndices = new ArrayList<>();
 
     private String extBookPath = "";
+    private String selectedBookPath = "";
     public int maxCpus = Runtime.getRuntime().availableProcessors();
     BoardStyle boardStyle;
 
@@ -120,6 +122,7 @@ public class Model_JFXChess {
             new PropertyChangeSupport(this);
 
     private String lookAndFeel;
+    private String language = "en";
     public View_MainFrame mainFrameRef;
 
 private boolean shortcutsEnabled = true;
@@ -201,6 +204,7 @@ private boolean shortcutsEnabled = true;
         } else {
             extBookPath = "";
         }
+        selectedBookPath = extBookPath;
     }
 
 
@@ -214,19 +218,40 @@ private boolean shortcutsEnabled = true;
     }
 
     public void setBook(File bookPath) {
-        if (bookPath != null && bookPath.exists()) {
-            extBook.loadBook(bookPath);
-            extBookPath = bookPath.getAbsolutePath();
+        if (bookPath != null && bookPath.isFile()) {
+            long length = bookPath.length();
+
+            // Standard Polyglot uses 16-byte entries; JFXChess Extended uses 18.
+            boolean standard = length > 0 && length % 16 == 0 && length % 18 != 0;
+            boolean extended = length > 0 && length % 18 == 0;
+
+            if (standard) {
+                Polyglot candidate = new Polyglot();
+                candidate.loadBook(bookPath);
+                if (candidate.readFile) {
+                    polyBook = candidate;
+                    selectedBookPath = bookPath.getAbsolutePath();
+                }
+            } else if (extended) {
+                extBook.loadBook(bookPath);
+                if (extBook.readFile) {
+                    extBookPath = bookPath.getAbsolutePath();
+                    selectedBookPath = extBookPath;
+                    polyBook = new Polyglot();
+                }
+            }
         }
         pcs.firePropertyChange("bookChanged", null, null);
     }
 
-    // Return loaded opening book filename (e.g. "extbook.bin"), or empty if none.
+    // Return the filename of the book currently displayed in the book panel.
     public String getBookFileName() {
-        if (!extBook.readFile || extBookPath == null || extBookPath.isEmpty()) {
+        if (selectedBookPath == null || selectedBookPath.isEmpty()) {
             return "";
         }
-        return new File(extBookPath).getName();
+        boolean loaded = (polyBook != null && polyBook.readFile)
+                || (extBook.readFile && selectedBookPath.equals(extBookPath));
+        return loaded ? new File(selectedBookPath).getName() : "";
     }
 
     // Lookup opening book entries with SAN resolved for the session's current board.
@@ -240,6 +265,9 @@ private boolean shortcutsEnabled = true;
             return new ArrayList<>();
         }
 
+        if (polyBook != null && polyBook.readFile) {
+            return polyBook.findEntries(board);
+        }
         return extBook.findEntries(board);
     }
 
@@ -318,6 +346,14 @@ private boolean shortcutsEnabled = true;
 
     public String getLookAndFeel() {
         return this.lookAndFeel;
+    }
+
+    public void setLanguage(String language) {
+        this.language = "es".equalsIgnoreCase(language) ? "es" : "en";
+    }
+
+    public String getLanguage() {
+        return language;
     }
 
 
@@ -1017,6 +1053,7 @@ private boolean shortcutsEnabled = true;
         AppConfigStore.ConfigData data = new AppConfigStore.ConfigData();
 
         data.lookAndFeel = lookAndFeel;
+        data.language = language;
         data.boardColor = boardStyle.getColorStyle();
         data.pieceStyle = boardStyle.getPieceStyle();
         data.fontSizeMoves = fontSizeMoveView;
@@ -1045,7 +1082,7 @@ private boolean shortcutsEnabled = true;
 
         data.lastOpenDir = (lastOpenedDirPath != null) ? lastOpenedDirPath.toString() : "";
         data.lastSaveDir = (lastSaveDirPath != null) ? lastSaveDirPath.toString() : "";
-        data.openingBook = (extBookPath != null) ? extBookPath : "";
+        data.openingBook = (selectedBookPath != null) ? selectedBookPath : "";
 
         if (activeDatabase != null && activeDatabase.isOpen()
                 && activeDatabase.getFilename() != null && !activeDatabase.getFilename().isBlank()) {
@@ -1117,6 +1154,7 @@ private boolean shortcutsEnabled = true;
 
     private void applyRestoredUiAndWindow(AppConfigStore.ConfigData loaded) {
         lookAndFeel = loaded.lookAndFeel;
+        setLanguage(loaded.language);
 
         BoardStyle restoredStyle = new BoardStyle();
         restoredStyle.setPieceStyle(loaded.pieceStyle);
@@ -1164,12 +1202,8 @@ private boolean shortcutsEnabled = true;
         }
         if (savedBookPath != null && !savedBookPath.isBlank()) {
             File savedBookFile = new File(savedBookPath);
-            if (savedBookFile.exists()) {
-                String absPath = savedBookFile.getAbsolutePath();
-                if (!extBook.readFile || !absPath.equals(extBookPath)) {
-                    extBook.loadBook(savedBookFile);
-                }
-                extBookPath = absPath;
+            if (savedBookFile.isFile()) {
+                setBook(savedBookFile);
             }
         }
     }
@@ -1252,10 +1286,6 @@ private boolean shortcutsEnabled = true;
         }
     }
 
-    private static final String MSG_DB_MODIFIED =
-            "Database has been modified on disk. All currently opened games are detached from database.";
-    private static final String TITLE_DB_MODIFIED = "Database Modified";
-
     public void restoreDatabaseWithProgress(JFrame parentFrame) {
         if (pendingDbPath == null || pendingDbPath.isEmpty() || workspace == null) {
             if (workspace != null) {
@@ -1283,7 +1313,8 @@ private boolean shortcutsEnabled = true;
                             db, dbPath, savedDbModified, savedDbIndices, parentFrame),
                     () -> cleanupAbortedRestore(db)
             );
-            DialogProgress dlgProgress = new DialogProgress(parentFrame, worker, "Scanning Database");
+            DialogProgress dlgProgress = new DialogProgress(
+                    parentFrame, worker, I18n.tr("pgn.t10.progress.scanning"));
             worker.execute();
             dlgProgress.setVisible(true);
         } catch (Exception e) {
@@ -1304,8 +1335,8 @@ private boolean shortcutsEnabled = true;
         if (parentFrame != null && isDatabaseModifiedWarning()) {
             setDatabaseModifiedWarning(false);
             JOptionPane.showMessageDialog(parentFrame,
-                    MSG_DB_MODIFIED,
-                    TITLE_DB_MODIFIED,
+                    I18n.tr("database.modified.message"),
+                    I18n.tr("database.modified.title"),
                     JOptionPane.INFORMATION_MESSAGE);
         }
     }

@@ -181,19 +181,19 @@ public class View_Moves extends JEditorPane implements PropertyChangeListener {
     JPopupMenu buildContextMenu(int nodeId) {
         JPopupMenu contextMenu = new JPopupMenu();
 
-        JMenuItem addEditComment = new JMenuItem("Add/Edit Comment");
+        JMenuItem addEditComment = new JMenuItem(I18n.tr("moves.addEditComment"));
         contextMenu.add(addEditComment);
-        JMenuItem deleteComment = new JMenuItem("Delete Comment");
+        JMenuItem deleteComment = new JMenuItem(I18n.tr("moves.deleteComment"));
         contextMenu.add(deleteComment);
 
-        JMenu moveAnnotation = new JMenu("Move Annotation");
-        JMenuItem blunder = new JMenuItem("?? Blunder");
-        JMenuItem mistake = new JMenuItem("? Mistake");
-        JMenuItem dubiousMove = new JMenuItem("?! Dubious Move");
-        JMenuItem interestingMove = new JMenuItem("!? Interesting Move");
-        JMenuItem goodMove = new JMenuItem("! Good Move");
-        JMenuItem brilliantMove = new JMenuItem("!! Brilliant Move");
-        JMenuItem noMoveAnnotation = new JMenuItem("No Move Annotation");
+        JMenu moveAnnotation = new JMenu(I18n.tr("moves.moveAnnotation"));
+        JMenuItem blunder = new JMenuItem(I18n.tr("moves.blunder"));
+        JMenuItem mistake = new JMenuItem(I18n.tr("moves.mistake"));
+        JMenuItem dubiousMove = new JMenuItem(I18n.tr("moves.dubiousMove"));
+        JMenuItem interestingMove = new JMenuItem(I18n.tr("moves.interestingMove"));
+        JMenuItem goodMove = new JMenuItem(I18n.tr("moves.goodMove"));
+        JMenuItem brilliantMove = new JMenuItem(I18n.tr("moves.brilliantMove"));
+        JMenuItem noMoveAnnotation = new JMenuItem(I18n.tr("moves.noMoveAnnotation"));
         moveAnnotation.add(blunder);
         moveAnnotation.add(mistake);
         moveAnnotation.add(dubiousMove);
@@ -203,14 +203,14 @@ public class View_Moves extends JEditorPane implements PropertyChangeListener {
         moveAnnotation.add(noMoveAnnotation);
         contextMenu.add(moveAnnotation);
 
-        JMenu posAnnotation = new JMenu("Position Annotation");
-        JMenuItem unclear = new JMenuItem("∞ Unclear");
-        JMenuItem drawish = new JMenuItem("= Equal");
-        JMenuItem slightAdvantageWhite = new JMenuItem("⩲ Slight Advantage White");
-        JMenuItem slightAdvantageBlack = new JMenuItem("⩱ Slight Advantage Black");
-        JMenuItem advantageWhite = new JMenuItem("+- Advantage White");
-        JMenuItem advantageBlack = new JMenuItem("-+ Advantage Black");
-        JMenuItem noPosAnnotation = new JMenuItem("No Position Annotation");
+        JMenu posAnnotation = new JMenu(I18n.tr("moves.positionAnnotation"));
+        JMenuItem unclear = new JMenuItem(I18n.tr("moves.unclear"));
+        JMenuItem drawish = new JMenuItem(I18n.tr("moves.equal"));
+        JMenuItem slightAdvantageWhite = new JMenuItem(I18n.tr("moves.slightAdvantageWhite"));
+        JMenuItem slightAdvantageBlack = new JMenuItem(I18n.tr("moves.slightAdvantageBlack"));
+        JMenuItem advantageWhite = new JMenuItem(I18n.tr("moves.advantageWhite"));
+        JMenuItem advantageBlack = new JMenuItem(I18n.tr("moves.advantageBlack"));
+        JMenuItem noPosAnnotation = new JMenuItem(I18n.tr("moves.noPositionAnnotation"));
         posAnnotation.add(unclear);
         posAnnotation.add(drawish);
         posAnnotation.add(slightAdvantageWhite);
@@ -220,27 +220,27 @@ public class View_Moves extends JEditorPane implements PropertyChangeListener {
         posAnnotation.add(noPosAnnotation);
         contextMenu.add(posAnnotation);
 
-        JMenuItem removeAnnotation = new JMenuItem("Remove Annotations");
+        JMenuItem removeAnnotation = new JMenuItem(I18n.tr("moves.removeAnnotations"));
         contextMenu.add(removeAnnotation);
         contextMenu.addSeparator();
-        JMenuItem removeBoardMarkings = new JMenuItem("Remove Board Markings");
+        JMenuItem removeBoardMarkings = new JMenuItem(I18n.tr("moves.removeBoardMarkings"));
         contextMenu.add(removeBoardMarkings);
         contextMenu.addSeparator();
 
-        JMenuItem moveVariantUp = new JMenuItem("Move Variant Up");
-        JMenuItem moveVariantDown = new JMenuItem("Move Variant Down");
-        JMenuItem deleteVariant = new JMenuItem("Delete Variant");
-        JMenuItem deleteFromHere = new JMenuItem("Delete From Here");
+        JMenuItem moveVariantUp = new JMenuItem(I18n.tr("moves.moveVariantUp"));
+        JMenuItem moveVariantDown = new JMenuItem(I18n.tr("moves.moveVariantDown"));
+        JMenuItem deleteVariant = new JMenuItem(I18n.tr("moves.deleteVariant"));
+        JMenuItem deleteFromHere = new JMenuItem(I18n.tr("moves.deleteFromHere"));
         contextMenu.add(moveVariantUp);
         contextMenu.add(moveVariantDown);
         contextMenu.add(deleteVariant);
         contextMenu.add(deleteFromHere);
         contextMenu.addSeparator();
 
-        JMenuItem deleteAllComments = new JMenuItem("Delete All Comments");
-        JMenuItem deleteAllAnnotations = new JMenuItem("Delete All Annotations");
-        JMenuItem deleteAllBoardMarkings = new JMenuItem("Delete All Board Markings");
-        JMenuItem deleteAllVariants = new JMenuItem("Delete All Variants");
+        JMenuItem deleteAllComments = new JMenuItem(I18n.tr("moves.deleteAllComments"));
+        JMenuItem deleteAllAnnotations = new JMenuItem(I18n.tr("moves.deleteAllAnnotations"));
+        JMenuItem deleteAllBoardMarkings = new JMenuItem(I18n.tr("moves.deleteAllBoardMarkings"));
+        JMenuItem deleteAllVariants = new JMenuItem(I18n.tr("moves.deleteAllVariants"));
         contextMenu.add(deleteAllComments);
         contextMenu.add(deleteAllAnnotations);
         contextMenu.add(deleteAllBoardMarkings);

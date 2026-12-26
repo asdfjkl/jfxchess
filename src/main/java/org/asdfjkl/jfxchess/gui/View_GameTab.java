@@ -20,6 +20,7 @@ package org.asdfjkl.jfxchess.gui;
 
 import com.formdev.flatlaf.extras.FlatSVGIcon;
 import org.asdfjkl.jfxchess.lib.Game;
+import org.asdfjkl.jfxchess.lib.EcoClassifier;
 import org.asdfjkl.jfxchess.lib.HtmlPrinter;
 
 import javax.swing.*;
@@ -408,6 +409,36 @@ public class View_GameTab extends JPanel implements PropertyChangeListener {
         if (!date.isEmpty()) {
             headerHtml.append(", ").append(escapeHtml(date));
         }
+
+        // Find the most recent ECO-recognized position in the current game line.
+        var currentNode = game.getCurrentNode();
+        var rootNode = game.getRootNode();
+
+        if (currentNode != null && currentNode != rootNode) {
+            EcoClassifier.EcoLine opening = null;
+            var node = currentNode;
+
+            while (node != null && node != rootNode) {
+                if (node.getBoard() != null) {
+                    opening = EcoClassifier.getInstance().findByZobrist(
+                            node.getBoard().getZobrist());
+                    if (opening != null) {
+                        break;
+                    }
+                }
+                node = node.getParent();
+            }
+
+            headerHtml.append("<br>");
+            if (opening == null) {
+                headerHtml.append(escapeHtml(I18n.tr("gameTab.openingUnknown")));
+            } else {
+                headerHtml.append(escapeHtml(opening.getName()))
+                        .append(" · ")
+                        .append(escapeHtml(opening.getEco()));
+            }
+        }
+
         headerHtml.append("</div></html>");
         gameHeader.setText(headerHtml.toString());
     }
@@ -591,6 +622,7 @@ public class View_GameTab extends JPanel implements PropertyChangeListener {
         }
         if ("currentGameNodeChanged".equals(propertyName)) {
             updateHighlightedMove();
+            updatePgnHeaders();
         }
         if ("gameChanged".equals(propertyName) || "treeChanged".equals(propertyName)) {
             updateGameView();

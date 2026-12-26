@@ -94,8 +94,8 @@ public class PlayerReportWorker extends SwingWorker<PlayerReport, Void> {
             Throwable cause = (ex.getCause() != null) ? ex.getCause() : ex;
             JOptionPane.showMessageDialog(
                     parentComponent,
-                    "Error generating player report: " + cause.getMessage(),
-                    "Player Report",
+                    I18n.tr("report.generate.error"),
+                    I18n.tr("report.title"),
                     JOptionPane.ERROR_MESSAGE
             );
         }

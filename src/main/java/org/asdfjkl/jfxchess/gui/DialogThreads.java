@@ -30,7 +30,7 @@ public class DialogThreads extends JDialog {
     private final JSpinner spinner;
 
     public DialogThreads(Frame parent, int minThreads, int maxThreads, int initialValue) {
-        super(parent, "Select CPU Threads", true);
+        super(parent, I18n.tr("threads.title"), true);
 
         // Normalize bounds and clamp initial value so SpinnerNumberModel never throws IAE.
         int safeMin = Math.max(MIN_THREADS_FLOOR, minThreads);
@@ -49,7 +49,7 @@ public class DialogThreads extends JDialog {
         // Label
         gbc.gridx = 0;
         gbc.gridy = 0;
-        mainPanel.add(new JLabel("CPU Threads"), gbc);
+        mainPanel.add(new JLabel(I18n.tr("threads.label")), gbc);
 
         // Spinner
         gbc.gridx = 1;
@@ -57,8 +57,8 @@ public class DialogThreads extends JDialog {
 
         // Buttons panel (right aligned)
         JPanel buttonPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT));
-        JButton okButton = new JButton("OK");
-        JButton cancelButton = new JButton("Cancel");
+        JButton okButton = new JButton(I18n.tr("common.ok"));
+        JButton cancelButton = new JButton(I18n.tr("common.cancel"));
 
         buttonPanel.add(okButton);
         buttonPanel.add(cancelButton);

@@ -76,8 +76,8 @@ public class ChessSearchWorker extends SwingWorker<ArrayList<GameInfo>, Integer>
         } catch (Exception e) {
             e.printStackTrace();
             JOptionPane.showMessageDialog(null,
-                    "Error searching database: " + e.getMessage(),
-                    "Error",
+                    I18n.tr("pgn.t10.error.search.database"),
+                    I18n.tr("common.error"),
                     JOptionPane.ERROR_MESSAGE);
         }
     }

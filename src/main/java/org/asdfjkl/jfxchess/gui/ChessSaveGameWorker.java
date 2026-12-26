@@ -46,7 +46,7 @@ public class ChessSaveGameWorker extends SwingWorker<GameInfo, Integer> {
     @Override
     protected GameInfo doInBackground() throws Exception {
         if (database == null) {
-            throw new IOException("No chess database is open");
+            throw new IOException(I18n.tr("pgn.error.no.database.open"));
         }
         if (isCancelled()) {
             return null;

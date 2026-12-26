@@ -39,13 +39,13 @@ public class BrowserTabBar extends JPanel {
     private static final int STRIP_PAD_BASE = 6;
     private static final int PLUS_GAP_BASE = 2;
 
-    private static final String MENU_NEW_GAME = "New Game";
-    private static final String MENU_MOVE_LEFT = "Move Left";
-    private static final String MENU_MOVE_RIGHT = "Move Right";
-    private static final String MENU_MOVE_START = "Move to Start";
-    private static final String MENU_MOVE_END = "Move to End";
-    private static final String MENU_CLOSE_LEFT = "Close Tabs to Left";
-    private static final String MENU_CLOSE_RIGHT = "Close Tabs to Right";
+    private static final String MENU_NEW_GAME = I18n.tr("tabs.newGame");
+    private static final String MENU_MOVE_LEFT = I18n.tr("tabs.moveLeft");
+    private static final String MENU_MOVE_RIGHT = I18n.tr("tabs.moveRight");
+    private static final String MENU_MOVE_START = I18n.tr("tabs.moveStart");
+    private static final String MENU_MOVE_END = I18n.tr("tabs.moveEnd");
+    private static final String MENU_CLOSE_LEFT = I18n.tr("tabs.closeLeft");
+    private static final String MENU_CLOSE_RIGHT = I18n.tr("tabs.closeRight");
 
     private final List<BrowserTabItem> tabItems = new ArrayList<>();
     private final TabIconButton btnPlus;
@@ -71,15 +71,15 @@ public class BrowserTabBar extends JPanel {
 
         setOpaque(true);
 
-        btnScrollLeft = new TabIconButton(TabIconButton.Type.SCROLL_LEFT, "Scroll tabs left");
+        btnScrollLeft = new TabIconButton(TabIconButton.Type.SCROLL_LEFT, I18n.tr("tabs.scrollLeft"));
         btnScrollLeft.setVisible(false);
         btnScrollLeft.addActionListener(e -> scrollBy(-getScrollStep()));
 
-        btnScrollRight = new TabIconButton(TabIconButton.Type.SCROLL_RIGHT, "Scroll tabs right");
+        btnScrollRight = new TabIconButton(TabIconButton.Type.SCROLL_RIGHT, I18n.tr("tabs.scrollRight"));
         btnScrollRight.setVisible(false);
         btnScrollRight.addActionListener(e -> scrollBy(getScrollStep()));
 
-        btnPlus = new TabIconButton(TabIconButton.Type.PLUS, "New Game");
+        btnPlus = new TabIconButton(TabIconButton.Type.PLUS, I18n.tr("tabs.newGame"));
         btnPlus.addActionListener(e -> {
             if (this.onPlusClick != null) {
                 this.onPlusClick.run();

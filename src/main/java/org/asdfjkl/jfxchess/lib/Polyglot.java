@@ -23,6 +23,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Comparator;
 
 public class Polyglot {
 
@@ -179,6 +180,57 @@ public class Polyglot {
             offset += 1;
         }
         return bookMoves;
+    }
+
+    // Return standard Polyglot entries adapted to the common book-panel model.
+    public ArrayList<PolyglotExtEntry> findEntries(Board board) {
+        ArrayList<PolyglotExtEntry> result = new ArrayList<>();
+        if (board == null || !readFile || book == null || book.length == 0
+                || book.length % ENTRY_SIZE != 0) {
+            return result;
+        }
+
+        long zobrist = board.getZobrist();
+        int low = 0;
+        int high = book.length / ENTRY_SIZE;
+
+        while (low < high) {
+            int middle = low + (high - low) / 2;
+            PolyglotEntry entry = readEntry(middle * ENTRY_SIZE, board);
+            if (Long.compareUnsigned(entry.key, zobrist) < 0) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+
+        int size = book.length / ENTRY_SIZE;
+        for (int i = low; i < size; i++) {
+            PolyglotEntry source = readEntry(i * ENTRY_SIZE, board);
+            if (Long.compareUnsigned(source.key, zobrist) != 0) {
+                break;
+            }
+
+            PolyglotExtEntry entry = new PolyglotExtEntry();
+            entry.setMove(source.uci);
+            entry.setPosCount(source.weight);
+            entry.setWins(-1);
+            entry.setDraws(-1);
+            entry.setLosses(-1);
+            entry.setAvgELO(-1);
+
+            try {
+                Move move = new Move(source.uci);
+                entry.setSan(board.isLegal(move) ? board.san(move) : source.uci);
+            } catch (IllegalArgumentException ex) {
+                entry.setSan(source.uci);
+            }
+
+            result.add(entry);
+        }
+
+        result.sort(Comparator.comparingLong(PolyglotExtEntry::getPosCount).reversed());
+        return result;
     }
 
     public boolean inBook(Board board) {

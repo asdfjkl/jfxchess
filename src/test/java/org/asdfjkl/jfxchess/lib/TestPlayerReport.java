@@ -18,6 +18,8 @@
 
 package org.asdfjkl.jfxchess.lib;
 
+import org.asdfjkl.jfxchess.gui.I18n;
+
 import com.formdev.flatlaf.FlatDarkLaf;
 import com.formdev.flatlaf.FlatLightLaf;
 import org.asdfjkl.jfxchess.gui.ChessCreateBookWorker;
@@ -118,8 +120,8 @@ public final class TestPlayerReport {
 
     private static final int DIALOG_POLL_MS = 15;
     private static final long DIALOG_TIMEOUT_MS = 5000L;
-    private static final String CLOSE_DIALOG_TITLE = "Unsaved Player Report";
-    private static final String CLOSE_DIALOG_MSG = "Save report before closing?";
+    private static final String CLOSE_DIALOG_TITLE = I18n.tr("report.unsaved.title");
+    private static final String CLOSE_DIALOG_MSG = I18n.tr("report.close.save.prompt");
     private static final String EXIT_DIALOG_TITLE = "Unsaved Player Reports";
 
     private static final int REPORT_WIDE_W = 1400;
@@ -328,8 +330,10 @@ public final class TestPlayerReport {
                         PlayerSide.WHITE, PlayerReport.OpeningGrouping.FAMILY);
                 assertEquals(1, whiteFam.size(), "Both QGD transpositions merge into 1 family");
                 assertEquals(2, whiteFam.get(0).getGames(), "2 transposed QGD games");
-                assertTrue(whiteFam.get(0).getFamily().contains("Queen's Gambit"),
-                        "Expected Queen's Gambit family, got " + whiteFam.get(0).getFamily());
+                String qgdFamily = whiteFam.get(0).getFamily();
+                assertTrue(qgdFamily.contains("Queen's Gambit")
+                                || qgdFamily.contains("Gambito de dama"),
+                        "Expected Queen's Gambit / Gambito de dama family, got " + qgdFamily);
 
                 List<PlayerReport.OpeningStat> blackVar = report.getOpenings(
                         PlayerSide.BLACK, PlayerReport.OpeningGrouping.VARIATION);
@@ -804,7 +808,12 @@ public final class TestPlayerReport {
                     "Embedded DOCX chart must be a valid PNG");
             String docXml = new String(zipEntries.get("word/document.xml"), StandardCharsets.UTF_8);
             assertTrue(docXml.contains("\u0160ari\u0107, Ivan"), "DOCX contains Unicode player name");
-            assertTrue(docXml.contains("Ruy Lopez"), "DOCX contains classified opening name");
+            assertTrue(
+                    docXml.contains("Ruy Lopez")
+                    || docXml.contains("Apertura española")
+                    || docXml.contains("Ruy López"),
+                    "DOCX contains classified opening name"
+            );
 
             // 2. Export & validate PDF via OpenPDF PdfReader
             Path pdfPath = tempDir.resolve("saric_report.pdf");

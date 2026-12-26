@@ -39,6 +39,7 @@ public class WinDrawLossRenderer extends JPanel implements TableCellRenderer {
     private int win;
     private int draw;
     private int loss;
+    private boolean hasStats;
 
     public WinDrawLossRenderer() {
         setOpaque(true);
@@ -55,14 +56,17 @@ public class WinDrawLossRenderer extends JPanel implements TableCellRenderer {
             setBackground(isSelected ? table.getSelectionBackground() : table.getBackground());
         }
 
-        if (value instanceof PolyglotExtEntry entry) {
-            this.win = entry.getWins();
-            this.draw = entry.getDraws();
-            this.loss = entry.getLosses();
-        } else {
-            this.win = 0;
-            this.draw = 0;
-            this.loss = 0;
+        hasStats = false;
+        win = draw = loss = 0;
+
+        if (value instanceof PolyglotExtEntry entry
+                && entry.getWins() >= 0
+                && entry.getDraws() >= 0
+                && entry.getLosses() >= 0) {
+            win = entry.getWins();
+            draw = entry.getDraws();
+            loss = entry.getLosses();
+            hasStats = true;
         }
 
         return this;
@@ -71,6 +75,9 @@ public class WinDrawLossRenderer extends JPanel implements TableCellRenderer {
     @Override
     protected void paintComponent(Graphics g) {
         super.paintComponent(g);
+        if (!hasStats) {
+            return;
+        }
 
         // Leave clean cell background when no W/D/L data is present.
         if (win + draw + loss <= 0) {

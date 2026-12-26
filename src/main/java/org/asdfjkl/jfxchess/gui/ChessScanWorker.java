@@ -71,8 +71,8 @@ public class ChessScanWorker extends SwingWorker<ArrayList<GameInfo>, Integer> {
         } catch (Exception e) {
             e.printStackTrace();
             JOptionPane.showMessageDialog(null,
-                    "Error scanning database: " + e.getMessage(),
-                    "Error",
+                    I18n.tr("database.scan.error"),
+                    I18n.tr("common.error"),
                     JOptionPane.ERROR_MESSAGE);
         }
     }

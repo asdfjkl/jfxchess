@@ -57,18 +57,18 @@ public class View_Database extends JPanel {
         IMMEDIATE
     }
 
-    private static final String TITLE_DEFAULT = "Database";
-    private static final String TITLE_PREFIX = "Database - ";
-    private static final String READ_ONLY_SUFFIX = " [Read-Only]";
+    private static final String TITLE_DEFAULT = I18n.tr("database.title");
+    private static final String TITLE_PREFIX = I18n.tr("database.titlePrefix");
+    private static final String READ_ONLY_SUFFIX = I18n.tr("database.readOnlySuffix");
     private static final String ACTION_OPEN_GAME = "openSelectedGame";
     private static final String COLLAPSE_GLYPH = "\u00D7";
-    private static final String LIVE_VIEW_LABEL = "LiveView";
-    private static final String TIP_LIVE_VIEW_NO_DB = "Open a SCID5 (.si5) database to use LiveView.";
+    private static final String LIVE_VIEW_LABEL = I18n.tr("database.liveView");
+    private static final String TIP_LIVE_VIEW_NO_DB = I18n.tr("database.tipLiveNoDb");
     private static final String TIP_LIVE_VIEW_UNSUPPORTED =
-            "LiveView is only supported for SCID5 (.si5) databases.";
+            I18n.tr("database.tipLiveUnsupported");
     private static final String TIP_LIVE_VIEW_ENABLED =
-            "Automatically filter games containing the active board position.";
-    private static final String STATUS_FILTERING = " (Filtering...)";
+            I18n.tr("database.tipLiveEnabled");
+    private static final String STATUS_FILTERING = I18n.tr("database.filteringSuffix");
     private static final String PROP_ACTIVE_DB_CHANGED = "activeDatabaseChanged";
     private static final String PROP_PGN_SOURCE_CHANGED = "pgnSourceChanged";
     private static final String PROP_NODE_CHANGED = "currentGameNodeChanged";
@@ -143,10 +143,10 @@ public class View_Database extends JPanel {
         this.titleLabel = new JLabel(TITLE_DEFAULT);
         this.headerPanel = createHeaderPanel();
 
-        this.btnSearch = new JButton("Search");
-        this.btnReset = new JButton("Reset Search");
-        this.btnDelete = new JButton("Delete");
-        this.btnOpen = new JButton("Open");
+        this.btnSearch = new JButton(I18n.tr("database.search"));
+        this.btnReset = new JButton(I18n.tr("database.resetSearch"));
+        this.btnDelete = new JButton(I18n.tr("database.delete"));
+        this.btnOpen = new JButton(I18n.tr("database.open"));
         this.chkLiveView = new JCheckBox(LIVE_VIEW_LABEL);
         this.liveViewWrapper = new JPanel(new BorderLayout());
         this.liveViewWrapper.setOpaque(false);
@@ -296,7 +296,7 @@ public class View_Database extends JPanel {
         titleLabel.setFont(titleLabel.getFont().deriveFont(Font.BOLD));
 
         JButton btnCollapse = new JButton(COLLAPSE_GLYPH);
-        btnCollapse.setToolTipText("Hide Database");
+        btnCollapse.setToolTipText(I18n.tr("database.hide"));
         btnCollapse.putClientProperty("JButton.buttonType", "toolBarButton");
         btnCollapse.setFocusable(false);
         btnCollapse.addActionListener(e -> {
@@ -440,7 +440,7 @@ public class View_Database extends JPanel {
         boolean single = (selected.size() == 1);
         GameInfo first = selected.get(0);
 
-        JMenuItem miOpen = new JMenuItem(single ? "Open Game" : "Open Games (" + selected.size() + ")");
+        JMenuItem miOpen = new JMenuItem(single ? I18n.tr("database.openGame") : I18n.tr("database.openGames") + " (" + selected.size() + ")");
         miOpen.addActionListener(e -> openSelectedGames());
         menu.add(miOpen);
 
@@ -451,12 +451,12 @@ public class View_Database extends JPanel {
                 menu.addSeparator();
             }
             if (!whiteName.isEmpty()) {
-                JMenuItem miWhite = new JMenuItem("Player Report: " + whiteName);
+                JMenuItem miWhite = new JMenuItem(I18n.tr("database.playerReport") + ": " + whiteName);
                 miWhite.addActionListener(e -> controllerReport.openReportForGame(first, PlayerSide.WHITE));
                 menu.add(miWhite);
             }
             if (!blackName.isEmpty()) {
-                JMenuItem miBlack = new JMenuItem("Player Report: " + blackName);
+                JMenuItem miBlack = new JMenuItem(I18n.tr("database.playerReport") + ": " + blackName);
                 miBlack.addActionListener(e -> controllerReport.openReportForGame(first, PlayerSide.BLACK));
                 menu.add(miBlack);
             }
@@ -465,24 +465,24 @@ public class View_Database extends JPanel {
         menu.addSeparator();
 
         if (single) {
-            JMenuItem miCopy = new JMenuItem("Copy PGN to Clipboard");
+            JMenuItem miCopy = new JMenuItem(I18n.tr("database.copyPgn"));
             miCopy.addActionListener(e -> copyGameToClipboard(first));
             menu.add(miCopy);
         }
 
         if (controllerPgn != null) {
-            JMenuItem miExport = new JMenuItem(single ? "Export Game..." : "Export Selected Games...");
+            JMenuItem miExport = new JMenuItem(single ? I18n.tr("database.exportGame") : I18n.tr("database.exportSelectedGames"));
             miExport.addActionListener(e -> controllerPgn.exportGames(selected));
             menu.add(miExport);
 
-            JMenuItem miBook = new JMenuItem("Create Opening Book from Selection...");
+            JMenuItem miBook = new JMenuItem(I18n.tr("database.createBookFromSelection"));
             miBook.addActionListener(e -> controllerPgn.createOpeningBook(selected));
             menu.add(miBook);
         }
 
         menu.addSeparator();
 
-        JMenuItem miDelete = new JMenuItem(single ? "Delete Game" : "Delete Selected Games");
+        JMenuItem miDelete = new JMenuItem(single ? I18n.tr("database.deleteGame") : I18n.tr("database.deleteSelectedGames"));
         miDelete.setEnabled(!database.isReadOnly());
         miDelete.addActionListener(e -> deleteSelectedGames());
         menu.add(miDelete);
@@ -506,8 +506,8 @@ public class View_Database extends JPanel {
             ex.printStackTrace();
             JOptionPane.showMessageDialog(
                     resolveOwnerWindow(),
-                    "Error copying game to clipboard: " + ex.getMessage(),
-                    "Copy PGN",
+                    I18n.tr("database.errorCopyPgn"),
+                    I18n.tr("database.copyPgn"),
                     JOptionPane.ERROR_MESSAGE
             );
         }
@@ -533,10 +533,10 @@ public class View_Database extends JPanel {
         String message;
         if (selected.size() == 1) {
             GameInfo gameInfo = selected.get(0);
-            message = "Deleting '" + gameInfo.getWhite() + " vs. " + gameInfo.getBlack()
-                    + "', please confirm";
+            message = I18n.tr("database.confirmDeleteOne") + " '" + gameInfo.getWhite() + " vs. " + gameInfo.getBlack()
+                    + "'.";
         } else {
-            message = "Deleting " + selected.size() + " games, please confirm.";
+            message = I18n.tr("database.confirmDeleteManyPrefix") + " " + selected.size() + " " + I18n.tr("database.gamesPleaseConfirm");
         }
 
         Window owner = resolveOwnerWindow();
@@ -546,7 +546,7 @@ public class View_Database extends JPanel {
             result = JOptionPane.showConfirmDialog(
                     owner,
                     message,
-                    "Confirm Deletion",
+                    I18n.tr("database.confirmDeletion"),
                     JOptionPane.OK_CANCEL_OPTION
             );
         } finally {
@@ -693,7 +693,7 @@ public class View_Database extends JPanel {
         Window owner = resolveOwnerWindow();
         suspendShortcuts();
         try {
-            DialogProgress dlgProgress = new DialogProgress(owner, worker, "Searching Games");
+            DialogProgress dlgProgress = new DialogProgress(owner, worker, I18n.tr("database.searchingGames"));
             worker.execute();
             dlgProgress.setVisible(true);
         } finally {
@@ -906,7 +906,7 @@ public class View_Database extends JPanel {
     private static String formatLiveTitle(ChessDatabase db, int count) {
         String base = formatDatabaseTitle(db);
         String formattedCount = NumberFormat.getIntegerInstance().format(count);
-        String unit = (count == 1) ? " game)" : " games)";
+        String unit = (count == 1) ? " " + I18n.tr("database.gameUnit") + ")" : " " + I18n.tr("database.gamesUnit") + ")";
         return base + " (" + formattedCount + unit;
     }
 
@@ -1192,7 +1192,7 @@ public class View_Database extends JPanel {
     private static class GameTableModel extends AbstractTableModel {
 
         private static final String[] COLUMNS = {
-                "No", "White", "Elo", "Black", "Elo", "Result", "Event", "Date"
+                I18n.tr("database.colNo"), I18n.tr("database.colWhite"), "Elo", I18n.tr("database.colBlack"), "Elo", I18n.tr("database.colResult"), I18n.tr("database.colEvent"), I18n.tr("database.colDate")
         };
 
         private static final int COL_NO = 0;

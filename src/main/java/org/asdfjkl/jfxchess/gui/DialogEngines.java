@@ -225,7 +225,12 @@ public class DialogEngines extends JDialog {
             }
         } catch (Exception e) {
             e.printStackTrace();
-            JOptionPane.showMessageDialog(this, e.getMessage());
+            JOptionPane.showMessageDialog(
+                    this,
+                    I18n.tr("engine.error.add.failed") + "\n" + e.getMessage(),
+                    I18n.tr("engine.error.title"),
+                    JOptionPane.ERROR_MESSAGE
+            );
         }
     }
 
@@ -240,7 +245,7 @@ public class DialogEngines extends JDialog {
             try {
                 engineProcess = pb.start();
             } catch (IOException e) {
-                throw new RuntimeException("Couldn't start engine process " + enginePath + " "
+                throw new RuntimeException(I18n.tr("engine.error.start") + enginePath + " "
                         + e.getClass() + ": " + e.getMessage(), e);
             }
 
@@ -253,7 +258,7 @@ public class DialogEngines extends JDialog {
                 bro.flush();
             } catch (IOException e) {
                 if (engineProcess.isAlive()) {
-                    throw new RuntimeException("Failed to send UCI-commands to the engine process. "
+                    throw new RuntimeException(I18n.tr("engine.error.send.uci")
                             + enginePath + " " + e.getClass() + ": " + e.getMessage(), e);
                 }
             }
@@ -301,7 +306,7 @@ public class DialogEngines extends JDialog {
                 }
             } else if (readError.get() != null) {
                 IOException io = readError.get();
-                throw new RuntimeException("Failed to read commands from the engine process "
+                throw new RuntimeException(I18n.tr("engine.error.read.commands")
                         + enginePath + " " + io.getClass() + ": " + io.getMessage(), io);
             }
 
@@ -321,7 +326,7 @@ public class DialogEngines extends JDialog {
                         engine.addEngineOption(engineOption);
                     }
                 } catch (Exception e) {
-                    throw new RuntimeException("Couldn't parse engine option: "
+                    throw new RuntimeException(I18n.tr("engine.error.parse.option")
                             + line + "  " + e.getClass() + ": " + e.getMessage(), e);
                 }
             }

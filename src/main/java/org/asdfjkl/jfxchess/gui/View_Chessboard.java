@@ -528,7 +528,7 @@ public class View_Chessboard extends JPanel
                             model.setShortcutsEnabled(false);
                             DialogPromotion dlgProm = new DialogPromotion(
                                     dialogOwner(),
-                                    "Promotion",
+                                    I18n.tr("dialog.promotion.title"),
                                     b.turn,
                                     model.getBoardStyle().getPieceStyle()
                             );
@@ -617,7 +617,7 @@ public class View_Chessboard extends JPanel
                     if (b.isLegalAndPromotes(m)) {
                         model.setShortcutsEnabled(false);
                         DialogPromotion dlgPromotion = new DialogPromotion(dialogOwner(),
-                                "Promotion",
+                                I18n.tr("dialog.promotion.title"),
                                 b.turn,
                                 model.getBoardStyle().getPieceStyle()
                         );

@@ -53,7 +53,7 @@ public class DialogSetupPosition extends JDialog implements SetupPositionListene
     private boolean confirmed;
 
     public DialogSetupPosition(Frame parent, Model_JFXChess model) {
-        super(parent, "Enter Position", true);
+        super(parent, I18n.tr("dialog.setup_position.title"), true);
 
         this.model = model;
 
@@ -125,12 +125,12 @@ public class DialogSetupPosition extends JDialog implements SetupPositionListene
 
     private JPanel createCastlingPanel() {
         JPanel panel = new JPanel(new GridLayout(4,1));
-        panel.setBorder(new TitledBorder("Castling Rights"));
+        panel.setBorder(new TitledBorder(I18n.tr("dialog.castling_rights")));
 
-        jcbWhite00 = new JCheckBox("White 0-0");
-        jcbWhite000 = new JCheckBox("White 0-0-0");
-        jcbBlack00 = new JCheckBox("Black 0-0");
-        jcbBlack000 = new JCheckBox("Black 0-0-0");
+        jcbWhite00 = new JCheckBox(I18n.tr("dialog.white_kingside_castling"));
+        jcbWhite000 = new JCheckBox(I18n.tr("dialog.white_queenside_castling"));
+        jcbBlack00 = new JCheckBox(I18n.tr("dialog.black_kingside_castling"));
+        jcbBlack000 = new JCheckBox(I18n.tr("dialog.black_queenside_castling"));
 
         panel.add(jcbWhite00);
         panel.add(jcbWhite000);
@@ -168,7 +168,7 @@ public class DialogSetupPosition extends JDialog implements SetupPositionListene
 
     private JPanel createEnPassantPanel() {
         JPanel panel = new JPanel(new FlowLayout(FlowLayout.LEFT));
-        panel.setBorder(new TitledBorder("En Passant Square"));
+        panel.setBorder(new TitledBorder(I18n.tr("dialog.en_passant_square")));
 
         // Initialize from current board before attaching listener (btnOk is created later).
         epCombo = new JComboBox<>(createEnPassantOptions());
@@ -204,10 +204,10 @@ public class DialogSetupPosition extends JDialog implements SetupPositionListene
 
     private JPanel createTurnPanel() {
         JPanel panel = new JPanel(new GridLayout(2,1));
-        panel.setBorder(new TitledBorder("Turn"));
+        panel.setBorder(new TitledBorder(I18n.tr("dialog.turn")));
 
-        rbWhite = new JRadioButton("White", true);
-        rbBlack = new JRadioButton("Black");
+        rbWhite = new JRadioButton(I18n.tr("common.white"), true);
+        rbBlack = new JRadioButton(I18n.tr("common.black"));
 
         ButtonGroup group = new ButtonGroup();
         group.add(rbWhite);
@@ -239,10 +239,10 @@ public class DialogSetupPosition extends JDialog implements SetupPositionListene
     private JPanel createActionButtons() {
         JPanel panel = new JPanel(new GridLayout(4,1,0,5));
 
-        JButton btnFlipBoard = new JButton("Flip Board");
-        JButton btnInitialPosition = new JButton("Initial Position");
-        JButton btnClearBoard = new JButton("Clear Board");
-        JButton btnCurrentPosition = new JButton("Current Position");
+        JButton btnFlipBoard = new JButton(I18n.tr("menu.flip_board"));
+        JButton btnInitialPosition = new JButton(I18n.tr("position.initial"));
+        JButton btnClearBoard = new JButton(I18n.tr("dialog.clear_board"));
+        JButton btnCurrentPosition = new JButton(I18n.tr("position.current"));
 
         panel.add(btnFlipBoard);
         panel.add(btnInitialPosition);
@@ -299,8 +299,8 @@ public class DialogSetupPosition extends JDialog implements SetupPositionListene
     private JPanel createBottomButtons() {
         JPanel panel = new JPanel(new FlowLayout(FlowLayout.RIGHT));
 
-        btnOk = new JButton("OK");
-        btnCancel = new JButton("Cancel");
+        btnOk = new JButton(I18n.tr("common.ok"));
+        btnCancel = new JButton(I18n.tr("common.cancel"));
         panel.add(btnOk);
         panel.add(btnCancel);
 

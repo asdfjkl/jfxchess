@@ -107,8 +107,8 @@ public class ChessCreateBookWorker extends SwingWorker<BookBuildResult, Void> {
             Throwable cause = e.getCause() != null ? e.getCause() : e;
             JOptionPane.showMessageDialog(
                     parentComponent,
-                    "Error creating opening book: " + cause.getMessage(),
-                    "Error",
+                    I18n.tr("pgn.t10.error.create.book"),
+                    I18n.tr("common.error"),
                     JOptionPane.ERROR_MESSAGE
             );
         }

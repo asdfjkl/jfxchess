@@ -42,7 +42,7 @@ public class DialogEngineOptions extends JDialog {
     }
 
     public DialogEngineOptions(Window parent, ArrayList<EngineOption> options) {
-        super(parent, "Engine Options", ModalityType.APPLICATION_MODAL);
+        super(parent, I18n.tr("engineoptions.title"), ModalityType.APPLICATION_MODAL);
         this.options = new ArrayList<>();
         for(EngineOption option : options) {
             this.options.add(option.makeCopy());
@@ -75,8 +75,8 @@ public class DialogEngineOptions extends JDialog {
         // Bottom buttons
         JPanel buttonPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT));
 
-        JButton okButton = new JButton("OK");
-        JButton cancelButton = new JButton("Cancel");
+        JButton okButton = new JButton(I18n.tr("common.ok"));
+        JButton cancelButton = new JButton(I18n.tr("common.cancel"));
 
         okButton.addActionListener(e -> {
             applyChanges();
@@ -143,7 +143,7 @@ public class DialogEngineOptions extends JDialog {
                 break;
 
             default:
-                input = new JLabel("Unsupported");
+                input = new JLabel(I18n.tr("engineoptions.unsupported"));
         }
 
         row.add(input, BorderLayout.CENTER);

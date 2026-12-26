@@ -28,13 +28,13 @@ import java.text.ParseException;
 // Modal dialog to configure ply depth and move-frequency filters for opening book creation.
 public class DialogCreateBook extends JDialog {
 
-    private static final String DIALOG_TITLE = "Create Opening Book";
+    private static final String DIALOG_TITLE = I18n.tr("dialog.create_book.title");
     private static final int SPINNER_STEP = 1;
     private static final int OUTER_PAD = 10;
     private static final int SECTION_GAP = 8;
 
-    private final JRadioButton rbFullDepth = new JRadioButton("Full database (all plies)");
-    private final JRadioButton rbFixedPlies = new JRadioButton("Limit depth to plies:");
+    private final JRadioButton rbFullDepth = new JRadioButton(I18n.tr("book.full_database"));
+    private final JRadioButton rbFixedPlies = new JRadioButton(I18n.tr("book.limit_depth"));
     private final JSpinner spnMaxPlies = new JSpinner(new SpinnerNumberModel(
             BookBuildOptions.DEFAULT_MAX_PLIES,
             BookBuildOptions.MIN_PLIES,
@@ -42,7 +42,7 @@ public class DialogCreateBook extends JDialog {
             SPINNER_STEP
     ));
 
-    private final JCheckBox chkMinCount = new JCheckBox("Exclude moves played <=", true);
+    private final JCheckBox chkMinCount = new JCheckBox(I18n.tr("book.exclude_moves_at_most"), true);
     private final JSpinner spnMinCount = new JSpinner(new SpinnerNumberModel(
             BookBuildOptions.DEFAULT_MIN_COUNT,
             BookBuildOptions.MIN_MOVE_COUNT,
@@ -50,7 +50,7 @@ public class DialogCreateBook extends JDialog {
             SPINNER_STEP
     ));
 
-    private final JCheckBox chkMinPercent = new JCheckBox("Exclude moves played <=", false);
+    private final JCheckBox chkMinPercent = new JCheckBox(I18n.tr("book.exclude_moves_at_most"), false);
     private final JSpinner spnMinPercent = new JSpinner(new SpinnerNumberModel(
             BookBuildOptions.DEFAULT_MIN_PERCENT,
             BookBuildOptions.MIN_MOVE_PERCENT,
@@ -93,8 +93,8 @@ public class DialogCreateBook extends JDialog {
         centerPanel.add(Box.createVerticalStrut(SECTION_GAP));
         centerPanel.add(filterPanel);
 
-        JButton okButton = new JButton("OK");
-        JButton cancelButton = new JButton("Cancel");
+        JButton okButton = new JButton(I18n.tr("common.ok"));
+        JButton cancelButton = new JButton(I18n.tr("common.cancel"));
 
         okButton.addActionListener(e -> {
             commitSpinners();
@@ -118,7 +118,7 @@ public class DialogCreateBook extends JDialog {
 
     private JPanel buildDepthPanel() {
         JPanel panel = new JPanel(new GridBagLayout());
-        panel.setBorder(BorderFactory.createTitledBorder("Book Depth"));
+        panel.setBorder(BorderFactory.createTitledBorder(I18n.tr("book.depth")));
 
         GridBagConstraints gbc = new GridBagConstraints();
         gbc.insets = new Insets(4, 8, 4, 8);
@@ -142,7 +142,7 @@ public class DialogCreateBook extends JDialog {
 
     private JPanel buildFilterPanel() {
         JPanel panel = new JPanel(new GridBagLayout());
-        panel.setBorder(BorderFactory.createTitledBorder("Move Filters"));
+        panel.setBorder(BorderFactory.createTitledBorder(I18n.tr("book.move_filters")));
 
         GridBagConstraints gbc = new GridBagConstraints();
         gbc.insets = new Insets(4, 8, 4, 4);
@@ -159,7 +159,7 @@ public class DialogCreateBook extends JDialog {
         gbc.gridx = 2;
         gbc.fill = GridBagConstraints.NONE;
         gbc.insets = new Insets(4, 2, 4, 8);
-        panel.add(new JLabel("times"), gbc);
+        panel.add(new JLabel(I18n.tr("common.times")), gbc);
 
         gbc.gridx = 0;
         gbc.gridy = 1;

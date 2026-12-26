@@ -45,8 +45,8 @@ public class DialogEditComment extends JDialog {
         // Buttons panel (right-aligned)
         JPanel buttonPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT));
 
-        JButton okButton = new JButton("OK");
-        JButton cancelButton = new JButton("Cancel");
+        JButton okButton = new JButton(I18n.tr("common.ok"));
+        JButton cancelButton = new JButton(I18n.tr("common.cancel"));
 
         buttonPanel.add(okButton);
         buttonPanel.add(cancelButton);
