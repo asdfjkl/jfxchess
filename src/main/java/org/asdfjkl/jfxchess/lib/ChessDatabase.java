@@ -21,8 +21,10 @@ package org.asdfjkl.jfxchess.lib;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
+import java.util.UUID;
 
 public interface ChessDatabase {
 
@@ -44,7 +46,51 @@ public interface ChessDatabase {
 
     ArrayList<GameInfo> getIndex();
 
+    // Read-only random-access view of active games without copying millions of references.
+    default List<GameInfo> getIndexView() {
+        return Collections.unmodifiableList(getIndex());
+    }
+
+    default int getGameCount() {
+        return getIndexView().size();
+    }
+
+    default GameInfo getGameAt(int index) {
+        return getIndexView().get(index);
+    }
+
+    default GameInfo findGameById(UUID id) {
+        if (id == null) {
+            return null;
+        }
+        for (GameInfo info : getIndexView()) {
+            if (info != null && id.equals(info.getId())) {
+                return info;
+            }
+        }
+        return null;
+    }
+
+    default int indexOfGameId(UUID id) {
+        if (id == null) {
+            return -1;
+        }
+        List<GameInfo> idx = getIndexView();
+        for (int i = 0; i < idx.size(); i++) {
+            GameInfo info = idx.get(i);
+            if (info != null && id.equals(info.getId())) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
     ArrayList<GameInfo> getSearchResults();
+
+    // Read-only random-access view of active search hits without copying references.
+    default List<GameInfo> getSearchResultsView() {
+        return Collections.unmodifiableList(getSearchResults());
+    }
 
     boolean isSearchActive();
 
@@ -53,11 +99,11 @@ public interface ChessDatabase {
     Game loadGame(GameInfo info) throws IOException;
 
     default Game loadGame(int index) throws IOException {
-        ArrayList<GameInfo> indexList = getIndex();
-        if (index < 0 || index >= indexList.size()) {
+        int count = getGameCount();
+        if (index < 0 || index >= count) {
             throw new IndexOutOfBoundsException("Game index outside database: " + index);
         }
-        return loadGame(indexList.get(index));
+        return loadGame(getGameAt(index));
     }
 
     // Stream games in order; implementations may reuse file handles across the batch.
@@ -154,7 +200,10 @@ public interface ChessDatabase {
     void removeListener(ChessDatabaseListener listener);
 
     default int indexOf(GameInfo info) {
-        return getIndex().indexOf(info);
+        if (info == null) {
+            return -1;
+        }
+        return indexOfGameId(info.getId());
     }
 
     long getRevision();
@@ -177,12 +226,12 @@ public interface ChessDatabase {
 
     // Build a searchable summary directory of all players in this open database.
     default PlayerDirectory scanPlayers(ProgressListener listener) {
-        return PlayerDirectoryScanner.scanByNames(getIndex(), getRevision(), listener);
+        return PlayerDirectoryScanner.scanByNames(getIndexView(), getRevision(), listener);
     }
 
     // Return all games where any target player appeared as White or Black.
     default List<GameInfo> findPlayerGames(List<PlayerSummary> targets) {
-        return PlayerDirectoryScanner.filterByNames(getIndex(), targets);
+        return PlayerDirectoryScanner.filterByNames(getIndexView(), targets);
     }
 
     static ChessDatabase openDatabase(String filename) throws IOException {

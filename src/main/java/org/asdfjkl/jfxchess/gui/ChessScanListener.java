@@ -20,9 +20,9 @@ package org.asdfjkl.jfxchess.gui;
 
 import org.asdfjkl.jfxchess.lib.GameInfo;
 
-import java.util.ArrayList;
+import java.util.List;
 
 @FunctionalInterface
 public interface ChessScanListener {
-    void onScanFinished(ArrayList<GameInfo> result);
+    void onScanFinished(List<GameInfo> result);
 }

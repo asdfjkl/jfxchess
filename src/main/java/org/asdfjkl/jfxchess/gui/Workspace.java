@@ -334,13 +334,7 @@ public class Workspace {
             }
 
             try {
-                GameInfo currentInfo = null;
-                for (GameInfo info : event.getDatabase().getIndex()) {
-                    if (info.getId().equals(source.getGameId().getValue())) {
-                        currentInfo = info;
-                        break;
-                    }
-                }
+                GameInfo currentInfo = event.getDatabase().findGameById(source.getGameId().getValue());
                 if (currentInfo == null) {
                     session.markStale();
                     continue;

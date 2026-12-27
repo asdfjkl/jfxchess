@@ -46,7 +46,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 public class Scid5ChessDatabase implements ChessDatabase {
 
-    private static final Scid5GameInfo[] EMPTY_SNAPSHOT = new Scid5GameInfo[0];
+    private static final int[] EMPTY_INTS = new int[0];
     private static final int PHASE1_MIN_CHUNK = 2048;
     private static final int PHASE2_MIN_CHUNK = 64;
     private static final int PHASE1_CANCEL_STRIDE = 256;
@@ -55,7 +55,10 @@ public class Scid5ChessDatabase implements ChessDatabase {
     private static final int HEADER_MIN_CHUNK = 5000;
     private static final int STORED_LINE_NONE = 0;
     private static final int STORED_LINE_NO_MATCH = -2;
-    private static final int NO_INDEX_HINT = -1;
+    private static final long SG5_BLOCK_BYTES = 131072L;
+    private static final int IO_BUFFER_BYTES = 65536;
+    private static final int SCRATCH_INIT_BYTES = 4096;
+    private static final int MAX_ELO_VALUE = 4000;
     private static final String DEFAULT_RESULT = "*";
     private static final int COMPUTED_FLAGS_MASK =
             Scid5GameInfo.FLAG_CUSTOM_START
@@ -71,14 +74,12 @@ public class Scid5ChessDatabase implements ChessDatabase {
     private Path sg5Path;
     private boolean open;
 
-    private final ArrayList<Scid5GameInfo> allEntries = new ArrayList<>();
-    private final ArrayList<Scid5GameInfo> entries = new ArrayList<>();
-    private volatile Scid5GameInfo[] entriesSnapshot = EMPTY_SNAPSHOT;
-    private final ArrayList<GameInfo> searchResults = new ArrayList<>();
+    private final Scid5PackedIndex packedIndex = new Scid5PackedIndex();
+    private int[] searchResultNums = EMPTY_INTS;
+    private boolean searchMatchedAllActive = false;
     private boolean searchActive;
     private boolean includeDeleted = false;
 
-    private Scid5Namebase namebase = new Scid5Namebase();
     private final List<ChessDatabaseListener> listeners = new ArrayList<>();
     private long revision;
 
@@ -119,12 +120,11 @@ public class Scid5ChessDatabase implements ChessDatabase {
         this.sg5Path = sg5;
         this.open = true;
 
-        this.allEntries.clear();
-        this.entries.clear();
-        this.entriesSnapshot = EMPTY_SNAPSHOT;
-        this.searchResults.clear();
+        this.packedIndex.clear();
+        this.packedIndex.setDeletedMode(currentDeletedMode());
+        this.searchResultNums = EMPTY_INTS;
+        this.searchMatchedAllActive = false;
         this.searchActive = false;
-        this.namebase.clear();
         this.revision = 0;
 
         publish(new ChessDatabaseEvent(ChessDatabaseEvent.Type.DATABASE_OPENED, this, revision, null));
@@ -152,12 +152,11 @@ public class Scid5ChessDatabase implements ChessDatabase {
         this.sg5Path = sg5;
         this.open = true;
 
-        this.allEntries.clear();
-        this.entries.clear();
-        this.entriesSnapshot = EMPTY_SNAPSHOT;
-        this.searchResults.clear();
+        this.packedIndex.clear();
+        this.packedIndex.setDeletedMode(currentDeletedMode());
+        this.searchResultNums = EMPTY_INTS;
+        this.searchMatchedAllActive = false;
         this.searchActive = false;
-        this.namebase.clear();
         this.revision = 0;
 
         publish(new ChessDatabaseEvent(ChessDatabaseEvent.Type.DATABASE_OPENED, this, revision, null));
@@ -166,12 +165,10 @@ public class Scid5ChessDatabase implements ChessDatabase {
     @Override
     public void close() throws IOException {
         this.open = false;
-        this.allEntries.clear();
-        this.entries.clear();
-        this.entriesSnapshot = EMPTY_SNAPSHOT;
-        this.searchResults.clear();
+        this.packedIndex.clear();
+        this.searchResultNums = EMPTY_INTS;
+        this.searchMatchedAllActive = false;
         this.searchActive = false;
-        this.namebase.clear();
     }
 
     @Override
@@ -206,7 +203,7 @@ public class Scid5ChessDatabase implements ChessDatabase {
     }
 
     public Scid5Namebase getNamebase() {
-        return namebase;
+        return packedIndex.getNamebase();
     }
 
     @Override
@@ -220,7 +217,7 @@ public class Scid5ChessDatabase implements ChessDatabase {
             return;
         }
         try {
-            // Stage namebase and entries locally so cancelled scans leave live state intact.
+            // Stage namebase and packed chunks locally so cancelled scans leave live state intact.
             Scid5Namebase scannedNamebase = new Scid5Namebase();
             if (sn5Path != null && Files.exists(sn5Path)) {
                 scannedNamebase.read(sn5Path);
@@ -228,24 +225,12 @@ public class Scid5ChessDatabase implements ChessDatabase {
             if (isCancelled(listener)) {
                 return;
             }
-            ArrayList<Scid5GameInfo> scanned = Scid5Index.readAll(si5Path, scannedNamebase, listener);
-            if (isCancelled(listener)) {
+            Scid5PackedIndex scanned = Scid5PackedIndex.readFile(
+                    si5Path, scannedNamebase, currentDeletedMode(), listener);
+            if (scanned == null || isCancelled(listener)) {
                 return;
             }
-            ArrayList<Scid5GameInfo> activeEntries = new ArrayList<>(scanned.size());
-            for (Scid5GameInfo info : scanned) {
-                if (includeDeleted || !info.isDeleted()) {
-                    activeEntries.add(info);
-                }
-            }
-            this.namebase = scannedNamebase;
-            allEntries.clear();
-            allEntries.ensureCapacity(scanned.size());
-            allEntries.addAll(scanned);
-            entries.clear();
-            entries.ensureCapacity(activeEntries.size());
-            entries.addAll(activeEntries);
-            refreshSnapshot();
+            packedIndex.adoptFrom(scanned);
             revision++;
             publish(new ChessDatabaseEvent(ChessDatabaseEvent.Type.INDEX_REBUILT, this, revision, null));
         } catch (IOException e) {
@@ -253,16 +238,16 @@ public class Scid5ChessDatabase implements ChessDatabase {
         }
     }
 
+    private Scid5PackedIndex.DeletedMode currentDeletedMode() {
+        return includeDeleted
+                ? Scid5PackedIndex.DeletedMode.INCLUDE_DELETED
+                : Scid5PackedIndex.DeletedMode.EXCLUDE_DELETED;
+    }
+
     public void setIncludeDeleted(boolean include) {
         if (this.includeDeleted != include) {
             this.includeDeleted = include;
-            entries.clear();
-            for (Scid5GameInfo info : allEntries) {
-                if (includeDeleted || !info.isDeleted()) {
-                    entries.add(info);
-                }
-            }
-            refreshSnapshot();
+            packedIndex.setDeletedMode(currentDeletedMode());
         }
     }
 
@@ -271,17 +256,68 @@ public class Scid5ChessDatabase implements ChessDatabase {
     }
 
     public ArrayList<GameInfo> getAllEntries() {
-        return new ArrayList<>(allEntries);
+        return new ArrayList<>(packedIndex.allView());
     }
 
     @Override
     public ArrayList<GameInfo> getIndex() {
-        return new ArrayList<>(entries);
+        return new ArrayList<>(packedIndex.activeView());
+    }
+
+    @Override
+    public List<GameInfo> getIndexView() {
+        return packedIndex.activeView();
+    }
+
+    @Override
+    public int getGameCount() {
+        return packedIndex.getActiveCount();
+    }
+
+    @Override
+    public GameInfo getGameAt(int index) {
+        return packedIndex.activeView().get(index);
+    }
+
+    @Override
+    public GameInfo findGameById(UUID id) {
+        int gameNum = packedIndex.resolveGameNumber(id);
+        if (gameNum < 0) {
+            return null;
+        }
+        Scid5PackedIndex.Snapshot snap = packedIndex.getSnapshot();
+        if (!includeDeleted && (snap.flags(gameNum) & Scid5GameInfo.FLAG_DELETE) != 0) {
+            return null;
+        }
+        return snap.materialize(gameNum);
+    }
+
+    @Override
+    public int indexOfGameId(UUID id) {
+        Scid5PackedIndex.IndexView view = (Scid5PackedIndex.IndexView) packedIndex.activeView();
+        return view.indexOfId(id);
+    }
+
+    @Override
+    public int indexOf(GameInfo info) {
+        if (info == null) {
+            return -1;
+        }
+        return indexOfGameId(info.getId());
     }
 
     @Override
     public ArrayList<GameInfo> getSearchResults() {
-        return new ArrayList<>(searchResults);
+        return new ArrayList<>(getSearchResultsView());
+    }
+
+    @Override
+    public List<GameInfo> getSearchResultsView() {
+        Scid5PackedIndex.Snapshot snap = packedIndex.getSnapshot();
+        if (searchMatchedAllActive) {
+            return snap.activeView();
+        }
+        return snap.viewForRows(searchResultNums);
     }
 
     @Override
@@ -291,7 +327,8 @@ public class Scid5ChessDatabase implements ChessDatabase {
 
     @Override
     public void resetSearch() {
-        searchResults.clear();
+        searchResultNums = EMPTY_INTS;
+        searchMatchedAllActive = false;
         searchActive = false;
     }
 
@@ -304,21 +341,23 @@ public class Scid5ChessDatabase implements ChessDatabase {
             throw new IllegalArgumentException("GameInfo cannot be null");
         }
         // Resolve the canonical live entry so stale caller copies cannot read old offsets.
-        Scid5GameInfo scidInfo = findEntryById(info.getId());
-        if (scidInfo == null) {
+        int gameNum = packedIndex.resolveGameNumber(info.getId());
+        if (gameNum < 0) {
             throw new IOException("Game not found in database: " + info.getId());
         }
 
-        if (scidInfo.isModified() && scidInfo.getModifiedGame() != null) {
-            return scidInfo.getModifiedGame();
+        Scid5PackedIndex.Snapshot snap = packedIndex.getSnapshot();
+        Game modGame = snap.getModifiedGame(gameNum);
+        if (modGame != null) {
+            return modGame;
         }
 
         if (sg5Path == null || !Files.exists(sg5Path)) {
             throw new IOException("SCID5 game data file (.sg5) not found: " + sg5Path);
         }
 
-        long offset = scidInfo.getSg5Offset();
-        int length = scidInfo.getSg5Length();
+        long offset = snap.sg5Offset(gameNum);
+        int length = snap.sg5Length(gameNum);
         byte[] blob = new byte[length];
 
         try (RandomAccessFile raf = new RandomAccessFile(sg5Path.toFile(), "r")) {
@@ -326,7 +365,7 @@ public class Scid5ChessDatabase implements ChessDatabase {
             raf.readFully(blob);
         }
 
-        return Scid5MoveDecoder.decode(blob, 0, length, scidInfo);
+        return Scid5MoveDecoder.decode(blob, 0, length, snap.materialize(gameNum));
     }
 
     // Reuse one .sg5 file handle and scratch buffer across the batch.
@@ -350,29 +389,35 @@ public class Scid5ChessDatabase implements ChessDatabase {
             throw new IOException("SCID5 game data file (.sg5) not found: " + sg5Path);
         }
 
-        byte[] scratch = new byte[4096];
+        Scid5PackedIndex.Snapshot snap = packedIndex.getSnapshot();
+        Scid5PackedIndex.IndexView directView = (games instanceof Scid5PackedIndex.IndexView v
+                && v.belongsTo(packedIndex)) ? v : null;
+
+        byte[] scratch = new byte[SCRATCH_INIT_BYTES];
         int lastPct = -1;
         try (RandomAccessFile raf = new RandomAccessFile(sg5Path.toFile(), "r")) {
             for (int i = 0; i < total; i++) {
                 if (listener != null && listener.isCancelled()) {
                     return;
                 }
-                GameInfo info = games.get(i);
-                Scid5GameInfo scidInfo = (info != null) ? findEntryById(info.getId()) : null;
-                if (scidInfo == null) {
+                int gameNum = resolveBatchGameNum(directView, games, i);
+                if (gameNum < 0) {
+                    GameInfo raw = games.get(i);
                     throw new IOException("Game not found in database: "
-                            + (info != null ? info.getId() : null));
+                            + (raw != null ? raw.getId() : null));
                 }
 
+                Scid5GameInfo scidInfo = snap.materialize(gameNum);
                 Game game;
-                if (scidInfo.isModified() && scidInfo.getModifiedGame() != null) {
-                    game = scidInfo.getModifiedGame();
+                Game modGame = snap.getModifiedGame(gameNum);
+                if (modGame != null) {
+                    game = modGame;
                 } else {
-                    int length = scidInfo.getSg5Length();
+                    int length = snap.sg5Length(gameNum);
                     if (length > scratch.length) {
                         scratch = new byte[length];
                     }
-                    raf.seek(scidInfo.getSg5Offset());
+                    raf.seek(snap.sg5Offset(gameNum));
                     raf.readFully(scratch, 0, length);
                     game = Scid5MoveDecoder.decode(scratch, 0, length, scidInfo);
                 }
@@ -412,6 +457,10 @@ public class Scid5ChessDatabase implements ChessDatabase {
             throw new IOException("SCID5 game data file (.sg5) not found: " + sg5Path);
         }
 
+        Scid5PackedIndex.Snapshot snap = packedIndex.getSnapshot();
+        Scid5PackedIndex.IndexView directView = (games instanceof Scid5PackedIndex.IndexView v
+                && v.belongsTo(packedIndex)) ? v : null;
+
         long sg5Size = Files.size(sg5Path);
         Scid5BlockReader.ReadMode readMode = Scid5BlockReader.chooseMode(sg5Size, total);
         Scid5FastBookScanner scanner = new Scid5FastBookScanner();
@@ -426,14 +475,14 @@ public class Scid5ChessDatabase implements ChessDatabase {
                     return processed;
                 }
 
-                GameInfo info = games.get(i);
-                Scid5GameInfo scidInfo = (info != null) ? findEntryById(info.getId()) : null;
-                if (scidInfo == null) {
+                int gameNum = resolveBatchGameNum(directView, games, i);
+                if (gameNum < 0) {
+                    GameInfo raw = games.get(i);
                     throw new IOException("Game not found in database: "
-                            + (info != null ? info.getId() : null));
+                            + (raw != null ? raw.getId() : null));
                 }
 
-                scanner.scanGame(reader, scidInfo, maxPlies, visitor);
+                scanner.scanPacked(reader, snap, gameNum, maxPlies, visitor);
                 processed++;
 
                 if (listener != null && ((i % PHASE1_CANCEL_STRIDE) == 0 || i == total - 1)) {
@@ -449,26 +498,17 @@ public class Scid5ChessDatabase implements ChessDatabase {
         return processed;
     }
 
-    private Scid5GameInfo findEntryById(UUID id) {
-        if (id == null) {
-            return null;
+    private int resolveBatchGameNum(Scid5PackedIndex.IndexView directView,
+                                    List<GameInfo> games,
+                                    int index) {
+        if (directView != null) {
+            return directView.gameNumberAt(index);
         }
-
-        // Fast O(1) lookup for canonical SCID5 UUIDs encoded as (0, gameNumber).
-        long lsb = id.getLeastSignificantBits();
-        if (id.getMostSignificantBits() == 0L && lsb >= 0L && lsb < allEntries.size()) {
-            Scid5GameInfo candidate = allEntries.get((int) lsb);
-            if (candidate != null && id.equals(candidate.getId())) {
-                return candidate;
-            }
+        GameInfo info = games.get(index);
+        if (info == null) {
+            return -1;
         }
-
-        for (Scid5GameInfo entry : allEntries) {
-            if (id.equals(entry.getId())) {
-                return entry;
-            }
-        }
-        return null;
+        return packedIndex.resolveGameNumber(info.getId());
     }
 
     private static void validateSg5Size(int dataSize) throws IOException {
@@ -496,6 +536,8 @@ public class Scid5ChessDatabase implements ChessDatabase {
             headers = Collections.emptyMap();
         }
 
+        Scid5Namebase namebase = packedIndex.getNamebase();
+
         // 1. Resolve names in namebase and append to .sn5 if new
         String white = Objects.toString(headers.get("White"), "");
         String black = Objects.toString(headers.get("Black"), "");
@@ -521,12 +563,12 @@ public class Scid5ChessDatabase implements ChessDatabase {
 
         // 3. Determine .sg5 offset respecting 128 KB block boundaries
         long currentOffset = Files.exists(sg5Path) ? Files.size(sg5Path) : 0;
-        long currentBlock = currentOffset / 131072L;
-        long endBlock = (currentOffset + dataSize - 1) / 131072L;
+        long currentBlock = currentOffset / SG5_BLOCK_BYTES;
+        long endBlock = (currentOffset + dataSize - 1) / SG5_BLOCK_BYTES;
         long actualOffset = currentOffset;
 
         if (endBlock != currentBlock) {
-            long nextBlockOffset = (currentBlock + 1) * 131072L;
+            long nextBlockOffset = (currentBlock + 1) * SG5_BLOCK_BYTES;
             int pad = (int) (nextBlockOffset - currentOffset);
             byte[] padBytes = new byte[pad];
             Files.write(sg5Path, padBytes, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
@@ -535,8 +577,8 @@ public class Scid5ChessDatabase implements ChessDatabase {
 
         Files.write(sg5Path, Arrays.copyOf(blob, dataSize), StandardOpenOption.CREATE, StandardOpenOption.APPEND);
 
-        // 4. Construct Scid5GameInfo record
-        int newGameNumber = allEntries.size();
+        // 4. Construct Scid5GameInfo record and encode 56-byte .si5 payload
+        int newGameNumber = packedIndex.getTotalGames();
         Scid5GameInfo info = new Scid5GameInfo(newGameNumber);
         info.setSg5Offset(actualOffset);
         info.setSg5Length(dataSize);
@@ -557,7 +599,7 @@ public class Scid5ChessDatabase implements ChessDatabase {
         info.setGameDatePacked(Scid5GameInfo.encodeDate(date));
         info.setEventDatePacked(Scid5GameInfo.encodeDate(eventDate));
 
-        info.setResult(result != null ? result : "*");
+        info.setResult(result != null ? result : DEFAULT_RESULT);
         info.setEcoCode(Scid5GameInfo.encodeEco(eco));
 
         info.setHalfMoves(enc.halfMoves);
@@ -570,17 +612,15 @@ public class Scid5ChessDatabase implements ChessDatabase {
         info.setHomePawnData(enc.homePawnData);
         info.markValid();
 
-        // 5. Append 56-byte record to .si5
-        Scid5Index.appendEntry(si5Path, info);
-
-        // 6. Update in-memory collections
-        allEntries.add(info);
-        entries.add(info);
-        refreshSnapshot();
+        // 5. Append 56-byte record to .si5 and packed in-memory store
+        byte[] recordBytes = Scid5Index.encodeEntryToBytes(info);
+        Files.write(si5Path, recordBytes, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        packedIndex.appendRecord(recordBytes);
         revision++;
 
-        publish(new ChessDatabaseEvent(ChessDatabaseEvent.Type.GAME_APPENDED, this, revision, List.of(info)));
-        return info;
+        Scid5GameInfo liveInfo = packedIndex.materialize(newGameNumber);
+        publish(new ChessDatabaseEvent(ChessDatabaseEvent.Type.GAME_APPENDED, this, revision, List.of(liveInfo)));
+        return liveInfo;
     }
 
     public void importPgn(Path pgnPath, ProgressListener listener) throws IOException {
@@ -629,20 +669,16 @@ public class Scid5ChessDatabase implements ChessDatabase {
         }
 
         int total = gamesToImport.size();
-        ArrayList<GameInfo> importedEntries = new ArrayList<>(total);
-        long currentSg5Offset;
-        if (Files.exists(sg5Path)) {
-            currentSg5Offset = Files.size(sg5Path);
-        } else {
-            currentSg5Offset = 0;
-        }
+        Scid5PackedIndex.IntList importedNums = new Scid5PackedIndex.IntList();
+        long currentSg5Offset = Files.exists(sg5Path) ? Files.size(sg5Path) : 0L;
+        Scid5Namebase namebase = packedIndex.getNamebase();
 
         try (OutputStream sn5FileOut = Files.newOutputStream(sn5Path, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
-             BufferedOutputStream sn5Out = new BufferedOutputStream(sn5FileOut, 65536);
+             BufferedOutputStream sn5Out = new BufferedOutputStream(sn5FileOut, IO_BUFFER_BYTES);
              OutputStream sg5FileOut = Files.newOutputStream(sg5Path, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
-             BufferedOutputStream sg5Out = new BufferedOutputStream(sg5FileOut, 65536);
+             BufferedOutputStream sg5Out = new BufferedOutputStream(sg5FileOut, IO_BUFFER_BYTES);
              OutputStream si5FileOut = Files.newOutputStream(si5Path, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
-             BufferedOutputStream si5Out = new BufferedOutputStream(si5FileOut, 65536)) {
+             BufferedOutputStream si5Out = new BufferedOutputStream(si5FileOut, IO_BUFFER_BYTES)) {
 
             if (sourceDatabase instanceof PgnChessDatabase pgnSource) {
                 Path sourcePath = pgnSource.getPath();
@@ -669,7 +705,7 @@ public class Scid5ChessDatabase implements ChessDatabase {
                                         sn5Out,
                                         sg5Out,
                                         si5Out,
-                                        importedEntries
+                                        importedNums
                                 );
                             }
                         } else {
@@ -683,7 +719,7 @@ public class Scid5ChessDatabase implements ChessDatabase {
                                         sn5Out,
                                         sg5Out,
                                         si5Out,
-                                        importedEntries
+                                        importedNums
                                 );
                             }
                         }
@@ -698,16 +734,18 @@ public class Scid5ChessDatabase implements ChessDatabase {
                 if (srcSg5 == null || !scidSource.isOpen() || !Files.exists(srcSg5)) {
                     throw new IOException("Source SCID5 database is not open");
                 }
+                Scid5PackedIndex.Snapshot srcSnap = scidSource.packedIndex.getSnapshot();
+                Scid5PackedIndex.IndexView srcDirect = (gamesToImport instanceof Scid5PackedIndex.IndexView v
+                        && v.belongsTo(scidSource.packedIndex)) ? v : null;
+
                 try (RandomAccessFile srcRaf = new RandomAccessFile(srcSg5.toFile(), "r")) {
                     for (int i = 0; i < total; i++) {
                         if (listener != null && listener.isCancelled()) {
                             break;
                         }
-                        GameInfo info = gamesToImport.get(i);
-                        Scid5GameInfo srcInfo = (info != null)
-                                ? scidSource.findEntryById(info.getId())
-                                : null;
-                        if (srcInfo != null && !srcInfo.isModified()) {
+                        int srcGameNum = scidSource.resolveBatchGameNum(srcDirect, gamesToImport, i);
+                        if (srcGameNum >= 0 && srcSnap.getModifiedGame(srcGameNum) == null) {
+                            Scid5GameInfo srcInfo = srcSnap.materialize(srcGameNum);
                             int dataSize = srcInfo.getSg5Length();
                             validateSg5Size(dataSize);
                             byte[] blob = new byte[dataSize];
@@ -720,11 +758,11 @@ public class Scid5ChessDatabase implements ChessDatabase {
                             int siteId = namebase.findOrAdd(sn5Out, srcInfo.getSite(), Scid5Namebase.NAME_SITE);
                             int roundId = namebase.findOrAdd(sn5Out, srcInfo.getRound(), Scid5Namebase.NAME_ROUND);
 
-                            long currentBlock = currentSg5Offset / 131072L;
-                            long endBlock = (currentSg5Offset + dataSize - 1) / 131072L;
+                            long currentBlock = currentSg5Offset / SG5_BLOCK_BYTES;
+                            long endBlock = (currentSg5Offset + dataSize - 1) / SG5_BLOCK_BYTES;
                             long actualOffset = currentSg5Offset;
                             if (endBlock != currentBlock) {
-                                long nextBlockOffset = (currentBlock + 1) * 131072L;
+                                long nextBlockOffset = (currentBlock + 1) * SG5_BLOCK_BYTES;
                                 int pad = (int) (nextBlockOffset - currentSg5Offset);
                                 byte[] padBytes = new byte[pad];
                                 sg5Out.write(padBytes);
@@ -733,7 +771,7 @@ public class Scid5ChessDatabase implements ChessDatabase {
                             sg5Out.write(blob, 0, dataSize);
                             currentSg5Offset = actualOffset + dataSize;
 
-                            int newGameNumber = allEntries.size();
+                            int newGameNumber = packedIndex.getTotalGames();
                             Scid5GameInfo newInfo = new Scid5GameInfo(newGameNumber);
                             newInfo.setSg5Offset(actualOffset);
                             newInfo.setSg5Length(dataSize);
@@ -771,10 +809,10 @@ public class Scid5ChessDatabase implements ChessDatabase {
                             byte[] indexBytes = Scid5Index.encodeEntryToBytes(newInfo);
                             si5Out.write(indexBytes);
 
-                            allEntries.add(newInfo);
-                            entries.add(newInfo);
-                            importedEntries.add(newInfo);
+                            packedIndex.appendBatch(indexBytes);
+                            importedNums.add(newGameNumber);
                         } else {
+                            GameInfo info = gamesToImport.get(i);
                             Game g = sourceDatabase.loadGame(info);
                             if (g != null) {
                                 Scid5EncodeResult enc = Scid5MoveEncoder.encode(g);
@@ -785,7 +823,7 @@ public class Scid5ChessDatabase implements ChessDatabase {
                                         sn5Out,
                                         sg5Out,
                                         si5Out,
-                                        importedEntries
+                                        importedNums
                                 );
                             }
                         }
@@ -811,7 +849,7 @@ public class Scid5ChessDatabase implements ChessDatabase {
                                 sn5Out,
                                 sg5Out,
                                 si5Out,
-                                importedEntries
+                                importedNums
                         );
                     }
                     if (listener != null && (i % 50 == 0 || i == total - 1)) {
@@ -826,10 +864,11 @@ public class Scid5ChessDatabase implements ChessDatabase {
             si5Out.flush();
         } finally {
             // Publish partial batch state whenever at least one imported game hit disk.
-            if (!importedEntries.isEmpty()) {
-                refreshSnapshot();
+            if (!importedNums.isEmpty()) {
+                packedIndex.finishBatch();
                 revision++;
-                publish(new ChessDatabaseEvent(ChessDatabaseEvent.Type.GAME_APPENDED, this, revision, importedEntries));
+                List<GameInfo> importedView = packedIndex.getSnapshot().viewForRows(importedNums.toArray());
+                publish(new ChessDatabaseEvent(ChessDatabaseEvent.Type.GAME_APPENDED, this, revision, importedView));
             }
         }
     }
@@ -840,16 +879,12 @@ public class Scid5ChessDatabase implements ChessDatabase {
                                         OutputStream sn5Out,
                                         OutputStream sg5Out,
                                         OutputStream si5Out,
-                                        List<GameInfo> importedEntries) throws IOException {
+                                        Scid5PackedIndex.IntList importedNums) throws IOException {
         Objects.requireNonNull(enc, "enc");
         validateSg5Size(enc.dataSize);
 
-        Map<String, String> safeHeaders;
-        if (headers != null) {
-            safeHeaders = headers;
-        } else {
-            safeHeaders = Collections.emptyMap();
-        }
+        Scid5Namebase namebase = packedIndex.getNamebase();
+        Map<String, String> safeHeaders = (headers != null) ? headers : Collections.emptyMap();
 
         String white = Objects.toString(safeHeaders.get("White"), "");
         String black = Objects.toString(safeHeaders.get("Black"), "");
@@ -872,12 +907,12 @@ public class Scid5ChessDatabase implements ChessDatabase {
         byte[] blob = enc.data;
         int dataSize = enc.dataSize;
 
-        long currentBlock = currentSg5Offset / 131072L;
-        long endBlock = (currentSg5Offset + dataSize - 1) / 131072L;
+        long currentBlock = currentSg5Offset / SG5_BLOCK_BYTES;
+        long endBlock = (currentSg5Offset + dataSize - 1) / SG5_BLOCK_BYTES;
         long actualOffset = currentSg5Offset;
 
         if (endBlock != currentBlock) {
-            long nextBlockOffset = (currentBlock + 1) * 131072L;
+            long nextBlockOffset = (currentBlock + 1) * SG5_BLOCK_BYTES;
             int pad = (int) (nextBlockOffset - currentSg5Offset);
             byte[] padBytes = new byte[pad];
             sg5Out.write(padBytes);
@@ -886,7 +921,7 @@ public class Scid5ChessDatabase implements ChessDatabase {
 
         sg5Out.write(blob, 0, dataSize);
 
-        int newGameNumber = allEntries.size();
+        int newGameNumber = packedIndex.getTotalGames();
         Scid5GameInfo info = new Scid5GameInfo(newGameNumber);
         info.setSg5Offset(actualOffset);
         info.setSg5Length(dataSize);
@@ -906,12 +941,7 @@ public class Scid5ChessDatabase implements ChessDatabase {
         info.setBlackEloVal(parseElo(blackElo));
         info.setGameDatePacked(Scid5GameInfo.encodeDate(date));
         info.setEventDatePacked(Scid5GameInfo.encodeDate(eventDate));
-
-        if (result != null) {
-            info.setResult(result);
-        } else {
-            info.setResult("*");
-        }
+        info.setResult(result != null ? result : DEFAULT_RESULT);
         info.setEcoCode(Scid5GameInfo.encodeEco(eco));
 
         info.setHalfMoves(enc.halfMoves);
@@ -927,9 +957,8 @@ public class Scid5ChessDatabase implements ChessDatabase {
         byte[] indexBytes = Scid5Index.encodeEntryToBytes(info);
         si5Out.write(indexBytes);
 
-        allEntries.add(info);
-        entries.add(info);
-        importedEntries.add(info);
+        packedIndex.appendBatch(indexBytes);
+        importedNums.add(newGameNumber);
 
         return actualOffset + dataSize;
     }
@@ -953,16 +982,19 @@ public class Scid5ChessDatabase implements ChessDatabase {
         }
 
         // Resolve the canonical live entry so stale handles cannot mutate detached copies.
-        Scid5GameInfo target = findEntryById(currentGameInfo.getId());
-        if (target == null) {
+        int gameNum = packedIndex.resolveGameNumber(currentGameInfo.getId());
+        if (gameNum < 0) {
             throw new IllegalArgumentException("Game not found in database: " + currentGameInfo.getId());
         }
+        Scid5GameInfo target = packedIndex.materialize(gameNum);
 
         // 1. Encode new game and enforce 17-bit .sg5 size limit before touching files
         Scid5EncodeResult enc = Scid5MoveEncoder.encode(newGame);
         byte[] blob = enc.data;
         int dataSize = enc.dataSize;
         validateSg5Size(dataSize);
+
+        Scid5Namebase namebase = packedIndex.getNamebase();
 
         // 2. Resolve names in namebase
         String white = Objects.toString(newGame.getHeader("White"), "");
@@ -992,12 +1024,12 @@ public class Scid5ChessDatabase implements ChessDatabase {
             }
         } else {
             long currentOffset = Files.size(sg5Path);
-            long currentBlock = currentOffset / 131072L;
-            long endBlock = (currentOffset + dataSize - 1) / 131072L;
+            long currentBlock = currentOffset / SG5_BLOCK_BYTES;
+            long endBlock = (currentOffset + dataSize - 1) / SG5_BLOCK_BYTES;
             actualOffset = currentOffset;
 
             if (endBlock != currentBlock) {
-                long nextBlockOffset = (currentBlock + 1) * 131072L;
+                long nextBlockOffset = (currentBlock + 1) * SG5_BLOCK_BYTES;
                 int pad = (int) (nextBlockOffset - currentOffset);
                 byte[] padBytes = new byte[pad];
                 Files.write(sg5Path, padBytes, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
@@ -1007,11 +1039,11 @@ public class Scid5ChessDatabase implements ChessDatabase {
             Files.write(sg5Path, Arrays.copyOf(blob, dataSize), StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         }
 
-        // 4. Build an updated copy so concurrent searchSnapshot() threads never see partial writes
+        // 4. Build updated record and encode 56-byte .si5 payload
         int mergedFlags = (target.getFlags() & ~COMPUTED_FLAGS_MASK)
                 | (enc.flags & COMPUTED_FLAGS_MASK);
         Scid5GameInfo updated = new Scid5GameInfo(target.getId());
-        updated.setGameNumber(target.getGameNumber());
+        updated.setGameNumber(gameNum);
         updated.setSg5Offset(actualOffset);
         updated.setSg5Length(dataSize);
 
@@ -1050,23 +1082,22 @@ public class Scid5ChessDatabase implements ChessDatabase {
         updated.setStoredLineCode(STORED_LINE_NONE);
         updated.markValid();
 
-        // 5. Update .si5 record on disk before swapping live index references
-        Scid5Index.updateEntry(si5Path, updated.getGameNumber(), updated);
+        // 5. Update .si5 on disk before copy-on-write swapping the live packed chunk
+        byte[] recordBytes = Scid5Index.encodeEntryToBytes(updated);
+        long indexOffset = (long) gameNum * Scid5Index.INDEX_ENTRY_SIZE;
+        try (RandomAccessFile raf = new RandomAccessFile(si5Path.toFile(), "rw")) {
+            raf.seek(indexOffset);
+            raf.write(recordBytes);
+        }
+        packedIndex.replaceRecord(gameNum, recordBytes);
 
-        // 6. Swap updated copy into live lists and publish a fresh snapshot
-        UUID targetId = target.getId();
-        int gameIdx = target.getGameNumber();
-        swapById(allEntries, gameIdx, targetId, updated);
-        swapById(entries, gameIdx, targetId, updated);
-        swapById(searchResults, NO_INDEX_HINT, targetId, updated);
-        refreshSnapshot();
-
-        // 7. Notify
+        // 6. Notify
         revision++;
         if (listener != null) {
             listener.onProgress(100);
         }
-        publish(new ChessDatabaseEvent(ChessDatabaseEvent.Type.GAME_REPLACED, this, revision, List.of(updated)));
+        Scid5GameInfo liveUpdated = packedIndex.materialize(gameNum);
+        publish(new ChessDatabaseEvent(ChessDatabaseEvent.Type.GAME_REPLACED, this, revision, List.of(liveUpdated)));
     }
 
     private static String normalizeResult(String result) {
@@ -1074,27 +1105,6 @@ public class Scid5ChessDatabase implements ChessDatabase {
             return DEFAULT_RESULT;
         }
         return result.trim();
-    }
-
-    private static <T extends GameInfo> void swapById(List<T> list,
-                                                      int hintIndex,
-                                                      UUID id,
-                                                      T replacement) {
-        if (hintIndex >= 0 && hintIndex < list.size()) {
-            T candidate = list.get(hintIndex);
-            if (candidate != null && id.equals(candidate.getId())) {
-                list.set(hintIndex, replacement);
-                return;
-            }
-        }
-
-        for (int i = 0; i < list.size(); i++) {
-            T existing = list.get(i);
-            if (existing != null && id.equals(existing.getId())) {
-                list.set(i, replacement);
-                return;
-            }
-        }
     }
 
     @Override
@@ -1109,29 +1119,22 @@ public class Scid5ChessDatabase implements ChessDatabase {
             throw new IOException("SCID5 database is not open");
         }
 
-        Scid5GameInfo target = findEntryById(info.getId());
-        if (target == null) {
+        int gameNum = packedIndex.resolveGameNumber(info.getId());
+        if (gameNum < 0) {
             throw new IllegalArgumentException("Game not found in database: " + info.getId());
         }
 
-        // Set deleted flag in record
-        target.setDeleted(true);
+        Scid5GameInfo detached = copyWithDeletedFlag(packedIndex.materialize(gameNum));
+        Scid5Index.updateEntry(si5Path, gameNum, detached);
 
-        // Update record on disk in .si5
-        Scid5Index.updateEntry(si5Path, target.getGameNumber(), target);
-
-        // Remove from active entries if not including deleted
-        if (!includeDeleted) {
-            entries.remove(target);
-            refreshSnapshot();
-        }
-        searchResults.remove(target);
+        packedIndex.markDeleted(gameNum, Scid5PackedIndex.PublishMode.IMMEDIATE);
+        removeFromSearchResults(gameNum);
 
         revision++;
         if (listener != null) {
             listener.onProgress(100);
         }
-        publish(new ChessDatabaseEvent(ChessDatabaseEvent.Type.GAME_DELETED, this, revision, List.of(target)));
+        publish(new ChessDatabaseEvent(ChessDatabaseEvent.Type.GAME_DELETED, this, revision, List.of(detached)));
     }
 
     @Override
@@ -1148,7 +1151,8 @@ public class Scid5ChessDatabase implements ChessDatabase {
         }
 
         List<GameInfo> deleted = new ArrayList<>(infos.size());
-        Set<UUID> seen = new HashSet<>();
+        Set<Integer> seen = new HashSet<>();
+        Set<Integer> deletedNums = new HashSet<>();
         int total = infos.size();
 
         try {
@@ -1157,26 +1161,18 @@ public class Scid5ChessDatabase implements ChessDatabase {
                 if (info == null) {
                     continue;
                 }
-                Scid5GameInfo target = findEntryById(info.getId());
-                if (target == null) {
+                int gameNum = packedIndex.resolveGameNumber(info.getId());
+                if (gameNum < 0) {
                     throw new IllegalArgumentException("Game not found in database: " + info.getId());
                 }
-                if (!seen.add(target.getId())) {
+                if (!seen.add(gameNum)) {
                     continue;
                 }
-                boolean wasDeleted = target.isDeleted();
-                target.setDeleted(true);
-                try {
-                    Scid5Index.updateEntry(si5Path, target.getGameNumber(), target);
-                } catch (IOException | RuntimeException e) {
-                    target.setDeleted(wasDeleted);
-                    throw e;
-                }
-                if (!includeDeleted) {
-                    entries.remove(target);
-                }
-                searchResults.remove(target);
-                deleted.add(target);
+                Scid5GameInfo detached = copyWithDeletedFlag(packedIndex.materialize(gameNum));
+                Scid5Index.updateEntry(si5Path, gameNum, detached);
+                packedIndex.markDeleted(gameNum, Scid5PackedIndex.PublishMode.DEFER);
+                deletedNums.add(gameNum);
+                deleted.add(detached);
                 if (listener != null) {
                     listener.onProgress((int) (((long) (i + 1) * 100) / total));
                 }
@@ -1184,18 +1180,87 @@ public class Scid5ChessDatabase implements ChessDatabase {
         } finally {
             // Publish partial batch state whenever at least one deletion hit disk.
             if (!deleted.isEmpty()) {
-                refreshSnapshot();
+                packedIndex.publishSnapshot();
+                if (!deletedNums.isEmpty()) {
+                    removeBatchFromSearchResults(deletedNums);
+                }
                 revision++;
                 publish(new ChessDatabaseEvent(ChessDatabaseEvent.Type.GAME_DELETED, this, revision, deleted));
             }
         }
     }
 
+    // Build an unbound copy with FLAG_DELETE set so disk writes never mutate live chunks prematurely.
+    private static Scid5GameInfo copyWithDeletedFlag(Scid5GameInfo source) {
+        Scid5GameInfo copy = new Scid5GameInfo(source.getGameNumber());
+        copy.setSg5Offset(source.getSg5Offset());
+        copy.setSg5Length(source.getSg5Length());
+        copy.setWhiteId(source.getWhiteId());
+        copy.setBlackId(source.getBlackId());
+        copy.setEventId(source.getEventId());
+        copy.setSiteId(source.getSiteId());
+        copy.setRoundId(source.getRoundId());
+        copy.setVariant(source.getVariant());
+        copy.setWhiteEloVal(source.getWhiteEloVal());
+        copy.setBlackEloVal(source.getBlackEloVal());
+        copy.setWhiteRatingType(source.getWhiteRatingType());
+        copy.setBlackRatingType(source.getBlackRatingType());
+        copy.setGameDatePacked(source.getGameDatePacked());
+        copy.setEventDatePacked(source.getEventDatePacked());
+        copy.setHalfMoves(source.getHalfMoves());
+        copy.setFlags(source.getFlags() | Scid5GameInfo.FLAG_DELETE);
+        copy.setStoredLineCode(source.getStoredLineCode());
+        copy.setFinalMatSig(source.getFinalMatSig());
+        copy.setHomePawnCount(source.getHomePawnCount());
+        copy.setHomePawnDataPacked(source.getHomePawnDataPacked());
+        copy.setEcoCode(source.getEcoCode());
+        copy.setResult(source.getResult());
+        copy.setCommentRating(source.getCommentRating());
+        copy.setVariationRating(source.getVariationRating());
+        copy.setNagRating(source.getNagRating());
+        copy.markValid();
+        return copy;
+    }
+
+    private void removeFromSearchResults(int gameNum) {
+        if (!searchActive || searchMatchedAllActive || searchResultNums.length == 0) {
+            return;
+        }
+        int idx = Arrays.binarySearch(searchResultNums, gameNum);
+        if (idx < 0) {
+            return;
+        }
+        int[] next = new int[searchResultNums.length - 1];
+        if (idx > 0) {
+            System.arraycopy(searchResultNums, 0, next, 0, idx);
+        }
+        int tail = searchResultNums.length - idx - 1;
+        if (tail > 0) {
+            System.arraycopy(searchResultNums, idx + 1, next, idx, tail);
+        }
+        searchResultNums = next;
+    }
+
+    private void removeBatchFromSearchResults(Set<Integer> removed) {
+        if (!searchActive || searchMatchedAllActive || searchResultNums.length == 0) {
+            return;
+        }
+        Scid5PackedIndex.IntList kept = new Scid5PackedIndex.IntList();
+        for (int num : searchResultNums) {
+            if (!removed.contains(num)) {
+                kept.add(num);
+            }
+        }
+        searchResultNums = kept.toArray();
+    }
+
     private static int parseElo(String elo) {
-        if (elo == null || elo.isBlank()) return 0;
+        if (elo == null || elo.isBlank()) {
+            return 0;
+        }
         try {
             int val = Integer.parseInt(elo.trim());
-            return Math.max(0, Math.min(4000, val));
+            return Math.max(0, Math.min(MAX_ELO_VALUE, val));
         } catch (NumberFormatException e) {
             return 0;
         }
@@ -1217,42 +1282,57 @@ public class Scid5ChessDatabase implements ChessDatabase {
         if (isCancelled(listener)) {
             return;
         }
-        List<GameInfo> hits = searchSnapshot(pattern, listener);
+        SearchOutcome outcome = runSearch(pattern, listener);
         if (isCancelled(listener)) {
             return;
         }
-        searchResults.clear();
-        searchResults.addAll(hits);
+        searchMatchedAllActive = outcome.allActiveMatched;
+        searchResultNums = outcome.allActiveMatched ? EMPTY_INTS : outcome.gameNums;
         searchActive = true;
     }
 
-    // Thread-safe two-phase search over an immutable index snapshot; never mutates searchResults.
+    // Thread-safe two-phase search over an immutable packed snapshot; never mutates searchResultNums.
     @Override
     public List<GameInfo> searchSnapshot(SearchPattern pattern, ProgressListener listener) {
         Objects.requireNonNull(pattern, "pattern");
-
-        if (!pattern.isSearchGameData() && !pattern.isSearchPosition()) {
-            return new ArrayList<>();
+        SearchOutcome outcome = runSearch(pattern, listener);
+        if (outcome.allActiveMatched) {
+            return outcome.snap.activeView();
         }
+        return outcome.snap.viewForRows(outcome.gameNums);
+    }
 
-        final Scid5GameInfo[] snapshot = this.entriesSnapshot;
-        final int total = snapshot.length;
-        if (total == 0) {
+    private static final class SearchOutcome {
+        final Scid5PackedIndex.Snapshot snap;
+        final int[] gameNums;
+        final boolean allActiveMatched;
+
+        SearchOutcome(Scid5PackedIndex.Snapshot snap, int[] gameNums, boolean allActiveMatched) {
+            this.snap = snap;
+            this.gameNums = gameNums;
+            this.allActiveMatched = allActiveMatched;
+        }
+    }
+
+    private SearchOutcome runSearch(SearchPattern pattern, ProgressListener listener) {
+        final Scid5PackedIndex.Snapshot snap = packedIndex.getSnapshot();
+        if (!pattern.isSearchGameData() && !pattern.isSearchPosition()) {
+            return new SearchOutcome(snap, EMPTY_INTS, false);
+        }
+        if (snap.activeCount == 0) {
             if (listener != null && !listener.isCancelled()) {
                 listener.onProgress(100);
             }
-            return new ArrayList<>();
+            return new SearchOutcome(snap, EMPTY_INTS, false);
         }
 
         if (!pattern.isSearchPosition()) {
-            return searchHeaders(snapshot, pattern, listener);
+            int[] hits = searchHeaders(snap, pattern, listener);
+            boolean allMatched = (!isCancelled(listener) && hits.length == snap.activeCount);
+            return new SearchOutcome(snap, allMatched ? EMPTY_INTS : hits, allMatched);
         }
 
-        return searchPositionTwoPhase(snapshot, pattern, listener);
-    }
-
-    private void refreshSnapshot() {
-        this.entriesSnapshot = entries.toArray(new Scid5GameInfo[0]);
+        return searchPositionTwoPhase(snap, pattern, listener);
     }
 
     private static ExecutorService getSearchPool() {
@@ -1274,13 +1354,14 @@ public class Scid5ChessDatabase implements ChessDatabase {
         }
     }
 
-    private ArrayList<GameInfo> searchHeaders(Scid5GameInfo[] snapshot,
-                                              SearchPattern pattern,
-                                              ProgressListener listener) {
-        final int total = snapshot.length;
+    private int[] searchHeaders(Scid5PackedIndex.Snapshot snap,
+                                SearchPattern pattern,
+                                ProgressListener listener) {
+        final int total = snap.activeCount;
+        final SearchPattern.ScidHeaderFilter filter = pattern.compileScidFilter(snap.namebase);
         int maxThreads = Math.max(1, Runtime.getRuntime().availableProcessors());
         int numThreads = Math.min(maxThreads, Math.max(1, total / HEADER_MIN_CHUNK));
-        ArrayList<GameInfo> hits = new ArrayList<>();
+        Scid5PackedIndex.IntList hits = new Scid5PackedIndex.IntList();
 
         if (numThreads <= 1) {
             for (int i = 0; i < total; i++) {
@@ -1290,14 +1371,14 @@ public class Scid5ChessDatabase implements ChessDatabase {
                     }
                     listener.onProgress((int) ((long) i * 100L / total));
                 }
-                Scid5GameInfo entry = snapshot[i];
-                if (pattern.matchesHeader(entry)) {
-                    hits.add(entry);
+                int gameNum = snap.activeGameAt(i);
+                if (filter.matches(snap, gameNum)) {
+                    hits.add(gameNum);
                 }
             }
         } else {
             int chunkSize = (total + numThreads - 1) / numThreads;
-            List<Callable<List<GameInfo>>> tasks = new ArrayList<>(numThreads);
+            List<Callable<Scid5PackedIndex.IntList>> tasks = new ArrayList<>(numThreads);
             AtomicInteger processed = new AtomicInteger(0);
 
             for (int t = 0; t < numThreads; t++) {
@@ -1308,15 +1389,15 @@ public class Scid5ChessDatabase implements ChessDatabase {
                 }
 
                 tasks.add(() -> {
-                    List<GameInfo> localHits = new ArrayList<>();
+                    Scid5PackedIndex.IntList localHits = new Scid5PackedIndex.IntList();
                     int localCount = 0;
                     for (int i = start; i < end; i++) {
                         if (listener != null && (localCount % PHASE1_CANCEL_STRIDE == 0) && listener.isCancelled()) {
                             break;
                         }
-                        Scid5GameInfo entry = snapshot[i];
-                        if (pattern.matchesHeader(entry)) {
-                            localHits.add(entry);
+                        int gameNum = snap.activeGameAt(i);
+                        if (filter.matches(snap, gameNum)) {
+                            localHits.add(gameNum);
                         }
                         localCount++;
                         if (localCount >= PHASE1_CANCEL_STRIDE) {
@@ -1336,8 +1417,8 @@ public class Scid5ChessDatabase implements ChessDatabase {
             }
 
             try {
-                List<Future<List<GameInfo>>> futures = getSearchPool().invokeAll(tasks);
-                for (Future<List<GameInfo>> f : futures) {
+                List<Future<Scid5PackedIndex.IntList>> futures = getSearchPool().invokeAll(tasks);
+                for (Future<Scid5PackedIndex.IntList> f : futures) {
                     hits.addAll(f.get());
                 }
             } catch (Exception ignored) {
@@ -1347,68 +1428,73 @@ public class Scid5ChessDatabase implements ChessDatabase {
         if (listener != null && !listener.isCancelled()) {
             listener.onProgress(100);
         }
-        return hits;
+        return hits.toArray();
     }
 
     private static final class Phase1Slice {
-        final ArrayList<GameInfo> instantHits = new ArrayList<>();
-        final ArrayList<Scid5GameInfo> candidates = new ArrayList<>();
+        final Scid5PackedIndex.IntList instantHits = new Scid5PackedIndex.IntList();
+        final Scid5PackedIndex.IntList candidates = new Scid5PackedIndex.IntList();
     }
 
-    private ArrayList<GameInfo> searchPositionTwoPhase(Scid5GameInfo[] snapshot,
-                                                       SearchPattern pattern,
-                                                       ProgressListener listener) {
-        // Compute signatures once before worker threads read pattern concurrently.
+    private SearchOutcome searchPositionTwoPhase(Scid5PackedIndex.Snapshot snap,
+                                                 SearchPattern pattern,
+                                                 ProgressListener listener) {
+        // Compute signatures and header masks once before worker threads read them concurrently.
         final Scid5StoredLine storedMatcher = pattern.getStoredLineMatcher();
         final boolean initialPosTarget = pattern.isInitialPosTarget();
         final boolean searchGameData = pattern.isSearchGameData();
+        final SearchPattern.ScidHeaderFilter headerFilter = searchGameData
+                ? pattern.compileScidFilter(snap.namebase)
+                : null;
         final Path targetSg5Path = this.sg5Path;
-        final int total = snapshot.length;
         final int maxThreads = Math.max(1, Runtime.getRuntime().availableProcessors());
 
-        // Phase 1: parallel in-RAM index pre-filter producing instant hits and .sg5 candidates.
-        ArrayList<GameInfo> instantHits = new ArrayList<>();
-        ArrayList<Scid5GameInfo> candidates = new ArrayList<>();
-        runPhase1(snapshot, pattern, storedMatcher, initialPosTarget, searchGameData,
+        // Phase 1: parallel in-RAM packed index pre-filter producing instant hits and .sg5 candidates.
+        Scid5PackedIndex.IntList instantHits = new Scid5PackedIndex.IntList();
+        Scid5PackedIndex.IntList candidates = new Scid5PackedIndex.IntList();
+        runPhase1(snap, pattern, headerFilter, storedMatcher, initialPosTarget,
                 maxThreads, listener, instantHits, candidates);
 
         if (isCancelled(listener) || candidates.isEmpty()) {
             if (listener != null && !listener.isCancelled()) {
                 listener.onProgress(100);
             }
-            return instantHits;
+            boolean allMatched = (!isCancelled(listener) && instantHits.size() == snap.activeCount);
+            return new SearchOutcome(snap, allMatched ? EMPTY_INTS : instantHits.toArray(), allMatched);
         }
 
         // Phase 2: evenly partition candidates and scan .sg5 with density-adaptive buffered I/O.
         long sg5Size = resolveFileSize(targetSg5Path);
         Scid5BlockReader.ReadMode readMode = Scid5BlockReader.chooseMode(sg5Size, candidates.size());
-        ArrayList<GameInfo> phase2Hits = runPhase2(
-                candidates, pattern, targetSg5Path, readMode, maxThreads, listener
+        int[] phase2Hits = runPhase2(
+                snap, candidates, pattern, targetSg5Path, readMode, maxThreads, listener
         );
 
         if (listener != null && !listener.isCancelled()) {
             listener.onProgress(100);
         }
 
-        return mergeByGameNumber(instantHits, phase2Hits);
+        int[] merged = mergeAscendingInts(instantHits.toArray(), phase2Hits);
+        boolean allMatched = (!isCancelled(listener) && merged.length == snap.activeCount);
+        return new SearchOutcome(snap, allMatched ? EMPTY_INTS : merged, allMatched);
     }
 
-    private void runPhase1(Scid5GameInfo[] snapshot,
+    private void runPhase1(Scid5PackedIndex.Snapshot snap,
                            SearchPattern pattern,
+                           SearchPattern.ScidHeaderFilter headerFilter,
                            Scid5StoredLine storedMatcher,
                            boolean initialPosTarget,
-                           boolean searchGameData,
                            int maxThreads,
                            ProgressListener listener,
-                           ArrayList<GameInfo> instantHits,
-                           ArrayList<Scid5GameInfo> candidates) {
-        final int total = snapshot.length;
+                           Scid5PackedIndex.IntList instantHits,
+                           Scid5PackedIndex.IntList candidates) {
+        final int total = snap.activeCount;
         int numThreads = Math.min(maxThreads, Math.max(1, total / PHASE1_MIN_CHUNK));
 
         if (numThreads <= 1) {
             Phase1Slice slice = scanPhase1Range(
-                    snapshot, 0, total, pattern, storedMatcher, initialPosTarget,
-                    searchGameData, listener, null, total
+                    snap, 0, total, pattern, headerFilter, storedMatcher,
+                    initialPosTarget, listener, null, total
             );
             instantHits.addAll(slice.instantHits);
             candidates.addAll(slice.candidates);
@@ -1426,8 +1512,8 @@ public class Scid5ChessDatabase implements ChessDatabase {
                 break;
             }
             tasks.add(() -> scanPhase1Range(
-                    snapshot, start, end, pattern, storedMatcher, initialPosTarget,
-                    searchGameData, listener, processed, total
+                    snap, start, end, pattern, headerFilter, storedMatcher,
+                    initialPosTarget, listener, processed, total
             ));
         }
 
@@ -1442,13 +1528,13 @@ public class Scid5ChessDatabase implements ChessDatabase {
         }
     }
 
-    private Phase1Slice scanPhase1Range(Scid5GameInfo[] snapshot,
+    private Phase1Slice scanPhase1Range(Scid5PackedIndex.Snapshot snap,
                                         int start,
                                         int end,
                                         SearchPattern pattern,
+                                        SearchPattern.ScidHeaderFilter headerFilter,
                                         Scid5StoredLine storedMatcher,
                                         boolean initialPosTarget,
-                                        boolean searchGameData,
                                         ProgressListener listener,
                                         AtomicInteger processed,
                                         int total) {
@@ -1460,45 +1546,53 @@ public class Scid5ChessDatabase implements ChessDatabase {
                 break;
             }
 
-            Scid5GameInfo entry = snapshot[i];
+            int gameNum = snap.activeGameAt(i);
             localCount++;
 
-            if (searchGameData && !pattern.matchesHeader(entry)) {
+            if (headerFilter != null && !headerFilter.matches(snap, gameNum)) {
                 localCount = flushPhase1Progress(localCount, processed, total, listener);
                 continue;
             }
 
-            if (entry.isModified() && entry.getModifiedGame() != null) {
-                if (pattern.matchesPositionInGame(entry.getModifiedGame())) {
-                    slice.instantHits.add(entry);
+            Game modGame = snap.getModifiedGame(gameNum);
+            if (modGame != null) {
+                if (pattern.matchesPositionInGame(modGame)) {
+                    slice.instantHits.add(gameNum);
                 }
                 localCount = flushPhase1Progress(localCount, processed, total, listener);
                 continue;
             }
 
-            boolean stdStart = (entry.getFlags() & Scid5GameInfo.FLAG_CUSTOM_START) == 0;
+            int flags = snap.flags(gameNum);
+            boolean stdStart = (flags & Scid5GameInfo.FLAG_CUSTOM_START) == 0;
             if (stdStart && initialPosTarget) {
-                slice.instantHits.add(entry);
+                slice.instantHits.add(gameNum);
                 localCount = flushPhase1Progress(localCount, processed, total, listener);
                 continue;
             }
 
+            int varRating = snap.variationRating(gameNum);
             if (stdStart && storedMatcher != null) {
-                int sm = storedMatcher.match(entry.getStoredLineCode());
+                int sm = storedMatcher.match(snap.storedLineCode(gameNum));
                 if (sm >= 0) {
-                    slice.instantHits.add(entry);
+                    slice.instantHits.add(gameNum);
                     localCount = flushPhase1Progress(localCount, processed, total, listener);
                     continue;
                 }
                 // Only prune on mainline storedLineCode when game has no variations.
-                if (sm == STORED_LINE_NO_MATCH && entry.getVariationRating() == 0) {
+                if (sm == STORED_LINE_NO_MATCH && varRating == 0) {
                     localCount = flushPhase1Progress(localCount, processed, total, listener);
                     continue;
                 }
             }
 
-            if (pattern.matchesScidPreFilter(entry)) {
-                slice.candidates.add(entry);
+            if (pattern.matchesScidPreFilterPacked(
+                    flags,
+                    varRating,
+                    snap.homePawnCount(gameNum),
+                    snap.readHpPacked(gameNum),
+                    snap.finalMatSig(gameNum))) {
+                slice.candidates.add(gameNum);
             }
 
             localCount = flushPhase1Progress(localCount, processed, total, listener);
@@ -1519,32 +1613,31 @@ public class Scid5ChessDatabase implements ChessDatabase {
         if (localCount < PHASE1_CANCEL_STRIDE) {
             return localCount;
         }
-        if (listener != null) {
-            int curr = (processed != null) ? processed.addAndGet(localCount) : localCount;
-            if (processed != null) {
-                listener.onProgress((int) ((long) curr * PHASE1_PROGRESS_PCT / total));
-            }
+        if (listener != null && processed != null) {
+            int curr = processed.addAndGet(localCount);
+            listener.onProgress((int) ((long) curr * PHASE1_PROGRESS_PCT / total));
         }
         return 0;
     }
 
-    private ArrayList<GameInfo> runPhase2(ArrayList<Scid5GameInfo> candidates,
-                                          SearchPattern pattern,
-                                          Path targetSg5Path,
-                                          Scid5BlockReader.ReadMode readMode,
-                                          int maxThreads,
-                                          ProgressListener listener) {
+    private int[] runPhase2(Scid5PackedIndex.Snapshot snap,
+                            Scid5PackedIndex.IntList candidates,
+                            SearchPattern pattern,
+                            Path targetSg5Path,
+                            Scid5BlockReader.ReadMode readMode,
+                            int maxThreads,
+                            ProgressListener listener) {
         final int candCount = candidates.size();
         int numThreads = Math.min(maxThreads, Math.max(1, candCount / PHASE2_MIN_CHUNK));
 
         if (numThreads <= 1) {
             return scanPhase2Range(
-                    candidates, 0, candCount, pattern, targetSg5Path, readMode, listener, null, candCount
-            );
+                    snap, candidates, 0, candCount, pattern, targetSg5Path, readMode, listener, null, candCount
+            ).toArray();
         }
 
         int chunkSize = (candCount + numThreads - 1) / numThreads;
-        List<Callable<ArrayList<GameInfo>>> tasks = new ArrayList<>(numThreads);
+        List<Callable<Scid5PackedIndex.IntList>> tasks = new ArrayList<>(numThreads);
         AtomicInteger processed = new AtomicInteger(0);
 
         for (int t = 0; t < numThreads; t++) {
@@ -1554,21 +1647,21 @@ public class Scid5ChessDatabase implements ChessDatabase {
                 break;
             }
             tasks.add(() -> scanPhase2Range(
-                    candidates, start, end, pattern, targetSg5Path, readMode, listener, processed, candCount
+                    snap, candidates, start, end, pattern, targetSg5Path, readMode, listener, processed, candCount
             ));
         }
 
-        ArrayList<GameInfo> hits = new ArrayList<>();
-        List<Future<ArrayList<GameInfo>>> futures;
+        Scid5PackedIndex.IntList hits = new Scid5PackedIndex.IntList();
+        List<Future<Scid5PackedIndex.IntList>> futures;
         try {
             futures = getSearchPool().invokeAll(tasks);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            return hits;
+            return hits.toArray();
         }
 
         // Isolate worker chunk errors so one failed Future never drops later chunks.
-        for (Future<ArrayList<GameInfo>> f : futures) {
+        for (Future<Scid5PackedIndex.IntList> f : futures) {
             try {
                 hits.addAll(f.get());
             } catch (InterruptedException e) {
@@ -1577,19 +1670,20 @@ public class Scid5ChessDatabase implements ChessDatabase {
             } catch (Exception ignored) {
             }
         }
-        return hits;
+        return hits.toArray();
     }
 
-    private ArrayList<GameInfo> scanPhase2Range(ArrayList<Scid5GameInfo> candidates,
-                                                int start,
-                                                int end,
-                                                SearchPattern pattern,
-                                                Path targetSg5Path,
-                                                Scid5BlockReader.ReadMode readMode,
-                                                ProgressListener listener,
-                                                AtomicInteger processed,
-                                                int totalCandidates) {
-        ArrayList<GameInfo> localHits = new ArrayList<>();
+    private Scid5PackedIndex.IntList scanPhase2Range(Scid5PackedIndex.Snapshot snap,
+                                                     Scid5PackedIndex.IntList candidates,
+                                                     int start,
+                                                     int end,
+                                                     SearchPattern pattern,
+                                                     Path targetSg5Path,
+                                                     Scid5BlockReader.ReadMode readMode,
+                                                     ProgressListener listener,
+                                                     AtomicInteger processed,
+                                                     int totalCandidates) {
+        Scid5PackedIndex.IntList localHits = new Scid5PackedIndex.IntList();
         Scid5FastSearchScanner fastScanner = new Scid5FastSearchScanner(pattern);
         FileChannel myChannel = openReadChannel(targetSg5Path);
         Scid5BlockReader reader = (myChannel != null) ? new Scid5BlockReader(myChannel, readMode) : null;
@@ -1601,16 +1695,20 @@ public class Scid5ChessDatabase implements ChessDatabase {
                     break;
                 }
 
-                Scid5GameInfo entry = candidates.get(i);
+                int gameNum = candidates.get(i);
                 if (reader != null) {
-                    if (fastScanner.scanGame(reader, entry)) {
-                        localHits.add(entry);
+                    if (fastScanner.scanPacked(
+                            reader,
+                            snap.sg5Offset(gameNum),
+                            snap.sg5Length(gameNum),
+                            snap.variationRating(gameNum))) {
+                        localHits.add(gameNum);
                     }
                 } else {
                     try {
-                        Game g = loadGame(entry);
+                        Game g = loadGame(snap.materialize(gameNum));
                         if (g != null && pattern.matchesPositionInGame(g)) {
-                            localHits.add(entry);
+                            localHits.add(gameNum);
                         }
                     } catch (Exception ignored) {
                     }
@@ -1645,35 +1743,31 @@ public class Scid5ChessDatabase implements ChessDatabase {
         return localHits;
     }
 
-    // Merge two ascending-order game lists in O(N + M) without re-sorting.
-    private static ArrayList<GameInfo> mergeByGameNumber(ArrayList<GameInfo> first,
-                                                         ArrayList<GameInfo> second) {
-        if (first.isEmpty()) {
+    // Merge two ascending-order game number arrays in O(N + M) without re-sorting.
+    private static int[] mergeAscendingInts(int[] first, int[] second) {
+        if (first.length == 0) {
             return second;
         }
-        if (second.isEmpty()) {
+        if (second.length == 0) {
             return first;
         }
 
-        ArrayList<GameInfo> merged = new ArrayList<>(first.size() + second.size());
+        int[] merged = new int[first.length + second.length];
         int i = 0;
         int j = 0;
-        while (i < first.size() && j < second.size()) {
-            Scid5GameInfo a = (Scid5GameInfo) first.get(i);
-            Scid5GameInfo b = (Scid5GameInfo) second.get(j);
-            if (a.getGameNumber() <= b.getGameNumber()) {
-                merged.add(a);
-                i++;
+        int k = 0;
+        while (i < first.length && j < second.length) {
+            if (first[i] <= second[j]) {
+                merged[k++] = first[i++];
             } else {
-                merged.add(b);
-                j++;
+                merged[k++] = second[j++];
             }
         }
-        while (i < first.size()) {
-            merged.add(first.get(i++));
+        if (i < first.length) {
+            System.arraycopy(first, i, merged, k, first.length - i);
         }
-        while (j < second.size()) {
-            merged.add(second.get(j++));
+        if (j < second.length) {
+            System.arraycopy(second, j, merged, k, second.length - j);
         }
         return merged;
     }
@@ -1714,6 +1808,7 @@ public class Scid5ChessDatabase implements ChessDatabase {
         listeners.remove(listener);
     }
 
+    @Override
     public long getRevision() {
         return revision;
     }
@@ -1736,9 +1831,11 @@ public class Scid5ChessDatabase implements ChessDatabase {
 
     @Override
     public PlayerDirectory scanPlayers(ProgressListener listener) {
+        Scid5PackedIndex.Snapshot snap = packedIndex.getSnapshot();
+        Scid5Namebase namebase = snap.namebase;
         int playerCount = namebase.getPlayerCount();
-        Scid5GameInfo[] snapshot = entriesSnapshot;
-        if (playerCount <= 0 || snapshot.length == 0) {
+        int total = snap.activeCount;
+        if (playerCount <= 0 || total == 0) {
             if (listener != null) {
                 listener.onProgress(100);
             }
@@ -1751,7 +1848,6 @@ public class Scid5ChessDatabase implements ChessDatabase {
         int[] latestEloDates = new int[playerCount];
         int[] lastDates = new int[playerCount];
 
-        int total = snapshot.length;
         for (int i = 0; i < total; i++) {
             if ((i % PHASE1_CANCEL_STRIDE) == 0) {
                 if (isCancelled(listener)) {
@@ -1761,14 +1857,14 @@ public class Scid5ChessDatabase implements ChessDatabase {
                     listener.onProgress((int) (((long) i * 85L) / total));
                 }
             }
-            Scid5GameInfo g = snapshot[i];
-            int date = g.getGameDatePacked();
+            int gameNum = snap.activeGameAt(i);
+            int date = snap.gameDate(gameNum);
             PlayerDirectoryScanner.updateIndexedStats(
-                    g.getWhiteId(), g.getWhiteEloVal(), date,
+                    snap.whiteId(gameNum), snap.whiteElo(gameNum), date,
                     counts, peakElos, latestElos, latestEloDates, lastDates
             );
             PlayerDirectoryScanner.updateIndexedStats(
-                    g.getBlackId(), g.getBlackEloVal(), date,
+                    snap.blackId(gameNum), snap.blackElo(gameNum), date,
                     counts, peakElos, latestElos, latestEloDates, lastDates
             );
         }
@@ -1806,35 +1902,48 @@ public class Scid5ChessDatabase implements ChessDatabase {
         if (targets == null || targets.isEmpty()) {
             return new ArrayList<>();
         }
+        Scid5PackedIndex.Snapshot snap = packedIndex.getSnapshot();
+        Scid5Namebase namebase = snap.namebase;
         int playerCount = namebase.getPlayerCount();
         boolean[] idMask = PlayerDirectoryScanner.buildIdMask(targets, playerCount);
+
         Set<String> fallbackNames = new HashSet<>();
         for (PlayerSummary target : targets) {
             if (target != null && target.getPlayerId() < 0 && !target.getName().isBlank()) {
                 fallbackNames.add(target.getName().trim());
             }
         }
+        if (!fallbackNames.isEmpty() && playerCount > 0) {
+            if (idMask == null) {
+                idMask = new boolean[playerCount];
+            }
+            for (int id = 0; id < playerCount; id++) {
+                if (!idMask[id] && fallbackNames.contains(namebase.getPlayer(id).trim())) {
+                    idMask[id] = true;
+                }
+            }
+        }
 
-        Scid5GameInfo[] snapshot = entriesSnapshot;
-        ArrayList<GameInfo> hits = new ArrayList<>();
-        for (int i = 0; i < snapshot.length; i++) {
-            Scid5GameInfo g = snapshot[i];
-            int wid = g.getWhiteId();
-            int bid = g.getBlackId();
-            boolean hitById = idMask != null
+        Scid5PackedIndex.IntList hits = new Scid5PackedIndex.IntList();
+        int total = snap.activeCount;
+        for (int i = 0; i < total; i++) {
+            int gameNum = snap.activeGameAt(i);
+            int wid = snap.whiteId(gameNum);
+            int bid = snap.blackId(gameNum);
+            if (idMask != null
                     && ((wid >= 0 && wid < idMask.length && idMask[wid])
-                    || (bid >= 0 && bid < idMask.length && idMask[bid]));
-            if (hitById) {
-                hits.add(g);
+                    || (bid >= 0 && bid < idMask.length && idMask[bid]))) {
+                hits.add(gameNum);
                 continue;
             }
             if (!fallbackNames.isEmpty()
-                    && (fallbackNames.contains(g.getWhite().trim())
-                    || fallbackNames.contains(g.getBlack().trim()))) {
-                hits.add(g);
+                    && (wid < 0 || wid >= playerCount || bid < 0 || bid >= playerCount)
+                    && (fallbackNames.contains(namebase.getPlayer(wid).trim())
+                    || fallbackNames.contains(namebase.getPlayer(bid).trim()))) {
+                hits.add(gameNum);
             }
         }
-        return hits;
+        return snap.viewForRows(hits.toArray());
     }
 
     private void publish(ChessDatabaseEvent event) {

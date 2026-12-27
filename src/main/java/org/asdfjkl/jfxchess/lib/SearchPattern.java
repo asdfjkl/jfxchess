@@ -549,17 +549,204 @@ public class SearchPattern {
         signaturesDirty = false;
     }
 
+    // Precompiled namebase masks so SCID5 header searches avoid per-game String decoding.
+    static final class ScidHeaderFilter {
+
+        private static final int RESULT_CODE_UNDEF = 0;
+        private static final int RESULT_CODE_WHITE = 1;
+        private static final int RESULT_CODE_BLACK = 2;
+        private static final int RESULT_CODE_DRAW = 3;
+        private static final int YEAR_SHIFT = 9;
+        private static final int YEAR_MASK = 0x7FF;
+
+        private final SearchPattern pattern;
+        private final Scid5Namebase namebase;
+        private final String eventLower;
+        private final String siteLower;
+        private final String whiteLower;
+        private final String blackLower;
+        private final boolean[] eventMask;
+        private final boolean[] siteMask;
+        private final boolean[] whiteMask;
+        private final boolean[] blackMask;
+
+        ScidHeaderFilter(SearchPattern pattern, Scid5Namebase namebase) {
+            this.pattern = pattern;
+            this.namebase = namebase;
+
+            this.eventLower = nonEmptyLower(pattern.event);
+            this.siteLower = nonEmptyLower(pattern.site);
+            this.whiteLower = nonEmptyLower(pattern.whiteName);
+            this.blackLower = nonEmptyLower(pattern.blackName);
+
+            this.eventMask = (eventLower != null)
+                    ? namebase.matchMask(Scid5Namebase.NAME_EVENT, eventLower)
+                    : null;
+            this.siteMask = (siteLower != null)
+                    ? namebase.matchMask(Scid5Namebase.NAME_SITE, siteLower)
+                    : null;
+            this.whiteMask = (whiteLower != null)
+                    ? namebase.matchMask(Scid5Namebase.NAME_PLAYER, whiteLower)
+                    : null;
+            this.blackMask = (blackLower != null)
+                    ? namebase.matchMask(Scid5Namebase.NAME_PLAYER, blackLower)
+                    : null;
+        }
+
+        boolean matches(Scid5PackedIndex.Snapshot snap, int gameNumber) {
+            if (eventMask != null && !matchEvent(snap.eventId(gameNumber))) {
+                return false;
+            }
+            if (siteMask != null && !matchSite(snap.siteId(gameNumber))) {
+                return false;
+            }
+            if (pattern.checkYear) {
+                int year = (snap.gameDate(gameNumber) >>> YEAR_SHIFT) & YEAR_MASK;
+                if (year > 0 && (year < pattern.minYear || year > pattern.maxYear)) {
+                    return false;
+                }
+            }
+            if (!matchesPlayers(snap.whiteId(gameNumber), snap.blackId(gameNumber))) {
+                return false;
+            }
+            int res = snap.resultCode(gameNumber);
+            if (!pattern.resultBlackWins && res == RESULT_CODE_BLACK) {
+                return false;
+            }
+            if (!pattern.resultWhiteWins && res == RESULT_CODE_WHITE) {
+                return false;
+            }
+            if (!pattern.resultDraw && res == RESULT_CODE_DRAW) {
+                return false;
+            }
+            if (!pattern.resultUndef && res == RESULT_CODE_UNDEF) {
+                return false;
+            }
+            if (pattern.checkElo != SEARCH_IGNORE_ELO) {
+                return matchesElo(snap.whiteElo(gameNumber), snap.blackElo(gameNumber));
+            }
+            return true;
+        }
+
+        private boolean matchesPlayers(int whiteId, int blackId) {
+            if (whiteMask == null && blackMask == null) {
+                return true;
+            }
+            if (!pattern.ignoreNameColor) {
+                if (whiteMask != null && !matchPlayer(whiteMask, whiteLower, whiteId)) {
+                    return false;
+                }
+                if (blackMask != null && !matchPlayer(blackMask, blackLower, blackId)) {
+                    return false;
+                }
+                return true;
+            }
+            if (whiteMask != null && blackMask != null) {
+                if (matchPlayer(whiteMask, whiteLower, whiteId)
+                        && matchPlayer(blackMask, blackLower, blackId)) {
+                    return true;
+                }
+                return matchPlayer(whiteMask, whiteLower, blackId)
+                        && matchPlayer(blackMask, blackLower, whiteId);
+            }
+            boolean[] singleMask = (whiteMask != null) ? whiteMask : blackMask;
+            String singleLower = (whiteLower != null) ? whiteLower : blackLower;
+            return matchPlayer(singleMask, singleLower, whiteId)
+                    || matchPlayer(singleMask, singleLower, blackId);
+        }
+
+        private boolean matchesElo(int rawWhite, int rawBlack) {
+            int whiteElo = (rawWhite > 0) ? rawWhite : -1;
+            int blackElo = (rawBlack > 0) ? rawBlack : -1;
+            int min = pattern.minElo;
+            int max = pattern.maxElo;
+
+            if (pattern.checkElo == SEARCH_ONE_ELO) {
+                boolean wOk = whiteElo > 0 && whiteElo >= min && whiteElo <= max;
+                boolean bOk = blackElo > 0 && blackElo >= min && blackElo <= max;
+                return wOk || bOk;
+            }
+            if (pattern.checkElo == SEARCH_BOTH_ELO) {
+                boolean wOk = whiteElo > 0 && whiteElo >= min && whiteElo <= max;
+                boolean bOk = blackElo > 0 && blackElo >= min && blackElo <= max;
+                return wOk && bOk;
+            }
+            if (pattern.checkElo == SEARCH_AVG_ELO) {
+                int avgElo = -1;
+                if (whiteElo > 0 && blackElo <= 0) {
+                    avgElo = whiteElo;
+                } else if (whiteElo <= 0 && blackElo > 0) {
+                    avgElo = blackElo;
+                } else if (whiteElo > 0 && blackElo > 0) {
+                    avgElo = (whiteElo + blackElo) / 2;
+                }
+                return avgElo >= min && avgElo <= max;
+            }
+            return true;
+        }
+
+        private boolean matchPlayer(boolean[] mask, String needleLower, int id) {
+            if (id >= 0 && id < mask.length) {
+                return mask[id];
+            }
+            return namebase.getPlayer(id).toLowerCase().contains(needleLower);
+        }
+
+        private boolean matchEvent(int id) {
+            if (id >= 0 && id < eventMask.length) {
+                return eventMask[id];
+            }
+            return namebase.getEvent(id).toLowerCase().contains(eventLower);
+        }
+
+        private boolean matchSite(int id) {
+            if (id >= 0 && id < siteMask.length) {
+                return siteMask[id];
+            }
+            return namebase.getSite(id).toLowerCase().contains(siteLower);
+        }
+
+        private static String nonEmptyLower(String value) {
+            if (value == null || value.isEmpty()) {
+                return null;
+            }
+            return value.toLowerCase();
+        }
+    }
+
+    ScidHeaderFilter compileScidFilter(Scid5Namebase namebase) {
+        return new ScidHeaderFilter(this, namebase);
+    }
+
     public boolean matchesScidPreFilter(Scid5GameInfo info) {
         if (!searchPosition || searchBoard == null || info == null) {
             return true;
         }
+        return matchesScidPreFilterPacked(
+                info.getFlags(),
+                info.getVariationRating(),
+                info.getHomePawnCount(),
+                info.getHomePawnDataPacked(),
+                info.getFinalMatSig()
+        );
+    }
+
+    // Primitive pre-filter evaluated directly against packed .si5 words without Scid5GameInfo.
+    boolean matchesScidPreFilterPacked(int flags,
+                                       int variationRating,
+                                       int hpCount,
+                                       long hpPacked,
+                                       int finalMatSig) {
+        if (!searchPosition || searchBoard == null) {
+            return true;
+        }
         // Custom start positions might not have standard pawn layouts
-        if ((info.getFlags() & Scid5GameInfo.FLAG_CUSTOM_START) != 0) {
+        if ((flags & Scid5GameInfo.FLAG_CUSTOM_START) != 0) {
             return true;
         }
         // Home-pawn and final-material signatures describe the mainline only;
         // games with variations may reach the target inside a side line.
-        if (info.getVariationRating() > 0) {
+        if (variationRating > 0) {
             return true;
         }
 
@@ -569,13 +756,11 @@ public class SearchPattern {
 
         // 1. Home Pawn Pre-Filter (SCID hpSig_match)
         if (!homePawnCheckDisabled) {
-            int hpCount = info.getHomePawnCount();
             if (hpCount == 16 && targetHpMoved == 16) {
                 // All 16 pawns departed in both
             } else if (hpCount < targetHpMoved) {
                 return false;
             } else {
-                long hpPacked = info.getHomePawnDataPacked();
                 int sig = 0;
                 for (int m = 0; m < targetHpMoved; m++) {
                     int nibble = (int) ((hpPacked >>> ((15 - m) * 4)) & 0x0FL);
@@ -588,7 +773,6 @@ public class SearchPattern {
         }
 
         // 2. Final Material Signature Pre-Filter (SCID less_mat)
-        int finalMatSig = info.getFinalMatSig();
         int finalBp = finalMatSig & 0x0F;
         int finalWp = (finalMatSig >> 12) & 0x0F;
 
@@ -599,7 +783,6 @@ public class SearchPattern {
             return false;
         }
 
-        int flags = info.getFlags();
         boolean promo = (flags & Scid5GameInfo.FLAG_PROMO) != 0;
         boolean upromo = (flags & Scid5GameInfo.FLAG_UNDER_PROMO) != 0;
 
@@ -623,12 +806,24 @@ public class SearchPattern {
             int finalWb = (finalMatSig >> 18) & 0x03;
             int finalWr = (finalMatSig >> 20) & 0x03;
 
-            if (targetWn + targetWAny < finalWn) return false;
-            if (targetWb + targetWAny < finalWb) return false;
-            if (targetWr + targetWAny < finalWr) return false;
-            if (targetBn + targetBAny < finalBn) return false;
-            if (targetBb + targetBAny < finalBb) return false;
-            if (targetBr + targetBAny < finalBr) return false;
+            if (targetWn + targetWAny < finalWn) {
+                return false;
+            }
+            if (targetWb + targetWAny < finalWb) {
+                return false;
+            }
+            if (targetWr + targetWAny < finalWr) {
+                return false;
+            }
+            if (targetBn + targetBAny < finalBn) {
+                return false;
+            }
+            if (targetBb + targetBAny < finalBb) {
+                return false;
+            }
+            if (targetBr + targetBAny < finalBr) {
+                return false;
+            }
         }
 
         return true;

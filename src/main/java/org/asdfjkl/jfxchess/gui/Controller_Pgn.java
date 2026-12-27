@@ -509,7 +509,7 @@ public class Controller_Pgn {
     }
 
     private List<GameInfo> resolveBookGames(ChessDatabase sourceDatabase, List<GameInfo> selectedGames) {
-        List<GameInfo> allGames = sourceDatabase.getIndex();
+        List<GameInfo> allGames = sourceDatabase.getIndexView();
         if (allGames == null || allGames.isEmpty()) {
             infoDialog("The open database contains no games.", BOOK_DIALOG_TITLE);
             return null;
@@ -647,7 +647,7 @@ public class Controller_Pgn {
             if (result != JOptionPane.YES_OPTION) {
                 return null;
             }
-            return sourceDatabase.getIndex();
+            return sourceDatabase.getIndexView();
         }
 
         String selectionLabel = selectedGames.size() == 1
@@ -660,7 +660,7 @@ public class Controller_Pgn {
             return new ArrayList<>(selectedGames);
         }
         if (choice == EXPORT_OPT_COMPLETE_DB) {
-            return sourceDatabase.getIndex();
+            return sourceDatabase.getIndexView();
         }
         return null;
     }
@@ -830,8 +830,8 @@ public class Controller_Pgn {
     private void onScanPgnCompletion(ChessDatabase database) {
         model.setActiveDatabase(database);
 
-        if (database.getIndex().size() == 1) {
-            openGame(database.getIndex().get(0));
+        if (database.getGameCount() == 1) {
+            openGame(database.getGameAt(0));
         }
     }
 
@@ -848,12 +848,7 @@ public class Controller_Pgn {
         GameInfo currentGameInfo = null;
 
         if (isDbOpen && !isReadOnly && source != null && source.getDocumentPath().equals(database.getPath())) {
-            for (GameInfo info : database.getIndex()) {
-                if (info.getId().equals(source.getGameId().getValue())) {
-                    currentGameInfo = info;
-                    break;
-                }
-            }
+            currentGameInfo = database.findGameById(source.getGameId().getValue());
         }
 
         boolean appendAllowed = !isReadOnly;
@@ -982,13 +977,7 @@ public class Controller_Pgn {
         if (source == null || database == null) {
             return;
         }
-        GameInfo targetInfo = null;
-        for (GameInfo info : database.getIndex()) {
-            if (info.getId().equals(source.getGameId().getValue())) {
-                targetInfo = info;
-                break;
-            }
-        }
+        GameInfo targetInfo = database.findGameById(source.getGameId().getValue());
         if (targetInfo != null) {
             onReplaceCurrentPgnFinished(gameSession, database, targetInfo, resultString);
         }
@@ -1033,12 +1022,7 @@ public class Controller_Pgn {
         if (database == null || gameId == null) {
             return null;
         }
-        for (GameInfo info : database.getIndex()) {
-            if (gameId.equals(info.getId())) {
-                return info;
-            }
-        }
-        return null;
+        return database.findGameById(gameId);
     }
 
     public void reloadPgn() {
@@ -1164,7 +1148,7 @@ public class Controller_Pgn {
             return null;
         }
         try {
-            if (index >= 0 && index < database.getIndex().size()) {
+            if (index >= 0 && index < database.getGameCount()) {
                 return database.loadGame(index);
             }
         } catch (IOException e) {
@@ -1182,8 +1166,8 @@ public class Controller_Pgn {
             }
             int currentIdx = getCurrentSessionGameIndex(gameSession, database);
             int nextIdx = currentIdx + 1;
-            if (nextIdx >= 0 && nextIdx < database.getIndex().size()) {
-                GameInfo nextInfo = database.getIndex().get(nextIdx);
+            if (nextIdx >= 0 && nextIdx < database.getGameCount()) {
+                GameInfo nextInfo = database.getGameAt(nextIdx);
                 navigateSessionToGame(gameSession, database, nextInfo);
             }
         };
@@ -1198,8 +1182,8 @@ public class Controller_Pgn {
             }
             int currentIdx = getCurrentSessionGameIndex(gameSession, database);
             int prevIdx = currentIdx - 1;
-            if (prevIdx >= 0 && prevIdx < database.getIndex().size()) {
-                GameInfo prevInfo = database.getIndex().get(prevIdx);
+            if (prevIdx >= 0 && prevIdx < database.getGameCount()) {
+                GameInfo prevInfo = database.getGameAt(prevIdx);
                 navigateSessionToGame(gameSession, database, prevInfo);
             }
         };
@@ -1228,20 +1212,14 @@ public class Controller_Pgn {
             return -1;
         }
         UUID gameId = session.getPgnSourceReference().getGameId().getValue();
-        ArrayList<GameInfo> index = database.getIndex();
-        for (int i = 0; i < index.size(); i++) {
-            if (index.get(i).getId().equals(gameId)) {
-                return i;
-            }
-        }
-        return -1;
+        return database.indexOfGameId(gameId);
     }
 
     private GameInfo getCurrentSessionGameInfo(ChessDatabase database) {
         GameSession session = model.getGameSession();
         int idx = getCurrentSessionGameIndex(session, database);
-        if (idx >= 0 && idx < database.getIndex().size()) {
-            return database.getIndex().get(idx);
+        if (idx >= 0 && idx < database.getGameCount()) {
+            return database.getGameAt(idx);
         }
         return null;
     }
@@ -1315,9 +1293,9 @@ public class Controller_Pgn {
         }
 
         @Override
-        protected ArrayList<GameInfo> doInBackground() throws Exception {
+        protected List<GameInfo> doInBackground() throws Exception {
             if (!state.compareAndSet(ScanCleanupState.PENDING, ScanCleanupState.RUNNING)) {
-                return new ArrayList<>();
+                return List.of();
             }
             try {
                 return super.doInBackground();

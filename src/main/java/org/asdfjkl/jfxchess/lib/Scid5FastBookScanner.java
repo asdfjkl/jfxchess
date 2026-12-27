@@ -160,7 +160,49 @@ final class Scid5FastBookScanner {
             return;
         }
 
-        scanBlob(data, offset, dataSize, info, maxPlies, visitor);
+        int resultCode = PolyglotExtBuilder.parseResultCode(info.getResult());
+        int whiteElo = Math.max(0, info.getWhiteEloVal());
+        int blackElo = Math.max(0, info.getBlackEloVal());
+        scanBlob(data, offset, dataSize, info, null, -1, resultCode, whiteElo, blackElo, maxPlies, visitor);
+    }
+
+    // Fast path reading .si5 metadata from packed chunks; materializes Scid5GameInfo only on fallback.
+    void scanPacked(Scid5BlockReader reader,
+                    Scid5PackedIndex.Snapshot snap,
+                    int gameNumber,
+                    int maxPlies,
+                    OpeningMoveVisitor visitor) {
+        Game modGame = snap.getModifiedGame(gameNumber);
+        if (modGame != null) {
+            Scid5GameInfo info = snap.materialize(gameNumber);
+            PolyglotExtBuilder.visitGameMoves(info, modGame, maxPlies, visitor);
+            return;
+        }
+
+        int length = snap.sg5Length(gameNumber);
+        if (length <= 0) {
+            return;
+        }
+        if (!reader.readSlice(snap.sg5Offset(gameNumber), length)) {
+            return;
+        }
+
+        byte[] data = reader.getData();
+        int offset = reader.getOffset();
+        int dataSize = reader.getLength();
+
+        int flags = snap.flags(gameNumber);
+        boolean customStart = (flags & Scid5GameInfo.FLAG_CUSTOM_START) != 0;
+        if (customStart || snap.variant(gameNumber) != VARIANT_STANDARD || snap.variationRating(gameNumber) > 0) {
+            fallbackFromPly(data, offset, dataSize, snap.materialize(gameNumber), 1, maxPlies, visitor);
+            return;
+        }
+
+        int resultCode = PolyglotExtBuilder.parseResultCode(
+                Scid5GameInfo.decodeResult(snap.resultCode(gameNumber)));
+        int whiteElo = Math.max(0, snap.whiteElo(gameNumber));
+        int blackElo = Math.max(0, snap.blackElo(gameNumber));
+        scanBlob(data, offset, dataSize, null, snap, gameNumber, resultCode, whiteElo, blackElo, maxPlies, visitor);
     }
 
     private static boolean needsFallback(Scid5GameInfo info) {
@@ -173,6 +215,11 @@ final class Scid5FastBookScanner {
                           int offset,
                           int dataSize,
                           Scid5GameInfo info,
+                          Scid5PackedIndex.Snapshot snap,
+                          int gameNumber,
+                          int resultCode,
+                          int whiteElo,
+                          int blackElo,
                           int maxPlies,
                           OpeningMoveVisitor visitor) {
         if (sg5 == null || offset < 0 || dataSize <= 0 || offset > sg5.length - dataSize) {
@@ -186,13 +233,10 @@ final class Scid5FastBookScanner {
 
         int startFlags = sg5[pos++] & 0xFF;
         if ((startFlags & START_FLAG_CUSTOM_FEN) != 0) {
-            fallbackFromPly(sg5, offset, dataSize, info, 1, maxPlies, visitor);
+            Scid5GameInfo resolved = (info != null) ? info : snap.materialize(gameNumber);
+            fallbackFromPly(sg5, offset, dataSize, resolved, 1, maxPlies, visitor);
             return;
         }
-
-        int resultCode = PolyglotExtBuilder.parseResultCode(info.getResult());
-        int whiteElo = Math.max(0, info.getWhiteEloVal());
-        int blackElo = Math.max(0, info.getBlackEloVal());
 
         scidPos.stdStart();
         long baseHash = INITIAL_BASE_HASH;
@@ -231,7 +275,8 @@ final class Scid5FastBookScanner {
                 }
                 if (moveCode == CODE_VAR_START) {
                     // Index variationRating was stale; finish remaining plies via full decoder.
-                    fallbackFromPly(sg5, offset, dataSize, info, ply, maxPlies, visitor);
+                    Scid5GameInfo resolved = (info != null) ? info : snap.materialize(gameNumber);
+                    fallbackFromPly(sg5, offset, dataSize, resolved, ply, maxPlies, visitor);
                     return;
                 }
                 if (scidPos.count[mover] <= 0) {

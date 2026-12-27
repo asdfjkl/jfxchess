@@ -67,16 +67,34 @@ public class Scid5GameInfo extends GameInfo {
     }
 
     private static final int HOME_PAWN_BYTES = 8;
+    private static final int BIT_WHITE = 1 << 0;
+    private static final int BIT_BLACK = 1 << 1;
+    private static final int BIT_EVENT = 1 << 2;
+    private static final int BIT_SITE = 1 << 3;
+    private static final int BIT_ROUND = 1 << 4;
+    private static final int BIT_DATE = 1 << 5;
+    private static final int BIT_ECO = 1 << 6;
+    private static final int BIT_WHITE_ELO = 1 << 7;
+    private static final int BIT_BLACK_ELO = 1 << 8;
+    private static final int BIT_RESULT = 1 << 9;
+    private static final int ALL_STRING_BITS = (1 << 10) - 1;
 
     private int storedLineCode = 0;
     private int finalMatSig = 0;
     private int homePawnCount = 0;
     private long homePawnDataPacked = 0L;
     private int ecoCode = 0;
+    private int resultCode = 0;
 
     private int commentRating = 0;
     private int variationRating = 0;
     private int nagRating = 0;
+
+    // Optional binding to a live packed store so flyweight rows resolve strings lazily
+    // and propagate direct test mutations back to the packed record.
+    private Scid5PackedIndex ownerStore = null;
+    private Scid5Namebase lazyNamebase = null;
+    private int resolvedMask = ALL_STRING_BITS;
 
     // In-memory buffer support for active GUI sessions
     private boolean modifiedFlag = false;
@@ -95,6 +113,73 @@ public class Scid5GameInfo extends GameInfo {
         super(id);
     }
 
+    // Materialize a flyweight row from packed .si5 words without eager String allocations.
+    static Scid5GameInfo fromPacked(Scid5PackedIndex ownerStore,
+                                    Scid5Namebase namebase,
+                                    int gameNumber,
+                                    long sg5Offset,
+                                    int sg5Length,
+                                    int whiteId,
+                                    int blackId,
+                                    int eventId,
+                                    int siteId,
+                                    int roundId,
+                                    int variant,
+                                    int whiteEloVal,
+                                    int blackEloVal,
+                                    int whiteRatingType,
+                                    int blackRatingType,
+                                    int gameDatePacked,
+                                    int eventDatePacked,
+                                    int halfMoves,
+                                    int flags,
+                                    int storedLineCode,
+                                    int finalMatSig,
+                                    int homePawnCount,
+                                    long homePawnDataPacked,
+                                    int ecoCode,
+                                    int resultCode,
+                                    int commentRating,
+                                    int variationRating,
+                                    int nagRating,
+                                    Game modifiedGame) {
+        Scid5GameInfo info = new Scid5GameInfo(gameNumber);
+        info.ownerStore = ownerStore;
+        info.lazyNamebase = namebase;
+        info.resolvedMask = 0;
+        info.sg5Offset = sg5Offset;
+        info.sg5Length = sg5Length;
+        info.whiteId = whiteId;
+        info.blackId = blackId;
+        info.eventId = eventId;
+        info.siteId = siteId;
+        info.roundId = roundId;
+        info.variant = variant;
+        info.whiteEloVal = whiteEloVal;
+        info.blackEloVal = blackEloVal;
+        info.whiteRatingType = whiteRatingType;
+        info.blackRatingType = blackRatingType;
+        info.gameDatePacked = gameDatePacked;
+        info.eventDatePacked = eventDatePacked;
+        info.halfMoves = halfMoves;
+        info.flags = flags;
+        info.storedLineCode = storedLineCode;
+        info.finalMatSig = finalMatSig;
+        info.homePawnCount = homePawnCount;
+        info.homePawnDataPacked = homePawnDataPacked;
+        info.ecoCode = ecoCode;
+        info.resultCode = resultCode;
+        info.commentRating = commentRating;
+        info.variationRating = variationRating;
+        info.nagRating = nagRating;
+        if (modifiedGame != null) {
+            info.modifiedFlag = true;
+            info.modifiedGame = modifiedGame;
+        }
+        info.markValid();
+        return info;
+    }
+
     // Flag bitfield accessors (22 bits)
     public static final int FLAG_CUSTOM_START = 1;      // bit 0
     public static final int FLAG_PROMO = 2;             // bit 1
@@ -106,8 +191,12 @@ public class Scid5GameInfo extends GameInfo {
     }
 
     public void setCustomStart(boolean customStart) {
-        if (customStart) flags |= FLAG_CUSTOM_START;
-        else flags &= ~FLAG_CUSTOM_START;
+        if (customStart) {
+            flags |= FLAG_CUSTOM_START;
+        } else {
+            flags &= ~FLAG_CUSTOM_START;
+        }
+        syncFlagsToStore();
     }
 
     public boolean hasPromotion() {
@@ -115,8 +204,12 @@ public class Scid5GameInfo extends GameInfo {
     }
 
     public void setPromotion(boolean promo) {
-        if (promo) flags |= FLAG_PROMO;
-        else flags &= ~FLAG_PROMO;
+        if (promo) {
+            flags |= FLAG_PROMO;
+        } else {
+            flags &= ~FLAG_PROMO;
+        }
+        syncFlagsToStore();
     }
 
     public boolean hasUnderPromotion() {
@@ -124,8 +217,12 @@ public class Scid5GameInfo extends GameInfo {
     }
 
     public void setUnderPromotion(boolean underPromo) {
-        if (underPromo) flags |= FLAG_UNDER_PROMO;
-        else flags &= ~FLAG_UNDER_PROMO;
+        if (underPromo) {
+            flags |= FLAG_UNDER_PROMO;
+        } else {
+            flags &= ~FLAG_UNDER_PROMO;
+        }
+        syncFlagsToStore();
     }
 
     public boolean isDeleted() {
@@ -133,8 +230,18 @@ public class Scid5GameInfo extends GameInfo {
     }
 
     public void setDeleted(boolean deleted) {
-        if (deleted) flags |= FLAG_DELETE;
-        else flags &= ~FLAG_DELETE;
+        if (deleted) {
+            flags |= FLAG_DELETE;
+        } else {
+            flags &= ~FLAG_DELETE;
+        }
+        syncFlagsToStore();
+    }
+
+    private void syncFlagsToStore() {
+        if (ownerStore != null) {
+            ownerStore.patchFlags(gameNumber, flags);
+        }
     }
 
     // Date packing / unpacking helpers
@@ -403,13 +510,158 @@ public class Scid5GameInfo extends GameInfo {
         this.variant = variant;
     }
 
+    @Override
+    public String getWhite() {
+        if ((resolvedMask & BIT_WHITE) == 0 && lazyNamebase != null) {
+            return lazyNamebase.getPlayer(whiteId);
+        }
+        return super.getWhite();
+    }
+
+    @Override
+    public void setWhite(String white) {
+        resolvedMask |= BIT_WHITE;
+        super.setWhite(white);
+    }
+
+    @Override
+    public String getBlack() {
+        if ((resolvedMask & BIT_BLACK) == 0 && lazyNamebase != null) {
+            return lazyNamebase.getPlayer(blackId);
+        }
+        return super.getBlack();
+    }
+
+    @Override
+    public void setBlack(String black) {
+        resolvedMask |= BIT_BLACK;
+        super.setBlack(black);
+    }
+
+    @Override
+    public String getEvent() {
+        if ((resolvedMask & BIT_EVENT) == 0 && lazyNamebase != null) {
+            return lazyNamebase.getEvent(eventId);
+        }
+        return super.getEvent();
+    }
+
+    @Override
+    public void setEvent(String event) {
+        resolvedMask |= BIT_EVENT;
+        super.setEvent(event);
+    }
+
+    @Override
+    public String getSite() {
+        if ((resolvedMask & BIT_SITE) == 0 && lazyNamebase != null) {
+            return lazyNamebase.getSite(siteId);
+        }
+        return super.getSite();
+    }
+
+    @Override
+    public void setSite(String site) {
+        resolvedMask |= BIT_SITE;
+        super.setSite(site);
+    }
+
+    @Override
+    public String getRound() {
+        if ((resolvedMask & BIT_ROUND) == 0 && lazyNamebase != null) {
+            return lazyNamebase.getRound(roundId);
+        }
+        return super.getRound();
+    }
+
+    @Override
+    public void setRound(String round) {
+        resolvedMask |= BIT_ROUND;
+        super.setRound(round);
+    }
+
+    @Override
+    public String getDate() {
+        if ((resolvedMask & BIT_DATE) == 0) {
+            return decodeDate(gameDatePacked);
+        }
+        return super.getDate();
+    }
+
+    @Override
+    public void setDate(String date) {
+        resolvedMask |= BIT_DATE;
+        super.setDate(date);
+    }
+
+    @Override
+    public String getEco() {
+        if ((resolvedMask & BIT_ECO) == 0) {
+            return decodeEco(ecoCode);
+        }
+        return super.getEco();
+    }
+
+    @Override
+    public void setEco(String eco) {
+        resolvedMask |= BIT_ECO;
+        super.setEco(eco);
+    }
+
+    @Override
+    public String getWhiteElo() {
+        if ((resolvedMask & BIT_WHITE_ELO) == 0) {
+            return (whiteEloVal > 0) ? cachedElo(whiteEloVal) : "";
+        }
+        return super.getWhiteElo();
+    }
+
+    @Override
+    public void setWhiteElo(String valueEncoded) {
+        resolvedMask |= BIT_WHITE_ELO;
+        super.setWhiteElo(valueEncoded);
+    }
+
+    @Override
+    public String getBlackElo() {
+        if ((resolvedMask & BIT_BLACK_ELO) == 0) {
+            return (blackEloVal > 0) ? cachedElo(blackEloVal) : "";
+        }
+        return super.getBlackElo();
+    }
+
+    @Override
+    public void setBlackElo(String valueEncoded) {
+        resolvedMask |= BIT_BLACK_ELO;
+        super.setBlackElo(valueEncoded);
+    }
+
+    @Override
+    public String getResult() {
+        if ((resolvedMask & BIT_RESULT) == 0) {
+            return decodeResult(resultCode);
+        }
+        return super.getResult();
+    }
+
+    @Override
+    public void setResult(String result) {
+        resolvedMask |= BIT_RESULT;
+        resultCode = encodeResult(result);
+        super.setResult(result);
+    }
+
     public int getWhiteEloVal() {
         return whiteEloVal;
     }
 
     public void setWhiteEloVal(int whiteEloVal) {
         this.whiteEloVal = whiteEloVal;
-        super.setWhiteElo(whiteEloVal > 0 ? cachedElo(whiteEloVal) : "");
+        if (lazyNamebase != null) {
+            resolvedMask &= ~BIT_WHITE_ELO;
+        } else {
+            super.setWhiteElo(whiteEloVal > 0 ? cachedElo(whiteEloVal) : "");
+        }
     }
 
     public int getBlackEloVal() {
@@ -418,7 +670,11 @@ public class Scid5GameInfo extends GameInfo {
 
     public void setBlackEloVal(int blackEloVal) {
         this.blackEloVal = blackEloVal;
-        super.setBlackElo(blackEloVal > 0 ? cachedElo(blackEloVal) : "");
+        if (lazyNamebase != null) {
+            resolvedMask &= ~BIT_BLACK_ELO;
+        } else {
+            super.setBlackElo(blackEloVal > 0 ? cachedElo(blackEloVal) : "");
+        }
     }
 
     public int getWhiteRatingType() {
@@ -443,7 +699,11 @@ public class Scid5GameInfo extends GameInfo {
 
     public void setGameDatePacked(int gameDatePacked) {
         this.gameDatePacked = gameDatePacked;
-        super.setDate(decodeDate(gameDatePacked));
+        if (lazyNamebase != null) {
+            resolvedMask &= ~BIT_DATE;
+        } else {
+            super.setDate(decodeDate(gameDatePacked));
+        }
     }
 
     public int getEventDatePacked() {
@@ -468,6 +728,7 @@ public class Scid5GameInfo extends GameInfo {
 
     public void setFlags(int flags) {
         this.flags = flags;
+        syncFlagsToStore();
     }
 
     public int getStoredLineCode() {
@@ -476,6 +737,9 @@ public class Scid5GameInfo extends GameInfo {
 
     public void setStoredLineCode(int storedLineCode) {
         this.storedLineCode = storedLineCode;
+        if (ownerStore != null) {
+            ownerStore.patchStoredLine(gameNumber, storedLineCode);
+        }
     }
 
     public int getFinalMatSig() {
@@ -538,7 +802,11 @@ public class Scid5GameInfo extends GameInfo {
 
     public void setEcoCode(int ecoCode) {
         this.ecoCode = ecoCode;
-        super.setEco(decodeEco(ecoCode));
+        if (lazyNamebase != null) {
+            resolvedMask &= ~BIT_ECO;
+        } else {
+            super.setEco(decodeEco(ecoCode));
+        }
     }
 
     public int getCommentRating() {
@@ -555,6 +823,9 @@ public class Scid5GameInfo extends GameInfo {
 
     public void setVariationRating(int variationRating) {
         this.variationRating = variationRating;
+        if (ownerStore != null) {
+            ownerStore.patchVariationRating(gameNumber, variationRating);
+        }
     }
 
     public int getNagRating() {
@@ -571,6 +842,13 @@ public class Scid5GameInfo extends GameInfo {
 
     public void setModified(boolean modified) {
         this.modifiedFlag = modified;
+        if (ownerStore != null) {
+            if (modified && modifiedGame != null) {
+                ownerStore.setModifiedGame(gameNumber, modifiedGame);
+            } else if (!modified) {
+                ownerStore.clearModifiedGame(gameNumber);
+            }
+        }
     }
 
     public Game getModifiedGame() {
@@ -579,5 +857,12 @@ public class Scid5GameInfo extends GameInfo {
 
     public void setModifiedGame(Game modifiedGame) {
         this.modifiedGame = modifiedGame;
+        if (ownerStore != null) {
+            if (modifiedFlag && modifiedGame != null) {
+                ownerStore.setModifiedGame(gameNumber, modifiedGame);
+            } else if (modifiedGame == null) {
+                ownerStore.clearModifiedGame(gameNumber);
+            }
+        }
     }
 }

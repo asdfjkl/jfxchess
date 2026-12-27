@@ -1131,13 +1131,8 @@ private boolean shortcutsEnabled = true;
             return NO_DB_INDEX;
         }
 
-        ArrayList<GameInfo> indexList = activeDatabase.getIndex();
-        for (int i = 0; i < indexList.size(); i++) {
-            if (indexList.get(i).getId().equals(ref.getGameId().getValue())) {
-                return i;
-            }
-        }
-        return NO_DB_INDEX;
+        int idx = activeDatabase.indexOfGameId(ref.getGameId().getValue());
+        return (idx >= 0) ? idx : NO_DB_INDEX;
     }
 
     private static String readDbModifiedTime(Path path) {
@@ -1378,9 +1373,9 @@ private boolean shortcutsEnabled = true;
         }
 
         @Override
-        protected ArrayList<GameInfo> doInBackground() throws Exception {
+        protected List<GameInfo> doInBackground() throws Exception {
             if (!state.compareAndSet(RestoreScanState.PENDING, RestoreScanState.RUNNING)) {
-                return new ArrayList<>();
+                return List.of();
             }
             try {
                 return super.doInBackground();
@@ -1425,13 +1420,13 @@ private boolean shortcutsEnabled = true;
             databaseModifiedWarning = true;
         } else {
             long rev = db.getRevision();
-            ArrayList<GameInfo> indexList = db.getIndex();
+            int dbCount = db.getGameCount();
             List<GameSession> currentSessions = (workspace != null) ? workspace.getSessions() : List.of();
             for (int i = 0; i < currentSessions.size(); i++) {
                 int dbIdx = (restoredDbIndices != null && i < restoredDbIndices.size()) ? restoredDbIndices.get(i) : -1;
                 GameSession sess = currentSessions.get(i);
-                if (dbIdx >= 0 && dbIdx < indexList.size()) {
-                    GameInfo info = indexList.get(dbIdx);
+                if (dbIdx >= 0 && dbIdx < dbCount) {
+                    GameInfo info = db.getGameAt(dbIdx);
                     sess.setPgnSourceReference(new PgnSourceReference(db.getPath(), info.getId(), rev));
                 } else {
                     sess.setPgnSourceReference(null);

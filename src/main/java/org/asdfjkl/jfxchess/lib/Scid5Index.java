@@ -22,6 +22,7 @@ import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -32,6 +33,7 @@ public class Scid5Index {
     public static final int INDEX_ENTRY_SIZE = 56;
     // 17-bit sg5Length field in .si5 limits each game blob to 131,071 bytes.
     static final int MAX_SG5_GAME_SIZE = 131071;
+    private static final int READ_BATCH_ENTRIES = 1024;
 
     public static ArrayList<Scid5GameInfo> readAll(Path si5Path, Scid5Namebase namebase, ProgressListener listener)
             throws IOException {
@@ -39,22 +41,45 @@ public class Scid5Index {
             return new ArrayList<>();
         }
 
-        byte[] bytes = Files.readAllBytes(si5Path);
-        int totalGames = bytes.length / INDEX_ENTRY_SIZE;
-        ArrayList<Scid5GameInfo> entries = new ArrayList<>(totalGames);
-        ByteBuffer buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
+        try (FileChannel channel = FileChannel.open(si5Path, StandardOpenOption.READ)) {
+            long fileSize = channel.size();
+            int totalGames = (int) (fileSize / INDEX_ENTRY_SIZE);
+            ArrayList<Scid5GameInfo> entries = new ArrayList<>(totalGames);
+            ByteBuffer buf = ByteBuffer.allocate(READ_BATCH_ENTRIES * INDEX_ENTRY_SIZE)
+                    .order(ByteOrder.LITTLE_ENDIAN);
 
-        for (int i = 0; i < totalGames; i++) {
-            if (listener != null && listener.isCancelled()) {
-                break;
+            int gameNumber = 0;
+            while (gameNumber < totalGames) {
+                if (listener != null && listener.isCancelled()) {
+                    break;
+                }
+                int batchCount = Math.min(READ_BATCH_ENTRIES, totalGames - gameNumber);
+                buf.clear();
+                buf.limit(batchCount * INDEX_ENTRY_SIZE);
+                while (buf.hasRemaining()) {
+                    int n = channel.read(buf);
+                    if (n < 0) {
+                        break;
+                    }
+                }
+                buf.flip();
+                int readable = buf.remaining() / INDEX_ENTRY_SIZE;
+                if (readable <= 0) {
+                    break;
+                }
+                for (int j = 0; j < readable; j++) {
+                    if (listener != null && (gameNumber % 1000 == 0)) {
+                        if (listener.isCancelled()) {
+                            return entries;
+                        }
+                        listener.onProgress((int) ((long) gameNumber * 100 / totalGames));
+                    }
+                    entries.add(decodeEntry(buf, gameNumber, namebase));
+                    gameNumber++;
+                }
             }
-            if (listener != null && i % 1000 == 0 && totalGames > 0) {
-                listener.onProgress((int) ((long) i * 100 / totalGames));
-            }
-            Scid5GameInfo info = decodeEntry(buf, i, namebase);
-            entries.add(info);
+            return entries;
         }
-        return entries;
     }
 
     public static Scid5GameInfo decodeEntry(ByteBuffer buf, int gameNumber, Scid5Namebase namebase) {

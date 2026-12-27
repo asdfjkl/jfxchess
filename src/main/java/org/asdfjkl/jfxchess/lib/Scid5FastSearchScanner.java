@@ -211,15 +211,21 @@ public class Scid5FastSearchScanner {
         if (reader == null || info == null) {
             return false;
         }
-        int length = info.getSg5Length();
-        if (length <= 0) {
+        return scanPacked(reader, info.getSg5Offset(), info.getSg5Length(), info.getVariationRating());
+    }
+
+    boolean scanPacked(Scid5BlockReader reader,
+                       long sg5Offset,
+                       int sg5Length,
+                       int variationRating) {
+        if (reader == null || sg5Length <= 0) {
             return false;
         }
-        if (!reader.readSlice(info.getSg5Offset(), length)) {
+        if (!reader.readSlice(sg5Offset, sg5Length)) {
             return false;
         }
 
-        VariationMode mode = (info.getVariationRating() == 0)
+        VariationMode mode = (variationRating == 0)
                 ? VariationMode.SKIP_HISTORY
                 : VariationMode.TRACK_HISTORY;
         return scan(reader.getData(), reader.getOffset(), reader.getLength(), mode);

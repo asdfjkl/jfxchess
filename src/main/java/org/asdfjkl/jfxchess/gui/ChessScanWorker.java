@@ -23,9 +23,9 @@ import org.asdfjkl.jfxchess.lib.GameInfo;
 import org.asdfjkl.jfxchess.lib.ProgressListener;
 
 import javax.swing.*;
-import java.util.ArrayList;
+import java.util.List;
 
-public class ChessScanWorker extends SwingWorker<ArrayList<GameInfo>, Integer> {
+public class ChessScanWorker extends SwingWorker<List<GameInfo>, Integer> {
 
     private final ChessDatabase database;
     private final ChessScanListener listener;
@@ -36,7 +36,7 @@ public class ChessScanWorker extends SwingWorker<ArrayList<GameInfo>, Integer> {
     }
 
     @Override
-    protected ArrayList<GameInfo> doInBackground() throws Exception {
+    protected List<GameInfo> doInBackground() throws Exception {
         if (database != null) {
             database.scanGames(new ProgressListener() {
                 @Override
@@ -49,9 +49,9 @@ public class ChessScanWorker extends SwingWorker<ArrayList<GameInfo>, Integer> {
                     return ChessScanWorker.this.isCancelled();
                 }
             });
-            return database.getIndex();
+            return database.getIndexView();
         }
-        return new ArrayList<>();
+        return List.of();
     }
 
     @Override
@@ -63,7 +63,7 @@ public class ChessScanWorker extends SwingWorker<ArrayList<GameInfo>, Integer> {
     private void finishOnEdt() {
         try {
             if (!isCancelled()) {
-                ArrayList<GameInfo> result = get();
+                List<GameInfo> result = get();
                 if (listener != null) {
                     listener.onScanFinished(result);
                 }

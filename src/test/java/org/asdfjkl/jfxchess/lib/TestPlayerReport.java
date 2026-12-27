@@ -2120,7 +2120,7 @@ public final class TestPlayerReport {
             verifyWorkerDoneOrder("ChessScanWorker", (opened, doneCb) ->
                     new ChessScanWorker(si5Db, list -> doneCb.run()) {
                         @Override
-                        protected ArrayList<GameInfo> doInBackground() throws Exception {
+                        protected List<GameInfo> doInBackground() throws Exception {
                             awaitLatch(opened);
                             return super.doInBackground();
                         }
@@ -2130,7 +2130,7 @@ public final class TestPlayerReport {
             verifyWorkerDoneOrder("ChessSearchWorker", (opened, doneCb) ->
                     new ChessSearchWorker(si5Db, pattern, list -> doneCb.run()) {
                         @Override
-                        protected ArrayList<GameInfo> doInBackground() throws Exception {
+                        protected List<GameInfo> doInBackground() throws Exception {
                             awaitLatch(opened);
                             return super.doInBackground();
                         }

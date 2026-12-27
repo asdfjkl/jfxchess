@@ -142,8 +142,33 @@ public class PgnChessDatabase implements ChessDatabase {
     }
 
     @Override
+    public List<GameInfo> getIndexView() {
+        return Collections.unmodifiableList(entries);
+    }
+
+    @Override
+    public int getGameCount() {
+        return entries.size();
+    }
+
+    @Override
+    public GameInfo getGameAt(int index) {
+        return entries.get(index);
+    }
+
+    @Override
+    public GameInfo findGameById(UUID id) {
+        return entriesById.get(id);
+    }
+
+    @Override
     public ArrayList<GameInfo> getSearchResults() {
         return new ArrayList<>(searchResults);
+    }
+
+    @Override
+    public List<GameInfo> getSearchResultsView() {
+        return Collections.unmodifiableList(searchResults);
     }
 
     @Override

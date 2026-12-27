@@ -24,9 +24,9 @@ import org.asdfjkl.jfxchess.lib.ProgressListener;
 import org.asdfjkl.jfxchess.lib.SearchPattern;
 
 import javax.swing.*;
-import java.util.ArrayList;
+import java.util.List;
 
-public class ChessSearchWorker extends SwingWorker<ArrayList<GameInfo>, Integer> {
+public class ChessSearchWorker extends SwingWorker<List<GameInfo>, Integer> {
 
     private final ChessDatabase database;
     private final SearchPattern pattern;
@@ -41,7 +41,7 @@ public class ChessSearchWorker extends SwingWorker<ArrayList<GameInfo>, Integer>
     }
 
     @Override
-    protected ArrayList<GameInfo> doInBackground() throws Exception {
+    protected List<GameInfo> doInBackground() throws Exception {
         if (database != null) {
             database.search(pattern, new ProgressListener() {
                 @Override
@@ -54,9 +54,9 @@ public class ChessSearchWorker extends SwingWorker<ArrayList<GameInfo>, Integer>
                     return ChessSearchWorker.this.isCancelled();
                 }
             });
-            return database.getSearchResults();
+            return database.getSearchResultsView();
         }
-        return new ArrayList<>();
+        return List.of();
     }
 
     @Override
@@ -68,7 +68,7 @@ public class ChessSearchWorker extends SwingWorker<ArrayList<GameInfo>, Integer>
     private void finishOnEdt() {
         try {
             if (!isCancelled()) {
-                ArrayList<GameInfo> result = get();
+                List<GameInfo> result = get();
                 if (listener != null) {
                     listener.onScanFinished(result);
                 }

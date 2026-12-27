@@ -640,15 +640,9 @@ public class View_Database extends JPanel {
             return;
         }
 
-        // Standalone mode (no workspace listener) removes deleted rows directly.
+        // Standalone mode (no workspace listener) reloads rows directly from the database view.
         if (workspace == null) {
-            Set<UUID> deletedIds = new HashSet<>();
-            for (GameInfo info : deletedGames) {
-                if (info != null && info.getId() != null) {
-                    deletedIds.add(info.getId());
-                }
-            }
-            tableModel.removeByIds(deletedIds);
+            reloadTableRows();
             updateButtonsState();
         }
     }
@@ -683,7 +677,7 @@ public class View_Database extends JPanel {
                 database,
                 searchPattern,
                 entriesFromWorker -> {
-                    tableModel.setData(database.getSearchResults());
+                    tableModel.setDataDirect(database.getSearchResultsView());
                     table.clearSelection();
                     btnReset.setEnabled(true);
                     updateButtonsState();
@@ -707,21 +701,21 @@ public class View_Database extends JPanel {
         }
 
         database.resetSearch();
-        tableModel.setData(database.getIndex());
+        tableModel.setDataDirect(database.getIndexView());
         btnReset.setEnabled(false);
         syncSelection(observedSession);
     }
 
     private void reloadTableRows() {
         if (database == null) {
-            tableModel.setData(new ArrayList<>());
+            tableModel.setDataDirect(List.of());
             return;
         }
 
         if (database.isSearchActive()) {
-            tableModel.setData(database.getSearchResults());
+            tableModel.setDataDirect(database.getSearchResultsView());
         } else {
-            tableModel.setData(database.getIndex());
+            tableModel.setDataDirect(database.getIndexView());
         }
     }
 
@@ -1266,17 +1260,14 @@ public class View_Database extends JPanel {
             if (gameId == null) {
                 return -1;
             }
-
-            for (int i = 0; i < games.size(); i++) {
-                GameInfo info = games.get(i);
-                if (info != null && gameId.equals(info.getId())) {
-                    return i;
-                }
-            }
-            return -1;
+            // Delegates to List.indexOf so virtual SCID5 views resolve in O(1)/O(log N).
+            return games.indexOf(new GameInfo(gameId));
         }
 
         void removeRow(int row) {
+            if (!(games instanceof ArrayList<?>)) {
+                games = new ArrayList<>(games);
+            }
             games.remove(row);
             fireTableRowsDeleted(row, row);
         }
@@ -1285,7 +1276,22 @@ public class View_Database extends JPanel {
             if (ids == null || ids.isEmpty()) {
                 return;
             }
-
+            if (!(games instanceof ArrayList<?>)) {
+                ArrayList<GameInfo> filtered = new ArrayList<>();
+                boolean removed = false;
+                for (GameInfo g : games) {
+                    if (g != null && ids.contains(g.getId())) {
+                        removed = true;
+                    } else {
+                        filtered.add(g);
+                    }
+                }
+                if (removed) {
+                    games = filtered;
+                    fireTableDataChanged();
+                }
+                return;
+            }
             boolean removed = games.removeIf(g -> g != null && ids.contains(g.getId()));
             if (removed) {
                 fireTableDataChanged();

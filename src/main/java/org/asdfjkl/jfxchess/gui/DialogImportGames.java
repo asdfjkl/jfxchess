@@ -48,9 +48,9 @@ public class DialogImportGames extends JDialog {
         this.targetDatabase = targetDatabase;
 
         if (sourceDatabase != null) {
-            this.tableModel = new GameTableModel(sourceDatabase.getIndex());
+            this.tableModel = new GameTableModel(sourceDatabase.getIndexView());
         } else {
-            this.tableModel = new GameTableModel(new ArrayList<>());
+            this.tableModel = new GameTableModel(List.of());
         }
 
         initUI();
@@ -188,11 +188,7 @@ public class DialogImportGames extends JDialog {
         private final List<GameInfo> games;
 
         public GameTableModel(List<GameInfo> games) {
-            if (games != null) {
-                this.games = new ArrayList<>(games);
-            } else {
-                this.games = new ArrayList<>();
-            }
+            this.games = (games != null) ? games : List.of();
         }
 
         @Override
