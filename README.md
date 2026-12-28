@@ -151,8 +151,8 @@ You can support the development of JFXChess by donating via PayPal.
 
 Contributions are welcome. To keep reviews fast and maintainable, every pull request must meet these requirements:
 
+- **DISCUSS LARGE CHANGES FIRST**: Open an issue before starting multi-file or cross-cutting work (such as internationalization or new subsystems) to align on design. Try to understand my perspective: There is no lack of tokens. Prompting AI is cheap. Creating one new feature is easy. But having ten different, potentially contradicting views and feature-whises, while maintaining a coherent application is difficult.
 - **One topic per PR (atomic scope)**: Submit separate PRs for unrelated changes (for example, a bug fix, a new opening-book feature, and translations must not be bundled together).
-- **Discuss large changes first**: Open an issue before starting multi-file or cross-cutting work (such as internationalization or new subsystems) to align on design.
 - **Target current `master` with a clean diff**: Branch or rebase on the latest `master`. Exclude unrelated formatting edits, local IDE/OS build hacks (e.g., local engine paths in `pom.xml`), and destructive overwrites of existing resources.
 - **Follow architecture and code conventions**: See [`AGENTS.md`](AGENTS.md) for package boundaries (`org.asdfjkl.jfxchess.lib` must have zero Swing/AWT imports), GPL-2.0 license headers on new files, code style, and error handling (preserve exception messages in error dialogs).
 - **Build and test verification**: `mvn clean package` and `mvn test-compile` must pass, existing tests must pass without weakening assertions, and bug fixes or new domain logic must include focused regression tests.
@@ -160,7 +160,7 @@ Contributions are welcome. To keep reviews fast and maintainable, every pull req
   - What changed and why.
   - Any config, file-format, or breaking behavior changes.
   - Exact build/test commands executed and manual GUI checks performed.
-- **AI-assisted contributions**: A separate "summary for AI" is not needed. If you use AI tools, you remain responsible for reviewing every changed line, removing prompt/task artifacts, and verifying all project rules and tests.
+- **AI-assisted contributions**: Disclose if you used AI. State the model and version that you used (e.g. Opus 5.5). If you use AI tools, you remain responsible for reviewing every changed line, removing prompt/task artifacts, and verifying all project rules and tests.
  
 ## Keyboard Shortcuts
 
