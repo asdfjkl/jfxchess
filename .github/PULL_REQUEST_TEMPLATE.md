@@ -8,6 +8,12 @@
 
 - None
 
+## AI Usage/Mandatory Disclosure (For Contributors)
+<!-- Disclose if you used AI. State the model and version that you used (e.g. Opus 5.5). As a contributors you remain fully responsible for the accuracy, legality, and quality of your submission. -->
+
+- AI Model: 
+
+
 ## Verification
 <!-- List the exact commands and manual GUI checks you ran. -->
 
