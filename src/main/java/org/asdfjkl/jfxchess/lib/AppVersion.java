@@ -24,7 +24,7 @@ public final class AppVersion {
 
     public static final int MAJOR = 27;
     public static final int MINOR = 01;
-    public static final int PATCH = 0;
+    public static final int PATCH = 1;
 
     // Scales used to pack MAJOR.MINOR.PATCH into one Preferences int (e.g. 26.12.0 -> 261200).
     private static final int MAJOR_SCALE = 10000;

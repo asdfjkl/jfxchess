@@ -257,7 +257,7 @@ build_app_image() {
         --main-class "${APP_MAIN_CLASS}" \
         --runtime-image "${RUNTIME_DIR}" \
         --icon "${ICON_FILE}" \
-        --app-version 27.1.0 \
+        --app-version 27.1.1 \
         --mac-package-identifier "${APP_ID}" \
         --mac-package-name "${APP_NAME}" \
         --mac-app-category "${APP_CATEGORY}" \
