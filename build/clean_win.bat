@@ -9,4 +9,5 @@ cd %JAR_DIR%
 del *.jar
 cd %BUILD_DIR%
 rd /s output
+if exist "%BUILD_DIR%\runtime" rd /s /q "%BUILD_DIR%\runtime"
 cd %BUILD_TOOL_DIR%
